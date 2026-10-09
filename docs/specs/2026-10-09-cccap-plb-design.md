@@ -1,0 +1,247 @@
+# CCCAP 晚疫病菌管理平台（cccap-plb）设计文档
+
+- 文档日期：2026-10-09
+- 状态：已通过头脑风暴逐节确认，待用户终审
+- 代码目录：`C:\Users\Lenovo\cccap-plb`
+- 显示名：**CCCAP 晚疫病菌管理平台**（代码标识 `cccap-plb`）
+
+---
+
+## 1. 背景与目标
+
+内部资源管理系统，独立建设，管理两类资源：
+
+1. **FTA 卡**：卡片分发记录、卡片回收记录、卡片样品信息记录与导入、样品结果更新与导入。
+2. **晚疫病菌（Phytophthora infestans）**：菌株台账、接种标签打印、保存时间与保存位置、活化传代与到期提醒。
+
+两块业务**松耦合、可选关联**（一张卡可关联某个菌株，也可不关联）。
+
+**设计依据（一手来源）**：用户的两份飞书多维表格导出
+- `晚疫病菌保存.base`（5 张表）
+- `FTA卡管理.base`（4 张表）
+
+**与 brc-helper-v2 的关系**：本系统**独立**，不复用 brc 的数据与业务代码；仅拷贝其中**边界清晰、可复用的独立件**（详见 §13 借鉴清单），数据模型完全按本系统业务重新设计。
+
+---
+
+## 2. 顶层决策汇总
+
+| 决策点 | 结论 |
+|---|---|
+| 落地方式 | 独立新系统（独立 server / 独立 SQLite / 独立前端），只拷贝可复用件 |
+| 前端框架 | **React + Vite + TypeScript**（与 brc 一致，最大化复用其前端件） |
+| 后端 | Node + Fastify 4 + node:sqlite（WAL）+ JWT + multipart + websocket + xlsx |
+| 打印 | 独立 `print-agent`（Electron + ws），从 brc 拷贝后适配 |
+| 部署 | 局域网多人使用 + 登录 + 角色权限；集中数据库 |
+| FTA↔菌 | 松耦合，样品可【选填】关联菌株 |
+| FTA 发放 | 批次为主（编号段起止 + 领用人 + 日期），散卡可退回 |
+| FTA 回收 | **独立流水表 `fta_return`**；批次不设"全回收才结清"（跨年/部分回/空卡不回为常态） |
+| 核心单元 | **样品**（一卡 1–4 个样品），卡片只是容器 |
+| DNA 五阶段 | DNA提取→DNA保存(记位置)→PCR→测序→基因型；**轻量列**，不建独立流转表 |
+| 记录留痕 | **全局原则：非实时补录**（业务日期，可事后批量补录，不强制顺序、不逼人实时点） |
+| 菌到期时钟 | **按菌株计**（用户选定），冻存管仍保留位置/介质/状态明细 |
+| 菌到期提醒 | 要（消息中心 + 列表标红） |
+| 标签 | 两类模板：培养物标签、寄主/接种标签；支持批量打印 |
+| 结果 | 结构化字段（按卡号 Excel 导入）+ 原始报告附件，两者都要 |
+| 分析 | 列表检索 + 按国别/基因型/年份/寄主统计 + GPS 地图打点 |
+
+---
+
+## 3. 全局设计原则
+
+1. **非实时补录（贯穿 FTA 阶段与菌活化留痕）**：所有操作记录的"时间"取自用户填写的**业务日期**，而非系统当前时间；支持事后批量补录；系统不强制流程顺序。
+2. **样品是核心单元**（FTA）：卡是容器（1 卡 1–4 样品），一切处理与结果都挂在样品上。
+3. **留痕可审计**：关键操作进审计日志；活化传代事件不可篡改；导入留存原始行。
+4. **YAGNI**：不建审批流、不做实时台帐强制、不做超出当前需要的精细流转表。
+5. **LAN 内网**：不暴露公网；打印代理通道用共享密钥鉴权。
+
+---
+
+## 4. 技术栈与目录结构
+
+```
+cccap-plb/
+  server/                 Node + Fastify
+    src/db/               connection.js（✅拷 brc，含 tx()、backupDb）、schema.js（重写）
+    src/routes/           fta.js isolate.js subculture.js location.js print.js
+                          excel.js stats.js dict.js users.js audit.js auth.js uploads.js
+    src/services/         excel-import.js（⚠️用 tx() 重写事务）
+    src/middleware/       auth.js permissions.js（✅拷骨架）
+    src/lib/              audit.js（✅拷）
+    data/                 resourcetrack.db（单文件 SQLite，WAL）、uploads/
+  client/                 React + Vite + TS SPA
+    src/pages/            见 §9 页面清单
+    src/lib/              labelUtil.ts（✅拷 brc 标签设计器骨架）
+  print-agent/            Electron + ws（✅拷 brc，改 SERVER_URL/品牌/端口）
+  docs/specs/             本设计文档
+```
+
+- **数据库**：单文件 SQLite（`node:sqlite`，WAL 模式，`busy_timeout`，外键开）。沿用 brc 的 `connection.js`：`tx()` 事务包装、`backupDb()` 用 `VACUUM INTO` 生成一致性快照。
+- **认证**：JWT + bcrypt 密码；连续失败锁定（`login_lock`）。
+- **可视化/地图**：Apache ECharts（Apache-2.0 宽松许可，可直接用），打包离线 GeoJSON（亚洲/世界）做地图打点，统计图表也用 ECharts。LAN 离线可用。
+
+---
+
+## 5. 角色与权限
+
+| 角色 | 权限 |
+|---|---|
+| **admin** 管理员 | 全部；另有：用户管理、字典管理、备份/恢复、审计查看、系统设置（含 `print.agent_token`） |
+| **editor** 操作员 | FTA/菌 的增删改、导入导出、打印、登记回收/活化/阶段 |
+| **viewer** 只读 | 只读、可导出，不可改 |
+
+---
+
+## 6. 数据模型（SQLite）
+
+> 命名沿用业务英文；下拉值进字典表 `code_value`（沿用 brc 模式）。
+
+### 6.1 系统/通用（拷 brc 骨架）
+- `user`(id, username, password_hash, role[admin/editor/viewer], display_name, created_at, last_login_at)
+- `login_log`、`login_lock`、`audit_log`、`app_setting`
+- `sys_message` + `sys_message_read`（消息中心 / 到期提醒）
+- `upload_file`(id, original_name, stored_name, mime, size, uploaded_by, ref_table, ref_id, created_at)（附件，文件存 `server/data/uploads/`）
+- `code_value`(id, group_code, code, title_zh, title_en, sort_order)（字典：国家/省份/收卡人/采样人/基因型/品种/介质/寄主/卡片类型/快递公司…）
+
+### 6.2 通用保存定位（菌与 DNA 共用，freezed 思路）
+- `storage_node`(id, parent_id, kind[device|box|slot], code, name, meta_json, created_at)
+  - 自引用树：设备(培养箱/摇床/冰箱/超低温/液氮，meta 存温度) → 盒(st0xx / box0xx / DNA盒) → 孔位。
+  - 被存物（样品 DNA、菌冻存管、卡片实物）引用某个叶子节点；向上回溯即得完整位置。
+
+### 6.3 FTA 卡
+- `fta_batch` 发卡批次：id, batch_no, send_date, send_year, card_type, quantity, card_no_start, card_no_end, recipient, country, contact, address, courier, tracking_no, status, note, created_by, created_at
+- `fta_return` 回收流水：id, batch_id→fta_batch, return_date, return_year, sender, quantity, country, province, courier, tracking_no, note, created_by, created_at
+- `fta_card` 卡片：id, card_no UNIQUE, batch_id→fta_batch, sample_count(1–4), storage_node_id→storage_node（卡片实物归档盒）, country, sample_year, province, return_date, note
+- `fta_sample` 样品（核心）：id, sample_no UNIQUE, card_id→fta_card, well_no(1–4),
+  host, variety, sampler, collect_year, collect_month, collect_day, nearby_town,
+  longitude, latitude, country, province, old_card_no, note,
+  —— DNA 五阶段（轻量列，业务日期）——
+  extract_status, extract_date, extract_operator,
+  dna_location_node_id→storage_node（DNA 保存位置）,
+  pcr_status, pcr_date, seq_status, seq_date,
+  result_status[成功/Failed/存疑], genotype_json（多值，JSON 数组；统计用 `json_each` 展开）,
+  isolate_id→isolate（可选关联）, created_by, created_at, updated_at
+  - 附件：`upload_file.ref_table='fta_sample'`
+
+### 6.4 晚疫病菌
+- `isolate` 菌株台账：id, isolate_no UNIQUE, isolation_year, country, region, host, source_sample_id→fta_sample(可选), note, last_activation_date（冗余，由最新活化推算）, created_by, created_at
+- `tube` 冻存管：id, isolate_id→isolate, storage_node_id→storage_node, medium（水/液氮/DMSO…）, filled_date, status[在存/耗完/移出], note
+- `subculture_event` 活化传代（不可篡改）：id, isolate_id→isolate, operator, activation_date, result[成功/未成功], return_date（转回冻存管）, new_tube_id→tube, medium, note, created_by, created_at
+- 介质周期配置：`code_value(group='medium_cycle', code=介质, title_zh=周期月数)`（水=12，液氮另设更长）
+
+### 6.5 标签 / 导入
+- `label_template`(id, name, type[培养物|寄主], width, height, layout_json, elements_json, created_at)（拷 brc）
+- `print_job`(id, status, template_id, items_json, printer_name, html, created_at, completed_at, error)（拷 brc）
+- `excel_upload`(id, filename, uploaded_at, uploaded_by, row_count, import_mode, target, raw_columns_json, raw_rows_json, mapping_json)（拷 brc 骨架；`target` 区分导入类别）
+
+---
+
+## 7. 模块行为
+
+### 7.1 FTA 卡
+- **发放**：建批次（编号段起止 + 领用人 + 国别 + 快递 + 数量）。
+- **回收**：独立 `fta_return` 逐次记（寄卡人/数量/快递/日期）；批次累计回收可与发出长期不等（不设结清门槛）。
+- **样品登记/导入**：按卡片编号生成/更新样品；每样品带寄主/品种/采样人/采集日期/邻近城镇/经纬度/国别/省份。
+- **五阶段与结果**：提取、DNA 保存位置、PCR、测序、基因型(多值)+结果状态；**日期均为业务日期，可补录**；结果可 Excel 回填 + 附件。
+
+### 7.2 晚疫病菌
+- **菌株台账**：编号唯一；记分离年份/来源/寄主/可选关联样品。
+- **保存定位**：设备→盒→装箱→孔位；冻存管挂位置 + 介质 + 装管日期 + 状态。
+- **活化传代**："冻存管(水,16–18℃)→培养皿活化→转回新冻存管"，一个周期 = 一条 `subculture_event`，产生新管，时钟重计。留痕不可篡改，但**可后补业务日期**。
+- **到期提醒**：到期日 = 菌株最近活化日 + 介质周期(水=12 个月)；到期前 N 天（N 可在设置里配，默认 30）进消息中心 + 列表标红。
+
+### 7.3 标签打印中心
+- 两类模板：**培养物标签**（菌株号/活化或接种日期/代数/介质/操作人/位置/条码QR）、**寄主·接种标签**（菌株号/接种日期/批次/寄主或品种/处理编号/条码）。
+- 机制：可视化模板设计器（拷 brc WYSIWYG 标签）→ 生成 `print_job` → WebSocket 推给 `print-agent` → 打印到 Zebra/BarTender。
+- 支持**批量**（勾一批菌株/一盒管，一次打多张）。
+- 代理通道共享密钥 `print.agent_token` 鉴权（沿用 brc v2.19 做法）。
+
+### 7.4 导入 / 导出 / 结果更新
+- 三处 Excel 导入（同一骨架、可配列映射）：①发卡批次 ②样品信息(按卡号) ③结果回填(按样品号)。
+- 每次导入留存原始行 + 操作人 + 时间，可回溯；行级错误收集、部分成功、清晰错误报告。
+- 导出：任意列表按当前筛选导 xlsx；统计表可导。
+- 结果回填的日期用表里业务日期（正是补录场景）。
+
+### 7.5 分析与可视化
+- 列表检索/筛选（样品、卡片、菌株、冻存管）。
+- 统计：按国别/基因型/年份/寄主的样品数量与结果分布（ECharts）。
+- 地图：按经纬度打点，按基因型/国别着色（ECharts + 离线 GeoJSON）。
+
+---
+
+## 8. 通用能力
+- **字典管理**：国家/省份/收卡人/采样人/基因型/品种/介质/寄主/卡片类型/快递公司/设备/位置（预置用户 bitable 里的下拉值）。
+- **审计**：关键写操作进 `audit_log`。
+- **消息中心**：到期/传代提醒。
+- **备份恢复**：`backupDb()` 一致性快照；恢复先留底快照（沿用 brc `restore.js` 思路）。
+
+---
+
+## 9. 页面清单（前端）
+- 登录
+- **工作台**：到期提醒卡片、待办、快捷入口、统计概览
+- FTA 卡：发卡批次 / 回收记录 / 卡片 / **样品**（核心）/ 结果导入 / 分析(统计+地图)
+- 晚疫病菌：菌株台账 / 冻存管与位置(盒格可视化) / 活化传代登记 / 到期提醒 / 接种标签打印
+- 标签打印中心：模板设计器 + 打印队列
+- 导入导出中心
+- 字典管理
+- 系统：用户 / 审计日志 / 备份恢复 / 设置
+
+---
+
+## 10. 错误处理
+- 导入：行级错误收集、部分成功、原始行留痕、清晰报告。
+- 打印：代理离线→任务留 pending、队列可见、30s 超时；代理通道共享密钥鉴权。
+- 登录：JWT + 连续失败锁定。
+- DB：WAL + busy_timeout；`tx()` 保证多步写原子；备份=VACUUM INTO；恢复先留底。
+- 校验只在边界（导入行、表单输入），内部信任。
+
+---
+
+## 11. 测试策略
+- 单元：列映射、基因型多值解析、按介质周期算到期日、位置路径解析。
+- API 集成：Fastify inject 跑 登录/CRUD/导入/打印队列/到期计算。
+- E2E：沿用用户 `verify_ui_vXXX.py` 习惯——Python 脚本打服务端跑关键链路；UI 黄金路径用浏览器实测。
+- 打印：真实 Zebra/BarTender 实测。
+
+---
+
+## 12. 部署
+- Windows；server 以 Node 常驻（PM2 或开机脚本）；`print-agent` 装在接打印机的那台 PC。
+- 单文件 SQLite 便于备份；局域网访问，不暴露公网。
+
+---
+
+## 13. 借鉴 / 拷贝清单（含许可）
+
+| 能力 | 来源 | 许可 | 处置 |
+|---|---|---|---|
+| `connection.js`（tx/backupDb/WAL） | brc-helper-v2（自有） | 自有 | ✅直接拷 |
+| auth/audit/ipLimit 中间件 | brc-helper-v2 | 自有 | ✅拷骨架改字段 |
+| `print-agent`（Electron+ws） | brc-helper-v2 | 自有 | ✅拷 + 适配 |
+| 标签设计器 `labelUtil.ts` + 设计页 | brc-helper-v2 | 自有 | ✅拷骨架 |
+| `excel_upload` 表 + 列映射思路 | brc-helper-v2 | 自有 | ✅拷骨架 |
+| `excel-import.js` 事务 | brc-helper-v2 | 自有 | ⚠️**用 `tx()` 重写**（其 `db.transaction()` 在 node:sqlite 不存在，原样拷会崩） |
+| 样本接收→处理→结果回写 生命周期 | Senaite / Baobab LIMS | GPL/AGPL | ⚠️只借思路，不并代码 |
+| 盒-架-格 多级定位模型 | OBF/freezed | GPL | ⚠️只借数据模型思路 |
+| ZPL/条码打印备选 | openlabel/zebra_day/labelforge | 多为宽松 | ⚠️对照，主用 brc print-agent |
+| 统计图表 + 地图 | Apache ECharts | Apache-2.0 | ✅可直接用（打包离线 GeoJSON） |
+
+> 许可说明：brc 件为自有可直接拷；Senaite/Baobab/freezed 为 GPL/AGPL 传染性许可，**只读思路、自行实现**，以保持本系统许可宽松/私有。
+
+---
+
+## 14. 非目标（YAGNI）
+- 不接 GGCE / GRIN-Global。
+- 不做引进/分发审批流（那是 brc 的领域）。
+- 不强制实时台帐（遵循非实时补录）。
+- DNA 五阶段不建独立流转表（轻量列）。
+- 不暴露公网、不做多租户。
+
+---
+
+## 15. 待定项（不阻塞设计，可在实施期确认）
+1. **打印机型号与标签纸尺寸**、走 Zebra 还是 BarTender 通道（机器上有 `Documents\BarTender`、`Documents\Zebra`，需确认）。
+2. **地图底图**：LAN 离线方案默认用 ECharts + 打包 GeoJSON；若需真实街道瓦片另议。
+3. **历史数据迁移（可选）**：把两份 `.base` 里的既有记录一次性导入新库（解析代码已验证可行），是否纳入首期。
+4. 到期提醒阈值 N 天（默认 30）与介质周期表的具体值。
