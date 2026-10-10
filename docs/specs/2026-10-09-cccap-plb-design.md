@@ -93,6 +93,8 @@ cccap-plb/
 | **editor** 操作员 | FTA/菌 的增删改、导入导出、打印、登记回收/活化/阶段 |
 | **viewer** 只读 | 只读、可导出，不可改 |
 
+> AI 接入令牌就绑定这三种角色，但界面对管理员用大白话显示：**只看**(viewer) / **能手**(editor) / **总管**(admin)（见 §9.5）。
+
 ---
 
 ## 6. 数据模型（SQLite）
@@ -103,6 +105,7 @@ cccap-plb/
 - `user`(id, username, password_hash, role[admin/editor/viewer], display_name, created_at, last_login_at)
 - `login_log`、`login_lock`、`audit_log`、`app_setting`
 - `sys_message` + `sys_message_read`（消息中心 / 到期提醒）
+- `ai_token`(id, name, role, token_hash, scopes_json, expires_at, status, last_used_at, use_count, created_by, created_at)（AI 作用域令牌，见 §9）
 - `upload_file`(id, original_name, stored_name, mime, size, uploaded_by, ref_table, ref_id, created_at)（附件，文件存 `server/data/uploads/`）
 - `code_value`(id, group_code, code, title_zh, title_en, sort_order)（字典：国家/省份/收卡人/采样人/基因型/品种/介质/寄主/卡片类型/快递公司…）
 
@@ -210,6 +213,38 @@ cccap-plb/
 - **写操作前必须向用户展示并征得确认**（SKILL 强制）。
 - 不得越权请求；越权一律 403。
 - viewer 令牌永远无法获得写/管理能力。
+
+### 9.5 「AI 接入」设置界面（第一性原理 redesign，小白友好）
+
+> 背景：brc 的 AI 设置页太技术化（堆"MCP/网关/令牌/作用域"等术语），管理员看不懂。本系统按第一性原理重做——管理员来这页只为三件事：**给谁用、怎么接、干了啥**，术语全部藏在背后，界面只讲大白话。
+
+**页面 = 三个区块：**
+
+**① 谁能用 AI（"钥匙"列表）**
+- 表格列：给谁(姓名备注) / 权限 / 状态(启用·禁用) / 最近使用 / 调用次数 / 操作(禁用·吊销·复制接入方法)。
+- 发钥匙流程：填"给谁" → 选权限（大白话三档） → 生成钥匙（大字+复制按钮+⚠️明文仅显示一次） → 紧接着自动弹出"怎么接入"向导（URL 与钥匙已自动填好）。
+- **权限大白话映射**（背后仍映射到 admin/editor/viewer）：
+  - **只看**(viewer)：只能查和看，改不了任何东西。
+  - **能手**(editor)：能查、能录入/修改、能打印；**不能批量迁移**。
+  - **总管**(admin)：什么都能，含批量迁移、管别人。
+
+**② 怎么接入（照着抄）**
+- 顶部显示：服务器地址/端口、MCP 端点（在线状态徽标）、REST 地址——全部**一键复制**。
+- 按平台折叠卡片：Claude / Cursor / ChatGPT / 豆包办公 / 千问办公 / 其他(REST)。每张卡片给几步图文步骤 + **"一键复制配置"**（地址与该人钥匙已自动填入）。
+
+**③ AI 干了什么（审计）**
+- 日志表：时间 / 谁(钥匙) / 平台 / 做了什么（大白话描述，如"查了 12 个样品""导入 1 个 Excel(35 行)""打印 8 张标签"）/ 结果(成功 / 被拒 403)。可筛选。
+
+**额外增强（主动加入的未提点）：**
+1. **测试连接**按钮：自检某把钥匙能否连通、返回其角色，用于排查"连不上"。
+2. **钥匙有效期 + 一键禁用/吊销**：人员变动或泄露可即时关闭。
+3. **每钥匙能力开关**（高级选项，默认跟随角色）：可单独关掉某能力（如"此钥匙不许导出"）。
+4. **异常调用提醒**：同一钥匙短时高频调用时，消息中心提醒管理员（防滥用/防泄露）。
+5. **批量双保险**：迁移/大批量导入仅总管可做，且 AI 执行前必须复述条数并等用户确认。
+6. **示例提问**：页面给出"接上后你可以这样问 AI"的示例句。
+7. **服务器信息一键复制**：直接显示并复制服务器 IP/端口，免去用户查询。
+
+**数据/表**：`ai_token`(id, name, role, token_hash, scopes_json(可选能力覆盖), expires_at, status, last_used_at, use_count, created_by, created_at)；AI 调用复用 `audit_log`（记录令牌名+平台+工具+参数+结果）。
 
 ---
 
