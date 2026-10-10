@@ -44,6 +44,7 @@
 | 标签 | 两类模板：培养物标签、寄主/接种标签；支持批量打印 |
 | 结果 | 结构化字段（按卡号 Excel 导入）+ 原始报告附件，两者都要 |
 | 分析 | 列表检索 + 按国别/基因型/年份/寄主统计 + GPS 地图打点 |
+| AI 接入 | MCP + REST 双通道；作用域令牌继承角色；迁移仅 admin，写操作先确认 |
 
 ---
 
@@ -73,6 +74,8 @@ cccap-plb/
     src/pages/            见 §9 页面清单
     src/lib/              labelUtil.ts（✅拷 brc 标签设计器骨架）
   print-agent/            Electron + ws（✅拷 brc，改 SERVER_URL/品牌/端口）
+  mcp-server/             MCP Server（✅拷 brc brc-mcp-server 适配，stdio+HTTP，@modelcontextprotocol/sdk）
+  skills/cccap-plb/       SKILL.md（AI 接入指南，拷 brc skill 模式改业务）
   docs/specs/             本设计文档
 ```
 
@@ -178,7 +181,39 @@ cccap-plb/
 
 ---
 
-## 9. 页面清单（前端）
+## 9. AI 接入（MCP + Skill，权限继承）
+
+照搬 brc-helper-v2 已验证架构（`brc-mcp-server` + REST AI 网关 + 作用域令牌 + SKILL.md），让 Claude / Cursor / ChatGPT / 豆包办公 / 千问办公 / WorkBuddy 等 AI agent 能安全地查询、搜索、统计、地图、迁移、打印——**几乎全部功能开放给 AI，但严格按接入者角色限权**。
+
+### 9.1 三层结构
+1. **REST AI 网关**（server 内）：`GET /api/ai/tools` 返回**当前令牌角色范围内**的工具清单；`POST /api/ai/invoke` 执行工具。**每次调用服务端强制 RBAC 校验**（服务端是最终裁决者，越权一律 403）。它同时是带鉴权的 HTTP API + OpenAPI 描述——**不支持 MCP 的平台（部分国产办公 AI）可直接调 REST**。
+2. **MCP Server**（独立进程 `mcp-server/`，用 `@modelcontextprotocol/sdk` + zod）：读 `PLB_URL` + `PLB_TOKEN`；启动时仅注册范围内工具。支持 **stdio**（Claude/Cursor 用 `npx` 接）与 **HTTP transport**（`/mcp` 端点 + Bearer），覆盖 Claude、Cursor、ChatGPT 及任何 MCP 兼容 agent。
+3. **SKILL.md**（`cccap-plb` skill）：教 AI 使用工具的工作流程、权限矩阵、硬性规则。
+
+### 9.2 权限模型（"不同人不同权限"的落地）
+- 管理员在「系统设置 → AI 接入」为**每个人**创建**作用域令牌**，绑定角色（admin/editor/viewer），**明文仅显示一次**，可吊销。
+- AI 以某人的令牌接入 = **以那个人的角色**操作。
+- 每次 AI 调用进**审计日志**（谁、哪个令牌、哪个工具、参数、时间）。
+
+### 9.3 工具权限矩阵（迁移仅 admin，用户已定）
+
+| AI 工具 | admin | editor | viewer |
+|---|---|---|---|
+| 查询/搜索（卡/样品/菌株/管/批次/回收）、get_stats、地图点位、到期提醒 | ✅ | ✅ | ✅ |
+| 导出数据 | ✅ | ✅ | — |
+| 新增/改单条（卡/样品/菌株/管）、登记回收/活化 | ✅ | ✅ | — |
+| 触发打印 | ✅ | ✅ | — |
+| **Excel 导入 / 批量迁移** | ✅ | — | — |
+| 用户/令牌/字典管理、备份恢复、看审计 | ✅ | — | — |
+
+### 9.4 硬性规则
+- **写操作前必须向用户展示并征得确认**（SKILL 强制）。
+- 不得越权请求；越权一律 403。
+- viewer 令牌永远无法获得写/管理能力。
+
+---
+
+## 10. 页面清单（前端）
 - 登录
 - **工作台**：到期提醒卡片、待办、快捷入口、统计概览
 - FTA 卡：发卡批次 / 回收记录 / 卡片 / **样品**（核心）/ 结果导入 / 分析(统计+地图)
@@ -190,7 +225,7 @@ cccap-plb/
 
 ---
 
-## 10. 错误处理
+## 11. 错误处理
 - 导入：行级错误收集、部分成功、原始行留痕、清晰报告。
 - 打印：代理离线→任务留 pending、队列可见、30s 超时；代理通道共享密钥鉴权。
 - 登录：JWT + 连续失败锁定。
@@ -199,7 +234,7 @@ cccap-plb/
 
 ---
 
-## 11. 测试策略
+## 12. 测试策略
 - 单元：列映射、基因型多值解析、按介质周期算到期日、位置路径解析。
 - API 集成：Fastify inject 跑 登录/CRUD/导入/打印队列/到期计算。
 - E2E：沿用用户 `verify_ui_vXXX.py` 习惯——Python 脚本打服务端跑关键链路；UI 黄金路径用浏览器实测。
@@ -207,13 +242,13 @@ cccap-plb/
 
 ---
 
-## 12. 部署
+## 13. 部署
 - Windows；server 以 Node 常驻（PM2 或开机脚本）；`print-agent` 装在接打印机的那台 PC。
 - 单文件 SQLite 便于备份；局域网访问，不暴露公网。
 
 ---
 
-## 13. 借鉴 / 拷贝清单（含许可）
+## 14. 借鉴 / 拷贝清单（含许可）
 
 | 能力 | 来源 | 许可 | 处置 |
 |---|---|---|---|
@@ -223,6 +258,8 @@ cccap-plb/
 | 标签设计器 `labelUtil.ts` + 设计页 | brc-helper-v2 | 自有 | ✅拷骨架 |
 | `excel_upload` 表 + 列映射思路 | brc-helper-v2 | 自有 | ✅拷骨架 |
 | `excel-import.js` 事务 | brc-helper-v2 | 自有 | ⚠️**用 `tx()` 重写**（其 `db.transaction()` 在 node:sqlite 不存在，原样拷会崩） |
+| MCP Server + REST AI 网关 + 作用域令牌 | brc-helper-v2 | 自有 | ✅拷架构适配（`/api/ai/tools`+`/api/ai/invoke`+`mcp-server/`） |
+| SKILL.md 模式（AI 接入指南/权限矩阵/硬规则） | brc-helper-v2 | 自有 | ✅拷模式，改业务 |
 | 样本接收→处理→结果回写 生命周期 | Senaite / Baobab LIMS | GPL/AGPL | ⚠️只借思路，不并代码 |
 | 盒-架-格 多级定位模型 | OBF/freezed | GPL | ⚠️只借数据模型思路 |
 | ZPL/条码打印备选 | openlabel/zebra_day/labelforge | 多为宽松 | ⚠️对照，主用 brc print-agent |
@@ -232,7 +269,7 @@ cccap-plb/
 
 ---
 
-## 14. 非目标（YAGNI）
+## 15. 非目标（YAGNI）
 - 不接 GGCE / GRIN-Global。
 - 不做引进/分发审批流（那是 brc 的领域）。
 - 不强制实时台帐（遵循非实时补录）。
@@ -241,8 +278,9 @@ cccap-plb/
 
 ---
 
-## 15. 待定项（不阻塞设计，可在实施期确认）
+## 16. 待定项（不阻塞设计，可在实施期确认）
 1. **打印机型号与标签纸尺寸**、走 Zebra 还是 BarTender 通道（机器上有 `Documents\BarTender`、`Documents\Zebra`，需确认）。
 2. **地图底图**：LAN 离线方案默认用 ECharts + 打包 GeoJSON；若需真实街道瓦片另议。
 3. **历史数据迁移（可选）**：把两份 `.base` 里的既有记录一次性导入新库（解析代码已验证可行），是否纳入首期。
 4. 到期提醒阈值 N 天（默认 30）与介质周期表的具体值。
+5. **AI 平台接入清单**：逐一确认各平台走 MCP 还是 REST（Claude/Cursor/ChatGPT 走 MCP；豆包办公/千问办公/WorkBuddy 等待验证，必要时走 REST+OpenAPI）。
