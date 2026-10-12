@@ -25,3 +25,23 @@ test('位置树 device→box→slot 与 root 查询', async () => {
   const roots = (await app.inject({ url: '/api/locations?root=1', headers: H })).json();
   assert.ok(roots.rows.some(r => r.id === dev.id));
 });
+
+test('菌株台账+建管+传代(产新管/更时钟)+到期计算', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const locRoutes = (await import('../src/routes/locations.js')).default;
+  const isoRoutes = (await import('../src/routes/isolates.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(locRoutes); await f.register(isoRoutes); });
+  const tok = await makeUserAndToken(app);
+  const H = { authorization: `Bearer ${tok}`, 'content-type': 'application/json' };
+  const iso = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'PI-001', isolation_year: '2019', country: 'CN', host: 'potato' } })).json();
+  const dev = (await app.inject({ method: 'POST', url: '/api/locations', headers: H, payload: { kind: 'device', name: '培养箱1' } })).json();
+  await app.inject({ method: 'POST', url: `/api/isolates/${iso.id}/tubes`, headers: H, payload: { storage_node_id: dev.id, medium: 'water', filled_date: '2024-01-01' } });
+  const sc = await app.inject({ method: 'POST', url: `/api/isolates/${iso.id}/subcultures`, headers: H, payload: { operator: '郭梅', activation_date: '2025-01-01', result: '成功', medium: 'water', return_date: '2025-02-01', new_tube: { storage_node_id: dev.id, medium: 'water', filled_date: '2025-02-01' } } });
+  assert.equal(sc.statusCode, 200);
+  const got = (await app.inject({ url: `/api/isolates/${iso.id}`, headers: H })).json();
+  assert.equal(got.isolate.last_activation_date, '2025-02-01');
+  assert.equal(got.tubes.length, 2);
+  assert.equal(got.due.due_date, '2026-02-01');       // 2025-02-01 + 12月(水)
+  const dueList = (await app.inject({ url: '/api/isolates/due', headers: H })).json();
+  assert.ok(Array.isArray(dueList.rows));
+});

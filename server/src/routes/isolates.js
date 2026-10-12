@@ -1,0 +1,72 @@
+import crypto from 'crypto';
+import { all, get, run, tx } from '../db/connection.js';
+import { authMiddleware } from '../middleware/auth.js';
+import { canEdit } from '../middleware/permissions.js';
+import { writeAudit } from '../lib/audit.js';
+import { cycleMonths, computeDue } from '../services/isolate.js';
+const uuid = () => crypto.randomUUID();
+function like(v) { return `%${String(v ?? '')}%`; }
+
+export default async function isolatesRoutes(fastify) {
+  fastify.get('/api/isolates', { preHandler: [authMiddleware] }, async (req) => {
+    const { q, country, limit = 50, offset = 0 } = req.query;
+    const conds = [], params = [];
+    if (q) { conds.push('(isolate_no LIKE ? OR region LIKE ?)'); params.push(like(q), like(q)); }
+    if (country) { conds.push('country=?'); params.push(country); }
+    const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+    return { rows: all(`SELECT * FROM isolate ${where} ORDER BY isolate_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]),
+      total: get(`SELECT COUNT(*) c FROM isolate ${where}`, params).c };
+  });
+  fastify.get('/api/isolates/due', { preHandler: [authMiddleware] }, async () => {
+    const rows = all('SELECT * FROM isolate').map(r => {
+      const cur = get("SELECT medium FROM tube WHERE isolate_id=? AND status='在存' ORDER BY filled_date DESC LIMIT 1", [r.id]);
+      const d = computeDue(r.last_activation_date, cycleMonths(cur?.medium));
+      return { ...r, due_date: d.due_date, overdue: d.overdue, due_soon: d.due_soon, days_left: d.days_left };
+    }).filter(r => r.due_date && (r.overdue || r.due_soon)).sort((a, b) => (a.days_left ?? 0) - (b.days_left ?? 0));
+    return { rows };
+  });
+  fastify.get('/api/isolates/:id', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const iso = get('SELECT * FROM isolate WHERE id=?', [req.params.id]);
+    if (!iso) return reply.status(404).send({ error: '未找到' });
+    const tubes = all('SELECT * FROM tube WHERE isolate_id=? ORDER BY filled_date DESC', [req.params.id]);
+    const events = all('SELECT * FROM subculture_event WHERE isolate_id=? ORDER BY activation_date DESC', [req.params.id]);
+    const cur = tubes.find(t => t.status === '在存');
+    const due = computeDue(iso.last_activation_date, cycleMonths(cur?.medium));
+    return { isolate: iso, tubes, events, due };
+  });
+  fastify.post('/api/isolates', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+    const d = req.body; const id = uuid();
+    run('INSERT INTO isolate (id,isolate_no,isolation_year,country,region,host,source_sample_id,note,last_activation_date,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      [id, d.isolate_no, d.isolation_year || null, d.country || null, d.region || null, d.host || null, d.source_sample_id || null, d.note || null, d.last_activation_date || null, req.user.id]);
+    return { id };
+  });
+  fastify.patch('/api/isolates/:id', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+    const body = req.body; const cols = Object.keys(body).filter(k => ['isolation_year','country','region','host','source_sample_id','note','last_activation_date'].includes(k));
+    if (cols.length) run(`UPDATE isolate SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+    return { isolate: get('SELECT * FROM isolate WHERE id=?', [req.params.id]) };
+  });
+  fastify.post('/api/isolates/:id/tubes', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+    const d = req.body; const id = uuid();
+    run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status,note) VALUES (?,?,?,?,?,?,?)',
+      [id, req.params.id, d.storage_node_id || null, d.medium || 'water', d.filled_date || null, d.status || '在存', d.note || null]);
+    return { id };
+  });
+  fastify.patch('/api/tubes/:id', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+    const body = req.body; const cols = Object.keys(body).filter(k => ['storage_node_id','medium','filled_date','status','note'].includes(k));
+    if (cols.length) run(`UPDATE tube SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+    return { success: true };
+  });
+  fastify.post('/api/isolates/:id/subcultures', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+    const d = req.body; const iid = req.params.id; const eid = uuid(); let tubeId = null;
+    const clock = d.return_date || d.activation_date;
+    tx(() => {
+      if (d.new_tube) { tubeId = uuid(); run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
+        [tubeId, iid, d.new_tube.storage_node_id || null, d.new_tube.medium || d.medium || 'water', d.new_tube.filled_date || clock || null, '在存']); }
+      run('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,result,return_date,new_tube_id,medium,note,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        [eid, iid, d.operator || null, d.activation_date || null, d.result || null, d.return_date || null, tubeId, d.medium || null, d.note || null, req.user.id]);
+      run('UPDATE isolate SET last_activation_date=? WHERE id=?', [clock, iid]);
+    });
+    writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req, after: { isolate_id: iid, activation_date: d.activation_date, result: d.result } });
+    return { id: eid, tubeId };
+  });
+}
