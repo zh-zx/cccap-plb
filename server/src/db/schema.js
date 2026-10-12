@@ -99,6 +99,28 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_card_batch ON fta_card(batch_id);
     CREATE INDEX IF NOT EXISTS idx_return_batch ON fta_return(batch_id);
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS isolate (
+      id TEXT PRIMARY KEY, isolate_no TEXT UNIQUE, isolation_year TEXT, country TEXT, region TEXT,
+      host TEXT, source_sample_id TEXT, note TEXT, last_activation_date TEXT,
+      created_by TEXT, created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS tube (
+      id TEXT PRIMARY KEY, isolate_id TEXT, storage_node_id TEXT, medium TEXT DEFAULT 'water',
+      filled_date TEXT, status TEXT DEFAULT '在存', note TEXT, created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (isolate_id) REFERENCES isolate(id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS subculture_event (
+      id TEXT PRIMARY KEY, isolate_id TEXT, operator TEXT, activation_date TEXT, result TEXT,
+      return_date TEXT, new_tube_id TEXT, medium TEXT, note TEXT, created_by TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (isolate_id) REFERENCES isolate(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_isolate_no ON isolate(isolate_no);
+    CREATE INDEX IF NOT EXISTS idx_isolate_country ON isolate(country);
+    CREATE INDEX IF NOT EXISTS idx_tube_isolate ON tube(isolate_id);
+    CREATE INDEX IF NOT EXISTS idx_sc_isolate ON subculture_event(isolate_id);
+  `);
   seedSettings();
   seedDict();
   seedStatus();
@@ -141,4 +163,6 @@ function seedStatus() {
       [crypto.randomUUID(), g, code, zh, '', order]);
   ['未开始','进行中','完成','失败'].forEach((s, i) => ins('stage_status', s, s, i));
   ['未结果','成功','Failed','存疑'].forEach((s, i) => ins('result_status', s, s, i));
+  ['成功','未成功'].forEach((s,i)=>ins('subculture_result', s, s, i));
+  ['在存','耗完','移出'].forEach((s,i)=>ins('tube_status', s, s, i));
 }
