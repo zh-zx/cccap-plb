@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { ScanLine } from 'lucide-react';
 import { api, qs } from '../../api';
 import { StatusPill, Drawer, Modal, EmptyState, Pagination } from '../../components/ui';
+import { ScanDialog, useUsbScan } from '../../components/Scan';
 
 const emptyAdd: any = { sample_no: '', country: '', host: '', variety: '', sampler: '', collect_year: '', genotype: '', result_status: '未结果' };
 
@@ -14,11 +16,14 @@ export default function Samples() {
   const [draft, setDraft] = useState<any>({});
   const [addOpen, setAddOpen] = useState(false);
   const [add, setAdd] = useState<any>({ ...emptyAdd });
+  const [scan, setScan] = useState(false);
 
   async function load() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); }
   useEffect(() => { load(); }, [page, filters]);
   useEffect(() => { (async () => { const [country, host, result_status] = await Promise.all([api('/api/dict?group=country'), api('/api/dict?group=host'), api('/api/dict?group=result_status')]); setDict({ country: country.items, host: host.items, result_status: result_status.items }); })(); }, []);
   const upd = (k: string, v: string) => { setPage(1); setFilters((s: any) => ({ ...s, [k]: v })); };
+  function applyScan(code: string) { setFilters((s: any) => ({ ...s, q: code })); setPage(1); setScan(false); }
+  useUsbScan(applyScan, !scan);
 
   async function open(s: any) { const full = await api(`/api/fta/samples/${s.id}`); setSel(full); setDraft({ ...full, genotype: (JSON.parse(full.genotype_json || '[]')).join(', ') }); }
   const d = (k: string, v: any) => setDraft((s: any) => ({ ...s, [k]: v }));
@@ -38,6 +43,7 @@ export default function Samples() {
         <select className="select" style={{ width: 120 }} value={filters.host} onChange={e => upd('host', e.target.value)}><option value="">寄主 全部</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
         <input className="input" style={{ width: 110 }} placeholder="采集年份" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
         <select className="select" style={{ width: 130 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+        <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
         <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
       </div>
 
@@ -109,6 +115,8 @@ export default function Samples() {
           <div className="field"><span className="label">结果状态</span><select className="select" value={add.result_status} onChange={e => setAdd((s: any) => ({ ...s, result_status: e.target.value }))}>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
         </div>
       </Modal>
+
+      <ScanDialog open={scan} onClose={() => setScan(false)} onCode={applyScan} />
     </div>
   );
 }

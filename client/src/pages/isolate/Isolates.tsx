@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { ScanLine } from 'lucide-react';
 import { api, qs } from '../../api';
 import { Modal, Drawer, EmptyState, Pagination, StatusPill } from '../../components/ui';
+import { ScanDialog, useUsbScan } from '../../components/Scan';
 
 const emptyIso: any = { isolate_no:'', isolation_year:'', country:'', region:'', host:'', source_sample_id:'', note:'' };
 const emptySc: any = { operator:'', activation_date:'', result:'成功', medium:'water', return_date:'', note:'', new_tube:{ storage_node_id:'', medium:'water', filled_date:'' } };
@@ -18,6 +20,7 @@ export default function Isolates() {
   const [addOpen,setAddOpen]=useState(false); const [add,setAdd]=useState<any>({...emptyIso});
   const [sel,setSel]=useState<any>(null); const [detail,setDetail]=useState<any>(null);
   const [scOpen,setScOpen]=useState(false); const [sc,setSc]=useState<any>(JSON.parse(JSON.stringify(emptySc)));
+  const [scan,setScan]=useState(false);
   const [locs,setLocs]=useState<any[]>([]);
 
   async function load(){ const r=await api('/api/isolates'+qs({q,country,limit:size,offset:(page-1)*size})); setRows(r.rows); setTotal(r.total); }
@@ -35,12 +38,15 @@ export default function Isolates() {
   }
   const ai=(k:string)=>(e:any)=>setAdd((s:any)=>({...s,[k]:e.target.value}));
   const cs=(k:string)=>(e:any)=>setSc((s:any)=>({...s,[k]:e.target.value}));
+  function applyScan(code:string){ setQ(code); setPage(1); setScan(false); }
+  useUsbScan(applyScan, !scan);
 
   return (
     <div>
       <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:'var(--sp-4)'}}>
         <input className="input" style={{width:240}} placeholder="搜索 菌株号/地区" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
         <select className="select" style={{width:140}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">国别 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+        <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
         <button className="btn btn-primary" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
       </div>
       <div className="card" style={{overflow:'auto'}}>
@@ -99,6 +105,8 @@ export default function Isolates() {
           <div style={{gridColumn:'1/-1'}} className="field"><span className="label">备注</span><input className="input" value={sc.note} onChange={cs('note')}/></div>
         </div>
       </Modal>
+
+      <ScanDialog open={scan} onClose={()=>setScan(false)} onCode={applyScan} title="扫码定位菌株"/>
     </div>
   );
 }
