@@ -26,3 +26,38 @@ test('规整样本：数值清洗/多值基因型/伪值优先状态', () => {
   assert.equal(r.latitude, null);
   assert.equal(r.well_no, null);
 });
+
+import { makeTestApp, makeUserAndToken } from './helpers.js';
+test('FTA CRUD + 分页检索 + 五阶段补录', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const ftaRoutes = (await import('../src/routes/fta.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(ftaRoutes); });
+  const token = await makeUserAndToken(app);
+  const H = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+
+  const b = await app.inject({ method: 'POST', url: '/api/fta/batches', headers: H, payload: { send_date: '2024-03-01', send_year: '2024', card_type: 'std4', quantity: 50, card_no_start: '0001', card_no_end: '0050', recipient: 'Waqas Raza', country: 'PK' } });
+  assert.equal(b.statusCode, 200); const batchId = b.json().id;
+
+  const r = await app.inject({ method: 'POST', url: `/api/fta/batches/${batchId}/returns`, headers: H, payload: { return_date: '2025-01-10', sender: 'Waqas Raza', quantity: 30, country: 'PK' } });
+  assert.equal(r.statusCode, 200);
+
+  const c = await app.inject({ method: 'POST', url: '/api/fta/cards', headers: H, payload: { card_no: '0001', batch_id: batchId, sample_count: 2, country: 'PK', sample_year: '2024' } });
+  assert.equal(c.statusCode, 200); const cardId = c.json().id;
+
+  const s = await app.inject({ method: 'POST', url: '/api/fta/samples', headers: H, payload: { sample_no: 'PK-0001-1', card_id: cardId, well_no: 1, country: 'PK', host: 'potato', genotype: 'EU_13_A2, Failed', latitude: 31.5, longitude: 74.3 } });
+  assert.equal(s.statusCode, 200); const sid = s.json().id;
+  const got = (await app.inject({ url: `/api/fta/samples/${sid}`, headers: H })).json();
+  assert.equal(got.result_status, 'Failed');
+  assert.deepEqual(JSON.parse(got.genotype_json), ['EU_13_A2']);
+
+  const upd = await app.inject({ method: 'PATCH', url: `/api/fta/samples/${sid}`, headers: H, payload: { extract_status: '完成', extract_date: '2025-02-01', extract_operator: '郭梅', result_status: '成功' } });
+  assert.equal(upd.json().sample.extract_operator, '郭梅');
+
+  const page = await app.inject({ url: '/api/fta/samples?country=PK&limit=10&offset=0', headers: H });
+  assert.ok(page.json().total >= 1);
+  // 无编辑权限的 viewer 不能建批次
+  const app2 = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(ftaRoutes); });
+  const vtok = await makeUserAndToken(app2, { username: 'vv', password: 'p', role: 'viewer' });
+  const denied = await app2.inject({ method: 'POST', url: '/api/fta/batches', headers: { authorization: `Bearer ${vtok}`, 'content-type': 'application/json' }, payload: { recipient: 'x' } });
+  assert.equal(denied.statusCode, 403);
+});
