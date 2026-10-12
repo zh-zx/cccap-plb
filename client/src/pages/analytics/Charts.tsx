@@ -177,8 +177,8 @@ export default function Charts() {
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: 'var(--sp-4)', marginBottom: 'var(--sp-5)' }}>
         <StatCard label="FTA 样品" value={s.samples_total} hint="累计登记样品" tone="accent" />
         <StatCard label="菌株" value={s.isolates_total} hint="分离培养入库" />
-        <StatCard label="逾期传代" value={s.due_overdue} hint="需立即处理" tone={s.due_overdue > 0 ? 'danger' : undefined} />
-        <StatCard label="临期传代" value={s.due_soon} hint="30 天内到期" tone={s.due_soon > 0 ? 'warn' : undefined} />
+        <StatCard label="逾期传代" value={s.due_overdue} hint="需立即处理" tone="danger" />
+        <StatCard label="临期传代" value={s.due_soon} hint="30 天内到期" tone="warn" />
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(330px,1fr))', gap: 'var(--sp-4)' }}>
