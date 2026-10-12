@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import Isolates from './Isolates';
 import Due from './Due';
-import { EmptyState } from '../../components/ui';
+import Locations from './Locations';
 const TABS: [string,string][] = [['isolates','菌株台账'], ['due','到期/传代'], ['locations','冻存管与位置']];
 export default function IsolateHub() {
   const [tab, setTab] = useState('isolates');
@@ -13,7 +13,7 @@ export default function IsolateHub() {
       </div>
       {tab==='isolates' && <Isolates/>}
       {tab==='due' && <Due/>}
-      {tab==='locations' && <EmptyState title="冻存管与位置" hint="位置浏览页在 G3 接入"/>}
+      {tab==='locations' && <Locations/>}
     </div>
   );
 }

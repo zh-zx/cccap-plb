@@ -28,6 +28,11 @@ export default function Isolates() {
   async function openSubculture(){ await flatLocs(); setSc(JSON.parse(JSON.stringify(emptySc))); if(detail?.isolate?.last_activation_date) setSc((s:any)=>({...s, activation_date:new Date().toISOString().slice(0,10)})); setScOpen(true); }
   async function create(){ await api('/api/isolates',{method:'POST',body:JSON.stringify(add)}); setAddOpen(false); setAdd({...emptyIso}); setPage(1); load(); }
   async function saveSc(){ await api(`/api/isolates/${detail.isolate.id}/subcultures`,{method:'POST',body:JSON.stringify({ ...sc, new_tube:{ ...sc.new_tube, medium:sc.medium, filled_date:sc.return_date } })}); setScOpen(false); const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); load(); }
+  async function printIso(){ if(!detail) return; const i=detail.isolate;
+    const html = `<div style="width:50mm;height:30mm;padding:2mm;font-family:sans-serif;color:#000"><div style="font-weight:bold;font-size:14pt">${i.isolate_no}</div><div style="font-size:9pt">${i.isolation_year||''} ${i.country||''}</div><div style="font-size:8pt;margin-top:2mm">活化 ${i.last_activation_date||''}</div></div>`;
+    await api('/api/print',{method:'POST',body:JSON.stringify({ items:[{id:i.id,code:i.isolate_no}], printerName:'', labelsHtml: html })});
+    alert('已提交打印任务（如无代理，任务将留在队列）');
+  }
   const ai=(k:string)=>(e:any)=>setAdd((s:any)=>({...s,[k]:e.target.value}));
   const cs=(k:string)=>(e:any)=>setSc((s:any)=>({...s,[k]:e.target.value}));
 
@@ -65,7 +70,7 @@ export default function Isolates() {
       </Modal>
 
       <Drawer open={!!sel} onClose={()=>setSel(null)} title={`菌株 ${sel?.isolate_no||''}`}
-        footer={<><button className="btn btn-ghost" onClick={()=>setSel(null)}>关闭</button><button className="btn btn-primary" onClick={openSubculture}>登记传代</button></>}>
+        footer={<><button className="btn btn-ghost" onClick={()=>setSel(null)}>关闭</button><button className="btn btn-ghost" onClick={printIso}>打印标签</button><button className="btn btn-primary" onClick={openSubculture}>登记传代</button></>}>
         {detail && (<>
           <div className="card card-pad" style={{marginBottom:'var(--sp-4)',display:'flex',gap:24,alignItems:'center'}}>
             <div><div className="label">当前到期</div><div style={{marginTop:4}}><DuePill due={detail.due}/></div></div>
