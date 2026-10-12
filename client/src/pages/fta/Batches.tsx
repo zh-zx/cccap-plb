@@ -1,0 +1,97 @@
+import { useEffect, useState } from 'react';
+import { api, qs } from '../../api';
+import { Modal, EmptyState, Pagination } from '../../components/ui';
+
+const emptyForm: any = { send_date: '', send_year: '', card_type: '', quantity: '', card_no_start: '', card_no_end: '', recipient: '', country: '', contact: '', address: '', courier: '', tracking_no: '', note: '' };
+
+export default function Batches() {
+  const [rows, setRows] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1); const size = 20;
+  const [q, setQ] = useState('');
+  const [dict, setDict] = useState<any>({});
+  const [open, setOpen] = useState(false);
+  const [form, setForm] = useState<any>({ ...emptyForm });
+  const [retFor, setRetFor] = useState<any>(null);
+  const [ret, setRet] = useState<any>({ return_date: '', sender: '', quantity: '', country: '', courier: '', tracking_no: '', note: '' });
+
+  async function load() { const r = await api('/api/fta/batches' + qs({ q, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); }
+  useEffect(() => { load(); }, [page, q]);
+  useEffect(() => { (async () => { const [country, card_type, courier] = await Promise.all([api('/api/dict?group=country'), api('/api/dict?group=card_type'), api('/api/dict?group=courier')]); setDict({ country: country.items, card_type: card_type.items, courier: courier.items }); })(); }, []);
+  const set = (k: string) => (e: any) => setForm((f: any) => ({ ...f, [k]: e.target.value }));
+  async function create() { await api('/api/fta/batches', { method: 'POST', body: JSON.stringify({ ...form, quantity: +form.quantity || 0 }) }); setOpen(false); setForm({ ...emptyForm }); setPage(1); load(); }
+  async function addReturn() { await api(`/api/fta/batches/${retFor.id}/returns`, { method: 'POST', body: JSON.stringify({ ...ret, quantity: +ret.quantity || 0 }) }); const rid = retFor.id; setRetFor(null); load(); void rid; }
+
+  const F = ({ k, label, type = 'text', ph = '' }: any) => (
+    <div className="field" style={{ minWidth: 150, flex: '1 1 150px' }}>
+      <span className="label">{label}</span>
+      <input className="input" type={type} placeholder={ph} value={form[k]} onChange={set(k)} />
+    </div>
+  );
+
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--sp-4)', gap: 12, flexWrap: 'wrap' }}>
+        <span className="muted">共 {total} 批 · 发卡后常跨年部分回收，未用卡可留用</span>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input className="input" style={{ width: 240 }} placeholder="搜索 领用人 / 编号段 / 国别" value={q} onChange={e => { setPage(1); setQ(e.target.value); }} />
+          <button className="btn btn-primary" onClick={() => setOpen(true)}>+ 新建批次</button>
+        </div>
+      </div>
+
+      <div className="card" style={{ overflow: 'auto' }}>
+        <table className="table">
+          <thead><tr><th>编号段</th><th>发卡日期</th><th>类型</th><th>数量</th><th>已回收</th><th>领用人</th><th>国别</th><th>快递单号</th><th></th></tr></thead>
+          <tbody>
+            {rows.map(b => (
+              <tr key={b.id}>
+                <td className="mono">{b.card_no_start}–{b.card_no_end}</td>
+                <td className="num">{b.send_date || '—'}</td>
+                <td>{b.card_type || '—'}</td>
+                <td className="num">{b.quantity}</td>
+                <td className="num">{b.returned_qty ?? 0}</td>
+                <td>{b.recipient}</td>
+                <td className="mono">{b.country}</td>
+                <td className="mono">{b.tracking_no || '—'}</td>
+                <td style={{ textAlign: 'right' }}><button className="btn btn-ghost btn-sm" onClick={() => { setRetFor(b); setRet({ return_date: '', sender: b.recipient || '', quantity: '', country: b.country || '', courier: '', tracking_no: '', note: '' }); }}>登记回收</button></td>
+              </tr>
+            ))}
+            {rows.length === 0 && <tr><td colSpan={9}><EmptyState title="还没有发卡批次" hint="点“+ 新建批次”录入" /></td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <Pagination page={page} size={size} total={total} onPage={setPage} />
+
+      <Modal open={open} onClose={() => setOpen(false)} title="新建发卡批次" wide
+        footer={<><button className="btn btn-ghost" onClick={() => setOpen(false)}>取消</button><button className="btn btn-primary" onClick={create}>保存</button></>}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--sp-4)' }}>
+          <F k="send_date" label="发卡日期" type="date" />
+          <F k="send_year" label="发卡年份" ph="2024" />
+          <div className="field"><span className="label">卡片类型</span>
+            <select className="select" value={form.card_type} onChange={set('card_type')}><option value="">选择…</option>{(dict.card_type || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+          <F k="quantity" label="发卡数量" type="number" />
+          <F k="card_no_start" label="编号起" /><F k="card_no_end" label="编号止" />
+          <F k="recipient" label="领用人" />
+          <div className="field"><span className="label">国别</span>
+            <select className="select" value={form.country} onChange={set('country')}><option value="">选择…</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
+          <div className="field"><span className="label">快递公司</span>
+            <select className="select" value={form.courier} onChange={set('courier')}><option value="">选择…</option>{(dict.courier || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+          <F k="contact" label="联系方式" /><F k="address" label="收件地址" /><F k="tracking_no" label="快递单号" />
+          <div style={{ gridColumn: '1 / -1' }}><F k="note" label="备注" /></div>
+        </div>
+      </Modal>
+
+      <Modal open={!!retFor} onClose={() => setRetFor(null)} title="登记回收"
+        footer={<><button className="btn btn-ghost" onClick={() => setRetFor(null)}>取消</button><button className="btn btn-primary" onClick={addReturn}>提交</button></>}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 'var(--sp-4)' }}>
+          <div className="field"><span className="label">回收日期</span><input className="input" type="date" value={ret.return_date} onChange={e => setRet((s: any) => ({ ...s, return_date: e.target.value }))} /></div>
+          <div className="field"><span className="label">寄卡人</span><input className="input" value={ret.sender} onChange={e => setRet((s: any) => ({ ...s, sender: e.target.value }))} /></div>
+          <div className="field"><span className="label">回收数量</span><input className="input" type="number" value={ret.quantity} onChange={e => setRet((s: any) => ({ ...s, quantity: e.target.value }))} /></div>
+          <div className="field"><span className="label">国别</span><input className="input" value={ret.country} onChange={e => setRet((s: any) => ({ ...s, country: e.target.value }))} /></div>
+          <div className="field"><span className="label">快递单号</span><input className="input" value={ret.tracking_no} onChange={e => setRet((s: any) => ({ ...s, tracking_no: e.target.value }))} /></div>
+          <div className="field"><span className="label">备注</span><input className="input" value={ret.note} onChange={e => setRet((s: any) => ({ ...s, note: e.target.value }))} /></div>
+        </div>
+      </Modal>
+    </div>
+  );
+}
