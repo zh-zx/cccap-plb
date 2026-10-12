@@ -19,6 +19,7 @@ import uploadRoutes from './routes/uploads.js';
 import excelRoutes from './routes/excel.js';
 import printRoutes, { registerPrintAgentWs } from './routes/print.js';
 import ftaRoutes from './routes/fta.js';
+import locationsRoutes from './routes/locations.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.PLB_PORT || '7801');
@@ -74,6 +75,7 @@ export async function buildApp() {
   await fastify.register(excelRoutes);
   await fastify.register(printRoutes);
   await fastify.register(ftaRoutes);
+  await fastify.register(locationsRoutes);
   return fastify;
 }
 
