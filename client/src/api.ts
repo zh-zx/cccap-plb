@@ -13,3 +13,10 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
   if (!res.ok) throw new Error(data.error || `请求失败 ${res.status}`);
   return data;
 }
+
+export function qs(obj: Record<string, any>): string {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(obj)) if (v !== undefined && v !== null && v !== '') p.append(k, String(v));
+  const s = p.toString();
+  return s ? '?' + s : '';
+}
