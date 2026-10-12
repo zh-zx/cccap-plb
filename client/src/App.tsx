@@ -8,6 +8,7 @@ import Dashboard from './pages/Dashboard';
 import Dict from './pages/Dict';
 import FtaHub from './pages/fta/FtaHub';
 import IsolateHub from './pages/isolate/IsolateHub';
+import AnalyticsHub from './pages/analytics/AnalyticsHub';
 import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
 import { ACCENTS, getMode, getAccent, setMode, setAccent } from './theme';
@@ -53,7 +54,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
   ]},
   { section: '系统', items: [
     { href: '#/print', label: '标签打印', icon: Printer },
-    { href: '#/stats', label: '分析 · 地图', icon: Map },
+    { href: '#/stats', label: '分析 · 地图', live: true, icon: Map },
   ]},
 ];
 
@@ -96,7 +97,7 @@ export default function App() {
             <button className="btn btn-ghost btn-sm" onClick={() => { clearToken(); setUser(null); }}>退出</button>
           </div>
         </div>
-        {route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : <Dashboard />}
+        {route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : <Dashboard />}
       </main>
       <Toaster />
     </div>
