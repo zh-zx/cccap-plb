@@ -1,0 +1,161 @@
+/* =========================================================================
+   CCCAP 晚疫病菌管理平台 — 设计系统基座 (Awwwards 级)
+   编辑 × 精密仪器：苔绿 accent + acid 高亮 + 墨/纸底；等宽 tabular 数据；
+   亮/暗双模 + 多 accent 预设；CSS 变量 + data-theme / data-accent 切换。
+   字体自托管(离线)：Inter(UI/正文) + JetBrains Mono(代码/编号/数字)。
+   ========================================================================= */
+
+/* ---- 自托管网页字体（放 public/fonts，离线可用，无需装系统字体）---- */
+@font-face { font-family:'Inter'; font-weight:400; font-style:normal; font-display:swap; src:url('/fonts/inter-400.woff2') format('woff2'); }
+@font-face { font-family:'Inter'; font-weight:600; font-style:normal; font-display:swap; src:url('/fonts/inter-600.woff2') format('woff2'); }
+@font-face { font-family:'Inter'; font-weight:700; font-style:normal; font-display:swap; src:url('/fonts/inter-700.woff2') format('woff2'); }
+@font-face { font-family:'JetBrains Mono'; font-weight:400; font-style:normal; font-display:swap; src:url('/fonts/jbmono-400.woff2') format('woff2'); }
+@font-face { font-family:'JetBrains Mono'; font-weight:500; font-style:normal; font-display:swap; src:url('/fonts/jbmono-500.woff2') format('woff2'); }
+@font-face { font-family:'JetBrains Mono'; font-weight:700; font-style:normal; font-display:swap; src:url('/fonts/jbmono-700.woff2') format('woff2'); }
+
+:root {
+  /* 字体栈 */
+  --font-ui: 'Inter', -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, 'SF Mono', Menlo, monospace;
+
+  /* 中性灰阶 (light) */
+  --ash-0:#FFFFFF; --ash-100:#F6F5F1; --ash-200:#E9E8E1; --ash-300:#D3D2C8;
+  --ash-400:#A9A89D; --ash-500:#7C7B70; --ash-600:#55544A; --ash-700:#39382F;
+  --ash-800:#232219; --ash-900:#14150F;
+
+  /* accent 预设默认 = moss 苔绿 */
+  --accent:#2F7A3A; --accent-strong:#245F2D; --accent-soft:#E7F1E6; --accent-contrast:#FFFFFF;
+  --accent-2:#F2C230;           /* acid 高亮/徽标底 */
+
+  /* 语义色 */
+  --ok:#1E8A46; --warn:#C77800; --danger:#C62828; --info:#2563A8;
+
+  /* 表面 (light) */
+  --bg:var(--ash-100); --surface:var(--ash-0); --surface-2:var(--ash-100);
+  --text:var(--ash-900); --text-dim:var(--ash-500); --text-mute:var(--ash-400);
+  --border:var(--ash-200); --border-strong:var(--ash-300);
+
+  /* 间距 */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px; --sp-6:32px; --sp-7:48px; --sp-8:64px;
+  /* 字阶 (modular) */
+  --fs-xs:12px; --fs-sm:13px; --fs-md:14px; --fs-lg:16px; --fs-xl:20px; --fs-2xl:26px; --fs-3xl:36px; --fs-4xl:52px;
+  /* 圆角 / 阴影 / 动效 */
+  --radius:10px; --radius-sm:6px; --radius-pill:999px;
+  --shadow-1:0 1px 2px rgba(20,21,15,.06), 0 1px 3px rgba(20,21,15,.05);
+  --shadow-2:0 6px 20px rgba(20,21,15,.08), 0 2px 6px rgba(20,21,15,.06);
+  --shadow-3:0 18px 48px rgba(20,21,15,.14);
+  --t-fast:120ms; --t-base:200ms; --t-slow:320ms; --ease:cubic-bezier(.2,.8,.2,1);
+
+  color-scheme: light;
+}
+
+/* ---- accent 预设 ---- */
+[data-accent="moss"]{ --accent:#2F7A3A; --accent-strong:#245F2D; --accent-soft:#E7F1E6; }
+[data-accent="ocean"]{ --accent:#1F6F78; --accent-strong:#16525A; --accent-soft:#E3F0F1; }
+[data-accent="amber"]{ --accent:#B5651D; --accent-strong:#8E4E16; --accent-soft:#F6EAD9; }
+[data-accent="plum"]{ --accent:#6B2E5E; --accent-strong:#512147; --accent-soft:#EFE3EE; }
+[data-accent="graphite"]{ --accent:#3A3F44; --accent-strong:#2A2E32; --accent-soft:#ECEEF0; }
+
+/* ---- 暗色 ---- */
+[data-theme="dark"]{
+  --bg:#101109; --surface:#191B12; --surface-2:#20231A;
+  --text:#ECEAE0; --text-dim:#A5A396; --text-mute:#75746A;
+  --border:#2B2E22; --border-strong:#3A3E2E;
+  --accent-soft:#22331F; --shadow-1:0 1px 2px rgba(0,0,0,.4);
+  --shadow-2:0 8px 24px rgba(0,0,0,.5); --shadow-3:0 20px 56px rgba(0,0,0,.6);
+  color-scheme: dark;
+}
+[data-theme="dark"][data-accent="moss"]{ --accent:#5AAE63; --accent-strong:#7EC986; }
+[data-theme="dark"][data-accent="ocean"]{ --accent:#4FB0BC; --accent-strong:#6FC7D1; }
+[data-theme="dark"][data-accent="amber"]{ --accent:#E0913F; --accent-strong:#EBAF6B; }
+[data-theme="dark"][data-accent="plum"]{ --accent:#C087B4; --accent-strong:#D2A3C8; }
+[data-theme="dark"][data-accent="graphite"]{ --accent:#9AA3AB; --accent-strong:#B7BEC4; }
+
+/* ---- 基础重置 ---- */
+*{ box-sizing:border-box; }
+html,body,#root{ height:100%; margin:0; }
+body{ font-family:var(--font-ui); background:var(--bg); color:var(--text);
+  font-size:var(--fs-md); line-height:1.5; -webkit-font-smoothing:antialiased;
+  transition:background var(--t-base) var(--ease), color var(--t-base) var(--ease); }
+a{ color:var(--accent); text-decoration:none; }
+:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; border-radius:2px; }
+
+/* ---- 排印工具 ---- */
+.mono{ font-family:var(--font-mono); }
+.num{ font-family:var(--font-mono); font-variant-numeric:tabular-nums; letter-spacing:-.01em; }
+.label{ font-family:var(--font-mono); font-size:var(--fs-xs); text-transform:uppercase;
+  letter-spacing:.04em; color:var(--text-dim); font-weight:500; }
+/* 中文标签不加宽字距，避免被撑开 */
+:lang(zh) .label, .label.zh{ letter-spacing:0; text-transform:none; }
+.h-display{ font-weight:700; letter-spacing:-.02em; line-height:1.08; }
+.page-title{ font-size:var(--fs-3xl); font-weight:700; letter-spacing:-.02em; margin:0; }
+.muted{ color:var(--text-dim); }
+
+/* ---- 按钮 ---- */
+.btn{ font-family:var(--font-ui); font-size:var(--fs-md); font-weight:600; border-radius:var(--radius-sm);
+  padding:9px 16px; border:1px solid transparent; cursor:pointer; background:transparent; color:var(--text);
+  transition:transform var(--t-fast) var(--ease), background var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease), border-color var(--t-base) var(--ease); }
+.btn:active{ transform:translateY(1px); }
+.btn-primary{ background:var(--accent); color:#fff; box-shadow:var(--shadow-1); }
+.btn-primary:hover{ background:var(--accent-strong); box-shadow:var(--shadow-2); }
+.btn-ghost{ border-color:var(--border-strong); color:var(--text); }
+.btn-ghost:hover{ background:var(--surface-2); }
+.btn-danger{ background:var(--danger); color:#fff; }
+.btn-danger:hover{ filter:brightness(.94); }
+.btn-sm{ padding:6px 10px; font-size:var(--fs-sm); }
+
+/* ---- 卡片 ---- */
+.card{ background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  box-shadow:var(--shadow-1); transition:box-shadow var(--t-base) var(--ease), transform var(--t-base) var(--ease), border-color var(--t-base) var(--ease); }
+.card-pad{ padding:var(--sp-5); }
+.card-hover:hover{ box-shadow:var(--shadow-2); border-color:var(--border-strong); }
+
+/* ---- 表单 ---- */
+.input,.select{ font-family:var(--font-ui); font-size:var(--fs-md); color:var(--text);
+  background:var(--surface); border:1px solid var(--border-strong); border-radius:var(--radius-sm);
+  padding:9px 12px; width:100%; transition:border-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease); }
+.input:focus,.select:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.field{ display:flex; flex-direction:column; gap:var(--sp-2); }
+
+/* ---- 徽标/pill ---- */
+.pill{ display:inline-flex; align-items:center; gap:6px; font-family:var(--font-mono); font-size:var(--fs-xs);
+  font-weight:500; letter-spacing:.06em; text-transform:uppercase; padding:3px 9px; border-radius:var(--radius-pill);
+  border:1px solid var(--border-strong); background:var(--surface-2); color:var(--text-dim); }
+.pill.ok{ background:var(--accent-soft); color:var(--ok); border-color:transparent; }
+.pill.warn{ background:#FBF0D8; color:var(--warn); border-color:transparent; }
+.pill.danger{ background:#F7E3E3; color:var(--danger); border-color:transparent; }
+
+/* ---- 表格 ---- */
+.table{ width:100%; border-collapse:collapse; font-size:var(--fs-sm); }
+.table th{ font-family:var(--font-mono); font-size:var(--fs-xs); text-transform:uppercase; letter-spacing:.1em;
+  color:var(--text-dim); text-align:left; padding:10px 12px; border-bottom:1.5px solid var(--border-strong); font-weight:500; }
+.table td{ padding:11px 12px; border-bottom:1px solid var(--border); }
+.table tbody tr{ transition:background var(--t-fast) var(--ease); }
+.table tbody tr:hover{ background:var(--surface-2); }
+
+/* ---- 导航壳 ---- */
+.shell{ display:flex; min-height:100vh; }
+.navrail{ width:232px; flex:0 0 232px; background:var(--surface); border-right:1px solid var(--border);
+  display:flex; flex-direction:column; padding:var(--sp-4); gap:var(--sp-2); position:sticky; top:0; height:100vh; }
+.navlink{ display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:var(--radius-sm);
+  color:var(--text-dim); font-weight:600; font-size:var(--fs-md); transition:background var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }
+.navlink:hover{ background:var(--surface-2); color:var(--text); }
+.navlink.active{ background:var(--accent-soft); color:var(--accent-strong); }
+.brand{ font-weight:700; letter-spacing:-.01em; font-size:var(--fs-lg); padding:var(--sp-2) var(--sp-3) var(--sp-4); }
+.main{ flex:1; padding:var(--sp-6) var(--sp-7); min-width:0; }
+
+/* ---- 骨架屏 ---- */
+.skeleton{ background:linear-gradient(90deg,var(--ash-200) 25%,var(--ash-100) 37%,var(--ash-200) 63%);
+  background-size:400% 100%; animation:shimmer 1.4s var(--ease) infinite; border-radius:var(--radius-sm); }
+[data-theme="dark"] .skeleton{ background:linear-gradient(90deg,#20231A 25%,#2B2E22 37%,#20231A 63%); background-size:400% 100%; }
+@keyframes shimmer{ 0%{background-position:100% 0} 100%{background-position:-100% 0} }
+
+/* ---- 淡入 ---- */
+@keyframes fadeUp{ from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none} }
+.fade-up{ animation:fadeUp var(--t-slow) var(--ease) both; }
+@media (prefers-reduced-motion: reduce){ *{ animation-duration:.01ms !important; transition-duration:.01ms !important; } }
+
+/* ---- 登录页 ---- */
+.login-wrap{ min-height:100vh; display:grid; place-items:center; padding:var(--sp-5);
+  background:radial-gradient(1200px 600px at 70% -10%, var(--accent-soft), transparent 60%), var(--bg); }
+.login-card{ width:100%; max-width:420px; }

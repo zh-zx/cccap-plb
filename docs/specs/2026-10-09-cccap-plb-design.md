@@ -325,3 +325,36 @@ cccap-plb/
 3. **历史数据迁移（可选）**：把两份 `.base` 里的既有记录一次性导入新库（解析代码已验证可行），是否纳入首期。
 4. 到期提醒阈值 N 天（默认 30）与介质周期表的具体值。
 5. **AI 平台连通性实测**：三种接法已通用提供（MCP-HTTP / MCP-stdio / REST+OpenAPI），实施期逐个实测主流 AI（Claude/Cursor/ChatGPT/国产办公 AI）实际表现即可，无需为每个平台定制界面。
+
+---
+
+## 17. 设计系统与品质基线（Awwwards 级，项目硬标准）
+
+> 原则：本项目**整体按 Awwwards 级品质打造**——不是通用后台模板，而是一套有辨识度的"编辑 × 精密仪器"设计系统。每块 UI 完成后走**截图自检→挑刺→迭代**回路。起点参考并优化 brc-helper-v2 的设计令牌（自有项目，可自由复用改进）。
+
+**基调**：苔绿(moss)主 accent + acid 高亮 + 墨/纸底；强字重层次、等宽 tabular 数字、克制留白、专业耐看。
+
+**设计令牌（CSS 变量 + `data-theme`）**
+- 色：`--ink`、`--paper`、`--accent`(苔绿默认)、`--accent-2`(acid)、语义 `--ok/--warn/--danger/--info`；中性 `ash-0..900`。
+- 字：自托管 **Inter**(UI/正文) + **JetBrains Mono**(代码/编号/数字) woff2（放 `client/public/fonts/`，离线）；中文系统栈 `"PingFang SC","Microsoft YaHei","Noto Sans SC"`；`font-variant-numeric: tabular-nums`；标签用 uppercase + 字距。
+- 间距 4/8/12/16/24/32/48/64；圆角令牌（brutalist=0 与 soft=可配）；分层阴影；栅格。
+- 动效：时长 120/200/320ms，缓动 `cubic-bezier(.2,.8,.2,1)`；hover/focus/route 过渡；骨架屏。
+
+**主题**：亮/暗双模 + 多 accent 预设（苔绿/海青/琥珀/紫红/石墨）+ 管理员自定义主色；用户选择存 localStorage 按人记忆。
+
+**组件质感**：统一 Button/Card/Input/Select/Modal/Toast/Badge/NavRail/PageHeader/表格/空态/加载态/错误态，均按上述令牌实现，杜绝默认样式。
+
+**数据可视化与地图**：ECharts 定制主题（取自令牌、含暗色）；地图定制分区着色（按基因型/国别）、点位聚类。
+
+## 18. 性能与大数据量（万级→数十万级）
+- 后端：分页（limit/offset 或 keyset）+ 排序/筛选走查询参数；对 `sample_no/card_no/country/genotype/isolate_no/到期日期` 建索引；统计用 SQL 聚合；地图点接口只回经纬度+最小字段，必要时服务端网格聚合。
+- 前端：表格/长列表**虚拟滚动**(react-window)；地图点位**聚类/抽稀**；路由懒加载；骨架屏。
+- DB：WAL（已具备）+ 新增索引。
+
+## 19. 打印引擎 v2（修订 §7.3）
+- **多代理/多打印机**：每个 print-agent 带稳定 `printer-id` + 支持的打印机/尺寸能力注册到服务器；作业按目标打印机路由；任意终端可发起。
+- **每标签自定义尺寸与形状**：`label_template` 携带 width/height(mm) + 形状；一个批次可按尺寸分组混排；`@page` 按标签实际尺寸。
+- **双输出**：HTML→静默打印（通用打印机）；**ZPL**→网络热敏（Zebra）保证小标签精度。
+- **码制**：Code128 / QR / DataMatrix。
+- **扫码枪输入**：条码/二维码扫描回填样品/菌株。
+- **数据源**：代理不直连数据库，数据由服务器提供。

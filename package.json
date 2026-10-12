@@ -1,0 +1,10 @@
+{
+  "name": "cccap-plb",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "cd client && npm run dev",
+    "api": "cd server && node src/index.js",
+    "test": "cd server && npm test"
+  }
+}
