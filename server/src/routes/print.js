@@ -1,5 +1,6 @@
 import { run, get, all } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
+import { canEdit } from '../middleware/permissions.js';
 import { getSetting } from '../db/settings.js';
 import { writeAudit } from '../lib/audit.js';
 import crypto from 'crypto';
@@ -50,7 +51,7 @@ export function registerPrintAgentWs(fastify) {
 }
 
 export default async function printRoutes(fastify) {
-  fastify.post('/api/print', { preHandler: [authMiddleware] }, async (request, reply) => {
+  fastify.post('/api/print', { preHandler: [authMiddleware, canEdit] }, async (request, reply) => {
     const { items, templateId, printerName, operator, medium, copies, labelsHtml } = request.body;
     if (!items || items.length === 0) return reply.status(400).send({ error: '没有要打印的项目' });
 
