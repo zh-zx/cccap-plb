@@ -61,3 +61,22 @@ test('FTA CRUD + 分页检索 + 五阶段补录', async () => {
   const denied = await app2.inject({ method: 'POST', url: '/api/fta/batches', headers: { authorization: `Bearer ${vtok}`, 'content-type': 'application/json' }, payload: { recipient: 'x' } });
   assert.equal(denied.statusCode, 403);
 });
+
+test('结果导入：按样品号回填基因型+状态(合并/伪值)', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const ftaRoutes = (await import('../src/routes/fta.js')).default;
+  const excelRoutes = (await import('../src/routes/excel.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(ftaRoutes); await f.register(excelRoutes); });
+  const token = await makeUserAndToken(app);
+  const H = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  const c = await app.inject({ method: 'POST', url: '/api/fta/cards', headers: H, payload: { card_no: 'X1', sample_count: 1 } });
+  await app.inject({ method: 'POST', url: '/api/fta/samples', headers: H, payload: { sample_no: 'X1-1', card_id: c.json().id, country: 'CN' } });
+  const M = { key: '样品编号', genotype: '基因型', date: '测序日期' };
+  const r1 = await app.inject({ method: 'POST', url: '/api/excel/import', headers: H, payload: { target: 'fta_result', mapping: M, rows: [{ 样品编号: 'X1-1', 基因型: 'US_1', 测序日期: '2025-03-01' }] } });
+  assert.equal(r1.statusCode, 200); assert.equal(r1.json().updated, 1);
+  const s1 = (await app.inject({ url: '/api/fta/samples?q=X1-1', headers: H })).json().rows[0];
+  assert.equal(s1.result_status, '成功'); assert.deepEqual(JSON.parse(s1.genotype_json), ['US_1']);
+  await app.inject({ method: 'POST', url: '/api/excel/import', headers: H, payload: { target: 'fta_result', mapping: M, rows: [{ 样品编号: 'X1-1', 基因型: 'Failed', 测序日期: '' }] } });
+  const s2 = (await app.inject({ url: '/api/fta/samples?q=X1-1', headers: H })).json().rows[0];
+  assert.equal(s2.result_status, 'Failed'); assert.ok(JSON.parse(s2.genotype_json).includes('US_1'));
+});
