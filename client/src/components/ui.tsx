@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 
 export const RESULT_TONE: Record<string, string> = { '成功': 'ok', 'Failed': 'danger', '存疑': 'warn', '对照': 'warn', '未结果': '' };
@@ -74,6 +75,64 @@ export function Pagination({ page, size, total, onPage }: { page: number; size: 
         <button className="btn btn-ghost btn-sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>上一页</button>
         <button className="btn btn-ghost btn-sm" disabled={page >= pages} onClick={() => onPage(page + 1)}>下一页</button>
       </div>
+    </div>
+  );
+}
+
+/* ---- 页头：eyebrow + 展示标题 + 右侧动作 ---- */
+export function PageHeader({ eyebrow, title, actions }: { eyebrow?: string; title: string; actions?: ReactNode }) {
+  return (
+    <div className="page-head">
+      <div className="page-head-main">
+        {eyebrow && <span className="eyebrow">{eyebrow}</span>}
+        <h1 className="page-title">{title}</h1>
+      </div>
+      {actions && <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>{actions}</div>}
+    </div>
+  );
+}
+
+/* ---- 统计卡：Fraunces 大数字 + 语义色 ---- */
+export type StatTone = 'ok' | 'warn' | 'danger' | 'accent';
+export function StatCard({ label, value, hint, tone }: { label: string; value: ReactNode; hint?: ReactNode; tone?: StatTone }) {
+  return (
+    <div className={`card card-pad card-hover stat-card${tone ? ` tone-${tone}` : ''}`}>
+      <div className="stat-label">{label}</div>
+      <div className="stat-num">{value}</div>
+      {hint && <div className="stat-hint">{hint}</div>}
+    </div>
+  );
+}
+
+/* ---- Toast 事件总线（无外部依赖）---- */
+export type ToastTone = 'ok' | 'warn' | 'danger' | 'info' | 'accent';
+const TOAST_EVT = 'plb:toast';
+let toastSeq = 0;
+export function toast(msg: string, tone: ToastTone = 'accent') {
+  const detail = { id: ++toastSeq, msg, tone };
+  window.dispatchEvent(new CustomEvent(TOAST_EVT, { detail }));
+}
+
+type ToastItem = { id: number; msg: string; tone: ToastTone };
+export function Toaster() {
+  const [items, setItems] = useState<ToastItem[]>([]);
+  useEffect(() => {
+    const h = (e: Event) => {
+      const d = (e as CustomEvent<ToastItem>).detail;
+      setItems(prev => [...prev, d]);
+      window.setTimeout(() => setItems(prev => prev.filter(x => x.id !== d.id)), 3000);
+    };
+    window.addEventListener(TOAST_EVT, h);
+    return () => window.removeEventListener(TOAST_EVT, h);
+  }, []);
+  return (
+    <div className="toaster" aria-live="polite">
+      {items.map(t => (
+        <div key={t.id} className={`toast ${t.tone === 'accent' ? '' : t.tone}`}>
+          <span className="toast-dot" />
+          <span>{t.msg}</span>
+        </div>
+      ))}
     </div>
   );
 }

@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react';
+import {
+  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Dict from './pages/Dict';
 import FtaHub from './pages/fta/FtaHub';
 import IsolateHub from './pages/isolate/IsolateHub';
+import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
 import { ACCENTS, getMode, getAccent, setMode, setAccent } from './theme';
 import type { Accent } from './theme';
@@ -15,33 +20,41 @@ const ACCENT_HEX: Record<Accent, string> = {
 function ThemeControls() {
   const [mode, setM] = useState(getMode());
   const [accent, setA] = useState(getAccent());
+  const Dark = mode === 'dark';
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
       <div style={{ display: 'flex', gap: 7 }}>
         {ACCENTS.map(a => (
           <button key={a.id} title={a.zh} aria-label={a.zh}
             onClick={() => { setAccent(a.id); setA(a.id); }}
-            style={{ width: 16, height: 16, borderRadius: '50%', cursor: 'pointer',
+            style={{ width: 16, height: 16, borderRadius: '50%', cursor: 'pointer', padding: 0,
               background: ACCENT_HEX[a.id],
               border: accent === a.id ? '2px solid var(--text)' : '2px solid transparent',
               boxShadow: '0 0 0 1px var(--border-strong) inset' }} />
         ))}
       </div>
       <button className="btn btn-ghost btn-sm"
-        onClick={() => { const m = mode === 'dark' ? 'light' : 'dark'; setMode(m); setM(m); }}>
-        {mode === 'dark' ? '☾ 暗色' : '☀ 亮色'}
+        onClick={() => { const m = Dark ? 'light' : 'dark'; setMode(m); setM(m); }}>
+        {Dark ? <Moon size={15} /> : <Sun size={15} />} {Dark ? '暗色' : '亮色'}
       </button>
     </div>
   );
 }
 
-const NAV: { href: string; label: string; live?: boolean }[] = [
-  { href: '#/dashboard', label: '工作台', live: true },
-  { href: '#/dict', label: '字典管理', live: true },
-  { href: '#/fta', label: 'FTA 卡管理', live: true },
-  { href: '#/isolate', label: '晚疫病菌库', live: true },
-  { href: '#/print', label: '标签打印' },
-  { href: '#/stats', label: '分析 · 地图' },
+type NavItem = { href: string; label: string; live?: boolean; icon: LucideIcon };
+const NAV: { section: string; items: NavItem[] }[] = [
+  { section: '概览', items: [
+    { href: '#/dashboard', label: '工作台', live: true, icon: LayoutDashboard },
+  ]},
+  { section: '资源', items: [
+    { href: '#/fta', label: 'FTA 卡管理', live: true, icon: Fingerprint },
+    { href: '#/isolate', label: '晚疫病菌库', live: true, icon: Microscope },
+    { href: '#/dict', label: '字典管理', live: true, icon: BookMarked },
+  ]},
+  { section: '系统', items: [
+    { href: '#/print', label: '标签打印', icon: Printer },
+    { href: '#/stats', label: '分析 · 地图', icon: Map },
+  ]},
 ];
 
 export default function App() {
@@ -57,11 +70,21 @@ export default function App() {
   return (
     <div className="shell fade-up">
       <aside className="navrail">
-        <div className="brand">CCCAP <span className="muted" style={{ fontWeight: 400 }}>· 晚疫病菌平台</span></div>
-        {NAV.map(n => n.live ? (
-          <a key={n.href} href={n.href} className={`navlink${route === n.href ? ' active' : ''}`}>{n.label}</a>
-        ) : (
-          <span key={n.href} className="navlink" style={{ opacity: .4, cursor: 'not-allowed' }} title="阶段 1–3 加入">{n.label}</span>
+        <div className="brand">CCCAP <span className="muted" style={{ fontWeight: 400, fontFamily: 'var(--font-ui)', fontSize: 'var(--fs-sm)' }}>· 晚疫病菌平台</span></div>
+        {NAV.map(group => (
+          <div key={group.section}>
+            <div className="navsection">{group.section}</div>
+            {group.items.map(n => {
+              const Icon = n.icon;
+              const cls = `navlink${route === n.href ? ' active' : ''}`;
+              const inner = <><span className="nav-ico"><Icon size={18} strokeWidth={1.9} /></span><span>{n.label}</span></>;
+              return n.live ? (
+                <a key={n.href} href={n.href} className={cls}>{inner}</a>
+              ) : (
+                <span key={n.href} className="navlink" style={{ opacity: .4, cursor: 'not-allowed' }} title="阶段 1–3 加入">{inner}</span>
+              );
+            })}
+          </div>
         ))}
         <div style={{ marginTop: 'auto' }} className="label">v0.1 · 阶段0</div>
       </aside>
@@ -75,6 +98,7 @@ export default function App() {
         </div>
         {route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : <Dashboard />}
       </main>
+      <Toaster />
     </div>
   );
 }
