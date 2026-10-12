@@ -2,7 +2,9 @@ import crypto from 'crypto';
 import { all, get, run } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
+import { computeDue, cycleMonths } from '../services/isolate.js';
 const uuid = () => crypto.randomUUID();
+function safeMeta(s){ try { return JSON.parse(s) || {}; } catch { return {}; } }
 
 export default async function locationsRoutes(fastify) {
   fastify.get('/api/locations', { preHandler: [authMiddleware] }, async (req) => {
@@ -15,6 +17,40 @@ export default async function locationsRoutes(fastify) {
     const parts = []; let cur = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
     while (cur) { parts.unshift(cur.name || cur.code); cur = cur.parent_id ? get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]) : null; }
     return { path: parts.join(' / ') };
+  });
+  // 顶层设备（根）作为瓦片
+  fastify.get('/api/locations/grid', { preHandler: [authMiddleware] }, async () => {
+    const devices = all('SELECT * FROM storage_node WHERE parent_id IS NULL ORDER BY kind, name');
+    return { node: null, view: 'tiles', childKind: 'device',
+      tiles: devices.map(d => ({ id: d.id, kind: d.kind, name: d.name, code: d.code, meta: safeMeta(d.meta_json) })) };
+  });
+  // 某个节点的网格：box→孔位格(带占用/逾期)；device/其它→子节点瓦片
+  fastify.get('/api/locations/:id/grid', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const node = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
+    if (!node) return reply.status(404).send({ error: '未找到' });
+    if (node.kind === 'box') {
+      const slots = all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY name', [node.id]);
+      const cells = slots.map(s => {
+        const tube = get("SELECT * FROM tube WHERE storage_node_id=? AND status='在存' ORDER BY filled_date DESC LIMIT 1", [s.id]);
+        let occ = null;
+        if (tube) {
+          const iso = get('SELECT id,isolate_no,country,last_activation_date FROM isolate WHERE id=?', [tube.isolate_id]);
+          const due = iso ? computeDue(iso.last_activation_date, cycleMonths(tube.medium)) : null;
+          occ = { tubeId: tube.id, medium: tube.medium, isolateId: iso?.id || null, isolate_no: iso?.isolate_no || null, country: iso?.country || null, overdue: due?.overdue || false, due_soon: due?.due_soon || false };
+        }
+        return { slotId: s.id, name: s.name, code: s.code, occupancy: occ };
+      });
+      const meta = safeMeta(node.meta_json);
+      return { node: { id: node.id, name: node.name, kind: 'box' }, view: 'cells', rows: meta.rows || null, cols: meta.cols || null, cells };
+    }
+    const kids = all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY kind, name', [node.id]);
+    const tiles = kids.map(k => {
+      const occupied = get("SELECT COUNT(*) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [k.id]).c;
+      const total = get('SELECT COUNT(*) c FROM storage_node WHERE parent_id=?', [k.id]).c;
+      return { id: k.id, kind: k.kind, name: k.name, code: k.code, occupied, total, meta: safeMeta(k.meta_json) };
+    });
+    const childKind = kids[0]?.kind || null;
+    return { node: { id: node.id, name: node.name, kind: node.kind }, view: 'tiles', childKind, tiles };
   });
   fastify.post('/api/locations', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const d = req.body; const id = uuid();
