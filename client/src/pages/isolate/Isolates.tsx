@@ -1,0 +1,99 @@
+import { useEffect, useState } from 'react';
+import { api, qs } from '../../api';
+import { Modal, Drawer, EmptyState, Pagination, StatusPill } from '../../components/ui';
+
+const emptyIso: any = { isolate_no:'', isolation_year:'', country:'', region:'', host:'', source_sample_id:'', note:'' };
+const emptySc: any = { operator:'', activation_date:'', result:'成功', medium:'water', return_date:'', note:'', new_tube:{ storage_node_id:'', medium:'water', filled_date:'' } };
+
+function DuePill({ due }: { due: any }) {
+  if (!due || !due.due_date) return <span className="muted">—</span>;
+  const cls = due.overdue ? 'pill danger' : due.due_soon ? 'pill warn' : 'pill ok';
+  return <span className={cls}>{due.overdue ? `逾期 ${-due.days_left} 天` : `${due.days_left} 天后`}</span>;
+}
+
+export default function Isolates() {
+  const [rows,setRows]=useState<any[]>([]); const [total,setTotal]=useState(0);
+  const [page,setPage]=useState(1); const size=25; const [q,setQ]=useState(''); const [country,setCountry]=useState('');
+  const [dict,setDict]=useState<any>({});
+  const [addOpen,setAddOpen]=useState(false); const [add,setAdd]=useState<any>({...emptyIso});
+  const [sel,setSel]=useState<any>(null); const [detail,setDetail]=useState<any>(null);
+  const [scOpen,setScOpen]=useState(false); const [sc,setSc]=useState<any>(JSON.parse(JSON.stringify(emptySc)));
+  const [locs,setLocs]=useState<any[]>([]);
+
+  async function load(){ const r=await api('/api/isolates'+qs({q,country,limit:size,offset:(page-1)*size})); setRows(r.rows); setTotal(r.total); }
+  useEffect(()=>{load();},[page,q,country]);
+  useEffect(()=>{ (async()=>{ const [c,h,m,sr]=await Promise.all([api('/api/dict?group=country'),api('/api/dict?group=host'),api('/api/dict?group=medium'),api('/api/dict?group=subculture_result')]); setDict({country:c.items,host:h.items,medium:m.items,sr:sr.items}); })(); },[]);
+  async function openIso(iso:any){ const d=await api(`/api/isolates/${iso.id}`); setDetail(d); setSel(iso); }
+  async function flatLocs(){ const roots=(await api('/api/locations?root=1')).rows; const out:any[]=[]; for(const r of roots){ out.push({id:r.id,label:`${r.name}`}); const kids=(await api('/api/locations?parent='+r.id)).rows; for(const k of kids){ out.push({id:k.id,label:`${r.name} / ${k.name}`}); } } setLocs(out); }
+  async function openSubculture(){ await flatLocs(); setSc(JSON.parse(JSON.stringify(emptySc))); if(detail?.isolate?.last_activation_date) setSc((s:any)=>({...s, activation_date:new Date().toISOString().slice(0,10)})); setScOpen(true); }
+  async function create(){ await api('/api/isolates',{method:'POST',body:JSON.stringify(add)}); setAddOpen(false); setAdd({...emptyIso}); setPage(1); load(); }
+  async function saveSc(){ await api(`/api/isolates/${detail.isolate.id}/subcultures`,{method:'POST',body:JSON.stringify({ ...sc, new_tube:{ ...sc.new_tube, medium:sc.medium, filled_date:sc.return_date } })}); setScOpen(false); const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); load(); }
+  const ai=(k:string)=>(e:any)=>setAdd((s:any)=>({...s,[k]:e.target.value}));
+  const cs=(k:string)=>(e:any)=>setSc((s:any)=>({...s,[k]:e.target.value}));
+
+  return (
+    <div>
+      <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:'var(--sp-4)'}}>
+        <input className="input" style={{width:240}} placeholder="搜索 菌株号/地区" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
+        <select className="select" style={{width:140}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">国别 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+        <button className="btn btn-primary" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
+      </div>
+      <div className="card" style={{overflow:'auto'}}>
+        <table className="table"><thead><tr><th>菌株号</th><th>分离年</th><th>国别</th><th>地区</th><th>寄主</th><th>最近活化</th><th>到期</th></tr></thead>
+        <tbody>{rows.map(iso=>(
+          <tr key={iso.id} style={{cursor:'pointer'}} onClick={()=>openIso(iso)}>
+            <td className="mono" style={{fontWeight:600}}>{iso.isolate_no}</td>
+            <td className="num">{iso.isolation_year||'—'}</td><td className="mono">{iso.country||'—'}</td>
+            <td>{iso.region||'—'}</td><td>{iso.host||'—'}</td><td className="num">{iso.last_activation_date||'—'}</td>
+            <td><span className="muted" style={{fontSize:'var(--fs-xs)'}}>打开详情查看到期</span></td>
+          </tr> ))}
+        {rows.length===0 && <tr><td colSpan={7}><EmptyState title="还没有菌株" hint="点“+ 新菌株”录入，或等待历史导入"/></td></tr>}</tbody></table>
+      </div>
+      <Pagination page={page} size={size} total={total} onPage={setPage}/>
+
+      <Modal open={addOpen} onClose={()=>setAddOpen(false)} title="新菌株"
+        footer={<><button className="btn btn-ghost" onClick={()=>setAddOpen(false)}>取消</button><button className="btn btn-primary" onClick={create}>保存</button></>}>
+        <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'var(--sp-4)'}}>
+          <div className="field"><span className="label">菌株号 *</span><input className="input mono" value={add.isolate_no} onChange={ai('isolate_no')}/></div>
+          <div className="field"><span className="label">分离年份</span><input className="input" value={add.isolation_year} onChange={ai('isolation_year')}/></div>
+          <div className="field"><span className="label">国别</span><select className="select" value={add.country} onChange={ai('country')}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
+          <div className="field"><span className="label">地区</span><input className="input" value={add.region} onChange={ai('region')}/></div>
+          <div className="field"><span className="label">寄主</span><select className="select" value={add.host} onChange={ai('host')}><option value="">选择…</option>{(dict.host||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+          <div className="field"><span className="label">来源样品号(可选)</span><input className="input mono" value={add.source_sample_id} onChange={ai('source_sample_id')}/></div>
+          <div style={{gridColumn:'1/-1'}} className="field"><span className="label">备注</span><input className="input" value={add.note} onChange={ai('note')}/></div>
+        </div>
+      </Modal>
+
+      <Drawer open={!!sel} onClose={()=>setSel(null)} title={`菌株 ${sel?.isolate_no||''}`}
+        footer={<><button className="btn btn-ghost" onClick={()=>setSel(null)}>关闭</button><button className="btn btn-primary" onClick={openSubculture}>登记传代</button></>}>
+        {detail && (<>
+          <div className="card card-pad" style={{marginBottom:'var(--sp-4)',display:'flex',gap:24,alignItems:'center'}}>
+            <div><div className="label">当前到期</div><div style={{marginTop:4}}><DuePill due={detail.due}/></div></div>
+            <div><div className="label">最近活化</div><div className="num" style={{marginTop:4}}>{detail.isolate.last_activation_date||'—'}</div></div>
+            <div><div className="label">分离</div><div className="num" style={{marginTop:4}}>{detail.isolate.isolation_year||'—'} · {detail.isolate.country||'—'}</div></div>
+          </div>
+          <div className="label" style={{marginBottom:8}}>冻存管（{detail.tubes.length}）</div>
+          <table className="table" style={{marginBottom:'var(--sp-5)'}}><thead><tr><th>介质</th><th>装管日期</th><th>状态</th><th>位置</th></tr></thead>
+          <tbody>{detail.tubes.map((t:any)=><tr key={t.id}><td>{t.medium}</td><td className="num">{t.filled_date||'—'}</td><td><span className={`pill ${t.status==='在存'?'ok':''}`}>{t.status}</span></td><td className="muted">{t.storage_node_id? t.storage_node_id.slice(0,8):'—'}</td></tr>)}</tbody></table>
+          <div className="label" style={{marginBottom:8}}>传代历史（{detail.events.length}）</div>
+          {detail.events.map((e:any)=><div key={e.id} style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)'}}>
+            <span className="num">{e.activation_date||'—'}</span><span>{e.operator||'—'}</span><StatusPill status={e.result}/></div>)}
+          {detail.events.length===0 && <div className="muted">尚无传代记录</div>}
+        </>)}
+      </Drawer>
+
+      <Modal open={scOpen} onClose={()=>setScOpen(false)} title="登记传代（活化→转回新管）"
+        footer={<><button className="btn btn-ghost" onClick={()=>setScOpen(false)}>取消</button><button className="btn btn-primary" onClick={saveSc}>提交</button></>}>
+        <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'var(--sp-4)'}}>
+          <div className="field"><span className="label">操作人</span><input className="input" value={sc.operator} onChange={cs('operator')}/></div>
+          <div className="field"><span className="label">活化日期</span><input className="input" type="date" value={sc.activation_date} onChange={cs('activation_date')}/></div>
+          <div className="field"><span className="label">转回冻存管日期</span><input className="input" type="date" value={sc.return_date} onChange={cs('return_date')}/></div>
+          <div className="field"><span className="label">活化结果</span><select className="select" value={sc.result} onChange={cs('result')}>{(dict.sr||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+          <div className="field"><span className="label">介质</span><select className="select" value={sc.medium} onChange={cs('medium')}>{(dict.medium||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+          <div className="field"><span className="label">新管位置</span><select className="select" value={sc.new_tube.storage_node_id} onChange={e=>setSc((s:any)=>({...s,new_tube:{...s.new_tube,storage_node_id:e.target.value}}))}><option value="">选择位置…</option>{locs.map(l=><option key={l.id} value={l.id}>{l.label}</option>)}</select></div>
+          <div style={{gridColumn:'1/-1'}} className="field"><span className="label">备注</span><input className="input" value={sc.note} onChange={cs('note')}/></div>
+        </div>
+      </Modal>
+    </div>
+  );
+}

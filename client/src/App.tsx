@@ -3,6 +3,7 @@ import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Dict from './pages/Dict';
 import FtaHub from './pages/fta/FtaHub';
+import IsolateHub from './pages/isolate/IsolateHub';
 import { api, getToken, clearToken } from './api';
 import { ACCENTS, getMode, getAccent, setMode, setAccent } from './theme';
 import type { Accent } from './theme';
@@ -38,7 +39,7 @@ const NAV: { href: string; label: string; live?: boolean }[] = [
   { href: '#/dashboard', label: '工作台', live: true },
   { href: '#/dict', label: '字典管理', live: true },
   { href: '#/fta', label: 'FTA 卡管理', live: true },
-  { href: '#/isolate', label: '晚疫病菌库' },
+  { href: '#/isolate', label: '晚疫病菌库', live: true },
   { href: '#/print', label: '标签打印' },
   { href: '#/stats', label: '分析 · 地图' },
 ];
@@ -72,7 +73,7 @@ export default function App() {
             <button className="btn btn-ghost btn-sm" onClick={() => { clearToken(); setUser(null); }}>退出</button>
           </div>
         </div>
-        {route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : <Dashboard />}
+        {route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : <Dashboard />}
       </main>
     </div>
   );
