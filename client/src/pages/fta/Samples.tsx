@@ -1,0 +1,114 @@
+import { useEffect, useState } from 'react';
+import { api, qs } from '../../api';
+import { StatusPill, Drawer, Modal, EmptyState, Pagination } from '../../components/ui';
+
+const emptyAdd: any = { sample_no: '', country: '', host: '', variety: '', sampler: '', collect_year: '', genotype: '', result_status: '未结果' };
+
+export default function Samples() {
+  const [rows, setRows] = useState<any[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1); const size = 25;
+  const [filters, setFilters] = useState<any>({ q: '', country: '', host: '', collect_year: '', result_status: '' });
+  const [dict, setDict] = useState<any>({});
+  const [sel, setSel] = useState<any>(null);
+  const [draft, setDraft] = useState<any>({});
+  const [addOpen, setAddOpen] = useState(false);
+  const [add, setAdd] = useState<any>({ ...emptyAdd });
+
+  async function load() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); }
+  useEffect(() => { load(); }, [page, filters]);
+  useEffect(() => { (async () => { const [country, host, result_status] = await Promise.all([api('/api/dict?group=country'), api('/api/dict?group=host'), api('/api/dict?group=result_status')]); setDict({ country: country.items, host: host.items, result_status: result_status.items }); })(); }, []);
+  const upd = (k: string, v: string) => { setPage(1); setFilters((s: any) => ({ ...s, [k]: v })); };
+
+  async function open(s: any) { const full = await api(`/api/fta/samples/${s.id}`); setSel(full); setDraft({ ...full, genotype: (JSON.parse(full.genotype_json || '[]')).join(', ') }); }
+  const d = (k: string, v: any) => setDraft((s: any) => ({ ...s, [k]: v }));
+  async function save() {
+    await api(`/api/fta/samples/${sel.id}`, { method: 'PATCH', body: JSON.stringify({ genotype: draft.genotype, result_status: draft.result_status, extract_status: draft.extract_status, extract_date: draft.extract_date, extract_operator: draft.extract_operator, pcr_status: draft.pcr_status, pcr_date: draft.pcr_date, seq_status: draft.seq_status, seq_date: draft.seq_date, dna_location_node_id: draft.dna_location_node_id }) });
+    setSel(null); load();
+  }
+  async function create() { await api('/api/fta/samples', { method: 'POST', body: JSON.stringify(add) }); setAddOpen(false); setAdd({ ...emptyAdd }); setPage(1); load(); }
+
+  const Genes = ({ j }: { j: string }) => { const arr = JSON.parse(j || '[]'); return arr.length ? <span className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{arr.join(', ')}</span> : <span className="muted">—</span>; };
+
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--sp-4)' }}>
+        <input className="input" style={{ width: 220 }} placeholder="搜索 样品号/品种/采样人" value={filters.q} onChange={e => upd('q', e.target.value)} />
+        <select className="select" style={{ width: 130 }} value={filters.country} onChange={e => upd('country', e.target.value)}><option value="">国别 全部</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+        <select className="select" style={{ width: 120 }} value={filters.host} onChange={e => upd('host', e.target.value)}><option value="">寄主 全部</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+        <input className="input" style={{ width: 110 }} placeholder="采集年份" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
+        <select className="select" style={{ width: 130 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+        <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
+      </div>
+
+      <div className="card" style={{ overflow: 'auto' }}>
+        <table className="table">
+          <thead><tr><th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th>采集</th><th>基因型</th><th>结果</th></tr></thead>
+          <tbody>
+            {rows.map(s => (
+              <tr key={s.id} style={{ cursor: 'pointer' }} onClick={() => open(s)}>
+                <td className="mono">{s.sample_no}</td>
+                <td className="mono">{s.country}</td>
+                <td>{s.host || '—'}</td>
+                <td>{s.variety || '—'}</td>
+                <td>{s.sampler || '—'}</td>
+                <td className="num">{[s.collect_year, s.collect_month, s.collect_day].filter(Boolean).join('-') || '—'}</td>
+                <td><Genes j={s.genotype_json} /></td>
+                <td><StatusPill status={s.result_status} /></td>
+              </tr>
+            ))}
+            {rows.length === 0 && <tr><td colSpan={8}><EmptyState title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <Pagination page={page} size={size} total={total} onPage={setPage} />
+
+      <Drawer open={!!sel} onClose={() => setSel(null)} title={`样品 ${sel?.sample_no || ''}`}
+        footer={<><button className="btn btn-ghost" onClick={() => setSel(null)}>关闭</button><button className="btn btn-primary" onClick={save}>保存补录</button></>}>
+        {sel && (
+          <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div className="field"><span className="label">基因型（逗号分隔，可多值）</span><input className="input mono" value={draft.genotype} onChange={e => d('genotype', e.target.value)} /></div>
+              <div className="field"><span className="label">结果状态</span>
+                <select className="select" value={draft.result_status} onChange={e => d('result_status', e.target.value)}>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+            </div>
+            <div className="label" style={{ marginTop: 'var(--sp-3)' }}>DNA 五阶段（业务日期，可后补）</div>
+            {[
+              ['提取', 'extract_status', 'extract_date', 'extract_operator'],
+              ['PCR', 'pcr_status', 'pcr_date', null],
+              ['测序', 'seq_status', 'seq_date', null],
+            ].map(([name, st, dt, op]: any) => (
+              <div key={name} style={{ display: 'grid', gridTemplateColumns: '84px 1fr 1fr 1fr', gap: 8, alignItems: 'center' }}>
+                <span className="muted">{name}</span>
+                <select className="select" value={draft[st] || '未开始'} onChange={e => d(st, e.target.value)}>{['未开始', '进行中', '完成', '失败'].map(x => <option key={x} value={x}>{x}</option>)}</select>
+                <input className="input" type="date" value={draft[dt] || ''} onChange={e => d(dt, e.target.value)} />
+                {op ? <input className="input" placeholder="操作人" value={draft[op] || ''} onChange={e => d(op, e.target.value)} /> : <span />}
+              </div>
+            ))}
+            <div className="field"><span className="label">DNA 保存位置（盒-孔，后续接位置选择）</span><input className="input" value={draft.dna_location_node_id || ''} onChange={e => d('dna_location_node_id', e.target.value)} /></div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }} className="muted">
+              <div>经纬度：<span className="num">{sel.longitude ?? '—'}, {sel.latitude ?? '—'}</span></div>
+              <div>邻近城镇：{sel.nearby_town || '—'}</div>
+              <div>寄主/品种：{sel.host || '—'} / {sel.variety || '—'}</div>
+              <div>采样人：{sel.sampler || '—'}</div>
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      <Modal open={addOpen} onClose={() => setAddOpen(false)} title="新增样品"
+        footer={<><button className="btn btn-ghost" onClick={() => setAddOpen(false)}>取消</button><button className="btn btn-primary" onClick={create}>保存</button></>}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-4)' }}>
+          <div className="field"><span className="label">样品编号</span><input className="input" value={add.sample_no} onChange={e => setAdd((s: any) => ({ ...s, sample_no: e.target.value }))} /></div>
+          <div className="field"><span className="label">国别</span><select className="select" value={add.country} onChange={e => setAdd((s: any) => ({ ...s, country: e.target.value }))}><option value="">选择…</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
+          <div className="field"><span className="label">寄主</span><select className="select" value={add.host} onChange={e => setAdd((s: any) => ({ ...s, host: e.target.value }))}><option value="">选择…</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+          <div className="field"><span className="label">品种</span><input className="input" value={add.variety} onChange={e => setAdd((s: any) => ({ ...s, variety: e.target.value }))} /></div>
+          <div className="field"><span className="label">采样人</span><input className="input" value={add.sampler} onChange={e => setAdd((s: any) => ({ ...s, sampler: e.target.value }))} /></div>
+          <div className="field"><span className="label">采集年份</span><input className="input" value={add.collect_year} onChange={e => setAdd((s: any) => ({ ...s, collect_year: e.target.value }))} /></div>
+          <div className="field"><span className="label">基因型（逗号分隔）</span><input className="input mono" value={add.genotype} onChange={e => setAdd((s: any) => ({ ...s, genotype: e.target.value }))} /></div>
+          <div className="field"><span className="label">结果状态</span><select className="select" value={add.result_status} onChange={e => setAdd((s: any) => ({ ...s, result_status: e.target.value }))}>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+        </div>
+      </Modal>
+    </div>
+  );
+}
