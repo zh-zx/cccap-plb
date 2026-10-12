@@ -55,7 +55,7 @@ test('位置网格：box→cells 带占用与逾期；device→tiles', async () 
   const H = { authorization: `Bearer ${tok}`, 'content-type': 'application/json' };
   const dev = (await app.inject({ method: 'POST', url: '/api/locations', headers: H, payload: { kind: 'device', name: '培养箱1' } })).json();
   const box = (await app.inject({ method: 'POST', url: '/api/locations', headers: H, payload: { kind: 'box', name: 'st001', parent_id: dev.id, meta: { rows: 2, cols: 3 } } })).json();
-  for (const nm of ['A1','A2','A3','B1','B2','B3']) await app.inject({ method: 'POST', url: '/api/locations', headers: H, payload: { kind: 'slot', name: nm, parent_id: box.id } });
+  // 建盒带 rows/cols → 服务端自动生成 A1..B3 六个孔位（不再手动建）
   const iso = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'G-01', country: 'CN', last_activation_date: '2024-01-01' } })).json();
   const slots = (await app.inject({ url: `/api/locations/${box.id}/grid`, headers: H })).json();
   await app.inject({ method: 'POST', url: `/api/isolates/${iso.id}/tubes`, headers: H, payload: { storage_node_id: slots.cells[0].slotId, medium: 'water', filled_date: '2024-01-01' } });

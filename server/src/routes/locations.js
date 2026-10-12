@@ -53,10 +53,18 @@ export default async function locationsRoutes(fastify) {
     return { node: { id: node.id, name: node.name, kind: node.kind }, view: 'tiles', childKind, tiles };
   });
   fastify.post('/api/locations', { preHandler: [authMiddleware, canEdit] }, async (req) => {
-    const d = req.body; const id = uuid();
+    const d = req.body; const id = uuid(); const kind = d.kind || 'device';
     run('INSERT INTO storage_node (id,parent_id,kind,code,name,meta_json) VALUES (?,?,?,?,?,?)',
-      [id, d.parent_id || null, d.kind || 'device', d.code || null, d.name || d.code || '', d.meta ? JSON.stringify(d.meta) : null]);
-    return { id };
+      [id, d.parent_id || null, kind, d.code || null, d.name || d.code || '', d.meta ? JSON.stringify(d.meta) : null]);
+    let generated = 0;
+    if (kind === 'box' && d.meta && d.meta.rows && d.meta.cols) {   // 建盒带行列 → 自动生成 A1.. 孔位
+      const rows = Math.min(26, +d.meta.rows), cols = Math.min(60, +d.meta.cols);
+      for (let r = 0; r < rows; r++) for (let c = 1; c <= cols; c++) {
+        run('INSERT INTO storage_node (id,parent_id,kind,name) VALUES (?,?,?,?)', [uuid(), id, 'slot', `${String.fromCharCode(65 + r)}${c}`]);
+        generated++;
+      }
+    }
+    return { id, generated };
   });
   fastify.delete('/api/locations/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const kids = get('SELECT COUNT(*) c FROM storage_node WHERE parent_id=?', [req.params.id]).c;
