@@ -62,8 +62,46 @@ export function runMigrations() {
       uploaded_by TEXT, ref_table TEXT, ref_id TEXT, created_at TEXT DEFAULT (datetime('now'))
     );
   `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS fta_batch (
+      id TEXT PRIMARY KEY, batch_no TEXT UNIQUE, send_date TEXT, send_year TEXT, card_type TEXT,
+      quantity INTEGER DEFAULT 0, card_no_start TEXT, card_no_end TEXT, recipient TEXT, country TEXT,
+      contact TEXT, address TEXT, courier TEXT, tracking_no TEXT, status TEXT DEFAULT 'issued',
+      note TEXT, created_by TEXT, created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS fta_return (
+      id TEXT PRIMARY KEY, batch_id TEXT, return_date TEXT, return_year TEXT, sender TEXT,
+      quantity INTEGER DEFAULT 0, country TEXT, province TEXT, courier TEXT, tracking_no TEXT,
+      note TEXT, created_by TEXT, created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (batch_id) REFERENCES fta_batch(id) ON DELETE SET NULL
+    );
+    CREATE TABLE IF NOT EXISTS fta_card (
+      id TEXT PRIMARY KEY, card_no TEXT UNIQUE, batch_id TEXT, sample_count INTEGER DEFAULT 1,
+      storage_node_id TEXT, country TEXT, sample_year TEXT, province TEXT, return_date TEXT,
+      note TEXT, created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (batch_id) REFERENCES fta_batch(id) ON DELETE SET NULL
+    );
+    CREATE TABLE IF NOT EXISTS fta_sample (
+      id TEXT PRIMARY KEY, sample_no TEXT UNIQUE, card_id TEXT, well_no INTEGER,
+      host TEXT, variety TEXT, sampler TEXT, collect_year TEXT, collect_month TEXT, collect_day TEXT,
+      nearby_town TEXT, longitude REAL, latitude REAL, country TEXT, province TEXT, old_card_no TEXT, note TEXT,
+      extract_status TEXT DEFAULT '未开始', extract_date TEXT, extract_operator TEXT, dna_location_node_id TEXT,
+      pcr_status TEXT DEFAULT '未开始', pcr_date TEXT, seq_status TEXT DEFAULT '未开始', seq_date TEXT,
+      result_status TEXT DEFAULT '未结果', genotype_json TEXT DEFAULT '[]', isolate_id TEXT,
+      created_by TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT,
+      FOREIGN KEY (card_id) REFERENCES fta_card(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sample_country ON fta_sample(country);
+    CREATE INDEX IF NOT EXISTS idx_sample_result ON fta_sample(result_status);
+    CREATE INDEX IF NOT EXISTS idx_sample_host ON fta_sample(host);
+    CREATE INDEX IF NOT EXISTS idx_sample_year ON fta_sample(collect_year);
+    CREATE INDEX IF NOT EXISTS idx_sample_card ON fta_sample(card_id);
+    CREATE INDEX IF NOT EXISTS idx_card_batch ON fta_card(batch_id);
+    CREATE INDEX IF NOT EXISTS idx_return_batch ON fta_return(batch_id);
+  `);
   seedSettings();
   seedDict();
+  seedStatus();
 }
 
 function seedSettings() {
@@ -94,4 +132,13 @@ function seedDict() {
   ins('medium', 'water', '水', '', 0); ins('medium', 'ln2', '液氮', '', 1); ins('medium', 'dmso', 'DMSO', '', 2);
   ['EU_13_A2','EU_8_A1','EU_37_A2','EU_22_A2','US_1','US-11','KR_1_A1','SIB-1_A1','Other'].forEach((g, i) => ins('genotype', g, g, '', i));
   ins('medium_cycle', 'water', '12', '', 0); ins('medium_cycle', 'ln2', '60', '', 1); ins('medium_cycle', 'dmso', '60', '', 2);
+}
+
+// 阶段状态/结果状态字典：独立于 seedDict 的 count-guard，始终 INSERT OR IGNORE，保证存量库升级后也补齐
+function seedStatus() {
+  const ins = (g, code, zh, order = 0) =>
+    run('INSERT OR IGNORE INTO code_value (id, group_code, code, title_zh, title_en, sort_order) VALUES (?,?,?,?,?,?)',
+      [crypto.randomUUID(), g, code, zh, '', order]);
+  ['未开始','进行中','完成','失败'].forEach((s, i) => ins('stage_status', s, s, i));
+  ['未结果','成功','Failed','存疑'].forEach((s, i) => ins('result_status', s, s, i));
 }
