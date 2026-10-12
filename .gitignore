@@ -2,4 +2,9 @@ node_modules/
 dist/
 data/
 server/data/
+server/node_modules/
+client/node_modules/
+client/dist/
+print-agent/node_modules/
+print-agent/dist/
 *.log
