@@ -9,15 +9,21 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, '../../data');
-const DB_PATH = process.env.PLB_DB_PATH || path.join(DATA_DIR, 'resourcetrack.db');
+
+// 延迟解析库路径：测试先在 process.env.PLB_DB_PATH 指向临时库再调用 initDb()，
+// 若在模块加载时固化路径，则先 import 路由（间接 import 本模块）的测试会误连真实库。
+function resolveDbPath() {
+  return process.env.PLB_DB_PATH || path.join(DATA_DIR, 'resourcetrack.db');
+}
 
 let db = null;
 
 export function initDb() {
+  if (db) { try { db.close(); } catch (e) { /* ignore */ } db = null; } // 允许重复初始化切换库（测试隔离）
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  db = new DatabaseSync(DB_PATH);
+  db = new DatabaseSync(resolveDbPath());
   db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA synchronous = NORMAL');   // WAL + NORMAL：性能与崩溃安全兼顾
   db.exec('PRAGMA foreign_keys = ON');
