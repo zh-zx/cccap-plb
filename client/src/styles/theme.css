@@ -249,3 +249,17 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
 
 /* ---- 抽屉滑入 ---- */
 @keyframes slideIn{ from{ transform:translateX(24px); opacity:.4 } to{ transform:none; opacity:1 } }
+
+/* 位置可视化 */
+.loc-tiles{ display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:var(--sp-4); }
+.loc-tile{ cursor:pointer; }
+.loc-tile .bar{ height:6px; border-radius:999px; background:var(--surface-2); overflow:hidden; margin-top:10px; }
+.loc-tile .bar>i{ display:block; height:100%; background:var(--accent); }
+.well-grid{ display:grid; gap:8px; }
+.well{ aspect-ratio:1; border-radius:10px; border:1px solid var(--border-strong); background:var(--surface); display:grid; place-items:center; font-family:var(--font-mono); font-size:var(--fs-xs); color:var(--text-dim); cursor:default; transition:transform var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease); position:relative; }
+.well.occupied{ cursor:pointer; color:#fff; border-color:transparent; }
+.well.occupied:hover{ transform:translateY(-2px); box-shadow:var(--shadow-2); }
+.well.ok{ background:var(--accent); } .well.soon{ background:var(--warn); } .well.overdue{ background:var(--danger); }
+.well.empty{ background:repeating-linear-gradient(135deg,transparent 0 6px,var(--surface-2) 6px 12px); }
+.legend{ display:flex; gap:16px; flex-wrap:wrap; align-items:center; margin:0 0 var(--sp-4); }
+.legend i{ display:inline-block; width:14px; height:14px; border-radius:4px; margin-right:6px; vertical-align:-2px; }
