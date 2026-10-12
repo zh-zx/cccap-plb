@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import Batches from './Batches';
 import Samples from './Samples';
-import { EmptyState } from '../../components/ui';
+import Import from './Import';
 
 const TABS: [string, string][] = [['batches', '发卡批次'], ['samples', '样品'], ['import', '结果导入']];
 export default function FtaHub() {
@@ -16,7 +16,7 @@ export default function FtaHub() {
       </div>
       {tab === 'batches' && <Batches />}
       {tab === 'samples' && <Samples />}
-      {tab === 'import' && <EmptyState title="结果导入" hint="Excel 结果导入向导将在 F4 接入" />}
+      {tab === 'import' && <Import />}
     </div>
   );
 }
