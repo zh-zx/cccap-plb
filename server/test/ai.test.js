@@ -22,3 +22,22 @@ test('AI令牌：admin发放/列表；非admin 403；明文可verify；吊销后
   const denied = await app2.inject({ method: 'POST', url: '/api/ai/tokens', headers: { authorization: `Bearer ${vTok}`, 'content-type': 'application/json' }, payload: { role: 'viewer' } });
   assert.equal(denied.statusCode, 403);
 });
+
+test('AI网关：tools按角色作用域 / invoke越权拒绝 / 无令牌401', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const tokRoutes = (await import('../src/routes/aitokens.js')).default;
+  const aiRoutes = (await import('../src/routes/ai.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(tokRoutes); await f.register(aiRoutes); });
+  const admin = await makeUserAndToken(app, { role: 'admin' });
+  const A = { authorization: `Bearer ${admin}`, 'content-type': 'application/json' };
+  const vw = (await app.inject({ method: 'POST', url: '/api/ai/tokens', headers: A, payload: { name: 'v', role: 'viewer' } })).json().plain;
+  const ed = (await app.inject({ method: 'POST', url: '/api/ai/tokens', headers: A, payload: { name: 'e', role: 'editor' } })).json().plain;
+  const namesV = (await app.inject({ url: '/api/ai/tools', headers: { authorization: `Bearer ${vw}` } })).json().tools.map(t => t.name);
+  assert.ok(namesV.includes('search_samples') && namesV.includes('stats_summary'));
+  assert.ok(!namesV.includes('create_sample') && !namesV.includes('import_results'));
+  const denied = await app.inject({ method: 'POST', url: '/api/ai/invoke', headers: { authorization: `Bearer ${vw}`, 'content-type': 'application/json' }, payload: { tool: 'create_sample', args: { sample_no: 'X' } } });
+  assert.equal(denied.json().ok, false); assert.match(denied.json().error, /权限不足/);
+  const mk = await app.inject({ method: 'POST', url: '/api/ai/invoke', headers: { authorization: `Bearer ${ed}`, 'content-type': 'application/json' }, payload: { tool: 'create_sample', args: { sample_no: 'AI-1', country: 'CN', genotype: 'US_1' } } });
+  assert.equal(mk.json().ok, true);
+  assert.equal((await app.inject({ url: '/api/ai/tools' })).statusCode, 401);
+});
