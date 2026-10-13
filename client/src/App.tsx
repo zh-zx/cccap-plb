@@ -10,6 +10,7 @@ import Settings from './pages/Settings';
 import FtaHub from './pages/fta/FtaHub';
 import IsolateHub from './pages/isolate/IsolateHub';
 import AnalyticsHub from './pages/analytics/AnalyticsHub';
+import PrintHub from './pages/print/PrintHub';
 import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
 import { ACCENTS, getMode, getAccent, setMode, setAccent } from './theme';
@@ -54,7 +55,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     { href: '#/dict', label: '字典管理', live: true, icon: BookMarked },
   ]},
   { section: '系统', items: [
-    { href: '#/print', label: '标签打印', icon: Printer },
+    { href: '#/print', label: '标签打印', live: true, icon: Printer },
     { href: '#/stats', label: '分析 · 地图', live: true, icon: Map },
     { href: '#/settings', label: '系统设置', live: true, adminOnly: true, icon: SettingsIcon },
   ]},
@@ -103,7 +104,7 @@ export default function App() {
             <button className="btn btn-ghost btn-sm" onClick={() => { clearToken(); setUser(null); }}>退出</button>
           </div>
         </div>
-        {route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard />}
+        {route.startsWith('#/print') ? <PrintHub /> : route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard />}
       </main>
       <Toaster />
     </div>
