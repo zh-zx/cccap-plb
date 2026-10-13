@@ -4,7 +4,7 @@ import { api } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
 
 type ElemType = 'text' | 'barcode';
-interface Elem { type: ElemType; bind?: string; symbology?: string; x: number; y: number; w?: number; h?: number; fontSize?: number }
+interface Elem { type: ElemType; bind?: string; value?: string; symbology?: string; x: number; y: number; w?: number; h?: number; fontSize?: number }
 interface Draft { id: string | null; name: string; type: string; width: number; height: number; shape: string; dpi: number; output_kind: string; is_preset: boolean; elements: Elem[] }
 interface TemplateRow { id: string; name: string; type?: string; width?: number; height?: number; shape?: string; dpi?: number; output_kind?: string; elements_json?: string; is_preset?: number; version?: number }
 
@@ -63,6 +63,17 @@ export default function Designer() {
     setDirty(true);
   }
   function addText() { setDraft(d => ({ ...d, elements: [...d.elements, { type: 'text', bind: 'isolate_no', x: 2, y: 2 + d.elements.length * 5, fontSize: 9 }] })); setDirty(true); }
+  // 文本元素来源：绑定字段 vs 静态文字。选静态 → 去掉 bind（保存时 JSON.stringify 会丢弃 undefined）、写入 value；
+  // 选绑定 → 恢复默认 bind、去掉 value。后端在无 bind 时渲染 e.value。
+  function changeSource(i: number, src: 'bind' | 'static') {
+    setDraft(d => ({
+      ...d,
+      elements: d.elements.map((el, idx) => idx === i
+        ? (src === 'static' ? { ...el, bind: undefined, value: el.value ?? '静态文字' } : { ...el, bind: el.bind || 'isolate_no', value: undefined })
+        : el),
+    }));
+    setDirty(true);
+  }
   function addBarcode() { setDraft(d => ({ ...d, elements: [...d.elements, { type: 'barcode', bind: 'code', symbology: 'code128', x: 2, y: 18, w: 34, h: 8 }] })); setDirty(true); }
   function delElem(i: number) { setDraft(d => ({ ...d, elements: d.elements.filter((_, idx) => idx !== i) })); setDirty(true); }
 
@@ -192,7 +203,9 @@ export default function Designer() {
           </div>
 
           <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
-            {draft.elements.map((el, i) => (
+            {draft.elements.map((el, i) => {
+              const staticText = el.type === 'text' && !el.bind;
+              return (
               <div key={i} className="card" style={{ padding: 'var(--sp-3) var(--sp-4)', display: 'flex', gap: 'var(--sp-3)', alignItems: 'flex-end', flexWrap: 'wrap' }}>
                 <div className="field" style={{ width: 96 }}>
                   <span className="label">类型</span>
@@ -200,13 +213,28 @@ export default function Designer() {
                     <option value="text">文本</option><option value="barcode">条码</option>
                   </select>
                 </div>
-                <div className="field" style={{ width: 160 }}>
-                  <span className="label">绑定字段</span>
-                  <select className="select" value={el.bind || ''} onChange={e => setElem(i, { bind: e.target.value })}>
-                    <option value="">选择…</option>
-                    {BIND_FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                  </select>
-                </div>
+                {el.type === 'text' && (
+                  <div className="field" style={{ width: 116 }}>
+                    <span className="label">来源</span>
+                    <select className="select" value={staticText ? 'static' : 'bind'} onChange={e => changeSource(i, e.target.value as 'bind' | 'static')}>
+                      <option value="bind">绑定字段</option><option value="static">静态文字</option>
+                    </select>
+                  </div>
+                )}
+                {el.type === 'text' && staticText ? (
+                  <div className="field" style={{ width: 200 }}>
+                    <span className="label">静态文字</span>
+                    <input className="input" value={el.value ?? ''} placeholder="如 实验室专用" onChange={e => setElem(i, { value: e.target.value })} />
+                  </div>
+                ) : (
+                  <div className="field" style={{ width: 160 }}>
+                    <span className="label">绑定字段</span>
+                    <select className="select" value={el.bind || ''} onChange={e => setElem(i, { bind: e.target.value })}>
+                      <option value="">选择…</option>
+                      {BIND_FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                    </select>
+                  </div>
+                )}
                 <NumField label="X" value={el.x} on={v => setElem(i, { x: v })} />
                 <NumField label="Y" value={el.y} on={v => setElem(i, { y: v })} />
                 {el.type === 'text' ? (
@@ -225,7 +253,8 @@ export default function Designer() {
                 )}
                 <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => delElem(i)}>删除</button>
               </div>
-            ))}
+              );
+            })}
             {draft.elements.length === 0 && <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>还没有元素 — 点“+ 文本”或“+ 条码”添加。</div>}
           </div>
         </div>

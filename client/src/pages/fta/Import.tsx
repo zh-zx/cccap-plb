@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import type { ChangeEvent } from 'react';
-import * as XLSX from 'xlsx';
 import { api } from '../../api';
 import { EmptyState } from '../../components/ui';
 
@@ -16,6 +15,7 @@ export default function Import() {
     const file = e.target.files?.[0]; if (!file) return;
     setRes(null); setFileName(file.name);
     const buf = await file.arrayBuffer();
+    const XLSX = await import('xlsx');
     const wb = XLSX.read(buf, { type: 'array' });
     const ws = wb.Sheets[wb.SheetNames[0]];
     const data = XLSX.utils.sheet_to_json(ws, { defval: '' }) as any[];

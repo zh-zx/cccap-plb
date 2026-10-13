@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon,
 } from 'lucide-react';
@@ -6,11 +6,12 @@ import type { LucideIcon } from 'lucide-react';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Dict from './pages/Dict';
-import Settings from './pages/Settings';
-import FtaHub from './pages/fta/FtaHub';
-import IsolateHub from './pages/isolate/IsolateHub';
-import AnalyticsHub from './pages/analytics/AnalyticsHub';
-import PrintHub from './pages/print/PrintHub';
+// 重量级路由按需懒加载：echarts(分析) / xlsx(FTA 导入) 拆出主块，减小首屏 JS
+const Settings = lazy(() => import('./pages/Settings'));
+const FtaHub = lazy(() => import('./pages/fta/FtaHub'));
+const IsolateHub = lazy(() => import('./pages/isolate/IsolateHub'));
+const AnalyticsHub = lazy(() => import('./pages/analytics/AnalyticsHub'));
+const PrintHub = lazy(() => import('./pages/print/PrintHub'));
 import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
 import { ACCENTS, getMode, getAccent, setMode, setAccent } from './theme';
@@ -104,7 +105,9 @@ export default function App() {
             <button className="btn btn-ghost btn-sm" onClick={() => { clearToken(); setUser(null); }}>退出</button>
           </div>
         </div>
-        {route.startsWith('#/print') ? <PrintHub /> : route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard />}
+        <Suspense fallback={<div className="skeleton" style={{ height: 160 }} />}>
+          {route.startsWith('#/print') ? <PrintHub /> : route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard />}
+        </Suspense>
       </main>
       <Toaster />
     </div>
