@@ -1,0 +1,20 @@
+{
+  "name": "cccap-plb-mcp",
+  "version": "1.0.0",
+  "description": "CCCAP 晚疫病菌管理平台 — MCP Server（stdio）：让 AI 助手经按令牌作用域的 REST AI 网关查询样品/菌株/统计/地图，并按角色录入/打印/迁移",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "cccap-plb-mcp": "src/index.js"
+  },
+  "scripts": {
+    "start": "node src/index.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.1"
+  }
+}
