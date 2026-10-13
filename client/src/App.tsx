@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import {
-  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon,
+  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Dict from './pages/Dict';
+import Settings from './pages/Settings';
 import FtaHub from './pages/fta/FtaHub';
 import IsolateHub from './pages/isolate/IsolateHub';
 import AnalyticsHub from './pages/analytics/AnalyticsHub';
@@ -42,7 +43,7 @@ function ThemeControls() {
   );
 }
 
-type NavItem = { href: string; label: string; live?: boolean; icon: LucideIcon };
+type NavItem = { href: string; label: string; live?: boolean; adminOnly?: boolean; icon: LucideIcon };
 const NAV: { section: string; items: NavItem[] }[] = [
   { section: '概览', items: [
     { href: '#/dashboard', label: '工作台', live: true, icon: LayoutDashboard },
@@ -55,6 +56,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
   { section: '系统', items: [
     { href: '#/print', label: '标签打印', icon: Printer },
     { href: '#/stats', label: '分析 · 地图', live: true, icon: Map },
+    { href: '#/settings', label: '系统设置', live: true, adminOnly: true, icon: SettingsIcon },
   ]},
 ];
 
@@ -72,10 +74,13 @@ export default function App() {
     <div className="shell fade-up">
       <aside className="navrail">
         <div className="brand">CCCAP <span className="muted" style={{ fontWeight: 400, fontFamily: 'var(--font-ui)', fontSize: 'var(--fs-sm)' }}>· 晚疫病菌平台</span></div>
-        {NAV.map(group => (
+        {NAV.map(group => {
+          const items = group.items.filter(n => !n.adminOnly || user.role === 'admin');
+          if (items.length === 0) return null;
+          return (
           <div key={group.section}>
             <div className="navsection">{group.section}</div>
-            {group.items.map(n => {
+            {items.map(n => {
               const Icon = n.icon;
               const cls = `navlink${route === n.href ? ' active' : ''}`;
               const inner = <><span className="nav-ico"><Icon size={18} strokeWidth={1.9} /></span><span>{n.label}</span></>;
@@ -86,7 +91,8 @@ export default function App() {
               );
             })}
           </div>
-        ))}
+          );
+        })}
         <div style={{ marginTop: 'auto' }} className="label">v0.1 · 阶段0</div>
       </aside>
       <main className="main">
@@ -97,7 +103,7 @@ export default function App() {
             <button className="btn btn-ghost btn-sm" onClick={() => { clearToken(); setUser(null); }}>退出</button>
           </div>
         </div>
-        {route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : <Dashboard />}
+        {route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard />}
       </main>
       <Toaster />
     </div>
