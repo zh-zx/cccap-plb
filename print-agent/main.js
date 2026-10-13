@@ -1,10 +1,26 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow } = require('electron');
 const path = require('path');
+const os = require('os');
+const fs = require('fs');
+const net = require('net');
+const crypto = require('crypto');
 const WebSocket = require('ws');
 
 const SERVER_URL = process.env.PLB_SERVER_URL || 'http://localhost:7801';
 const AGENT_TOKEN = process.env.PLB_AGENT_TOKEN || '';
-const WS_URL = SERVER_URL.replace(/^http/, 'ws') + '/ws/print-agent' + (AGENT_TOKEN ? '?token=' + encodeURIComponent(AGENT_TOKEN) : '');
+
+// 稳定的代理身份：优先 env PLB_AGENT_ID，否则读取/落盘到 userData 下的小文件，多机部署时可辨识。
+function getAgentId() {
+  if (process.env.PLB_AGENT_ID) return process.env.PLB_AGENT_ID;
+  const file = path.join(app.getPath('userData'), 'plb-agent-id.txt');
+  try { const s = fs.readFileSync(file, 'utf8').trim(); if (s) return s; } catch (e) { /* 首启无文件 */ }
+  const id = crypto.randomUUID();
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, id); } catch (e) { /* 只读安装目录：退化为进程内临时 id */ }
+  return id;
+}
+const AGENT_ID = getAgentId();
+const WS_URL = SERVER_URL.replace(/^http/, 'ws') + '/ws/print-agent'
+  + '?token=' + encodeURIComponent(AGENT_TOKEN) + '&agentId=' + encodeURIComponent(AGENT_ID);
 
 let mainWindow = null;
 let ws = null;
@@ -19,11 +35,7 @@ function createPrintWorker() {
   printWorker = new BrowserWindow({
     show: false,
     skipTaskbar: true,
-    webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: false,
-      offscreen: false
-    }
+    webPreferences: { nodeIntegration: true, contextIsolation: false, offscreen: false }
   });
   printWorker.on('closed', () => { printWorker = null; });
 }
@@ -37,42 +49,45 @@ function log(msg) {
 }
 
 function connectWebSocket() {
-  if (ws) {
-    try { ws.close(); } catch(e) {}
-    ws = null;
-  }
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
 
-  log(`Connecting to BRC server at ${WS_URL}...`);
+  log(`Connecting to CCCAP-PLB server at ${WS_URL}...`);
 
   try {
     ws = new WebSocket(WS_URL);
 
     ws.on('open', () => {
-      log('Connected to BRC Server!');
-      // Register available printers
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.getPrintersAsync().then(printers => {
-          const printerNames = printers.map(p => p.name);
-          log(`Available printers: ${printerNames.join(', ')}`);
-          ws.send(JSON.stringify({ type: 'register', printers: printerNames }));
+      log(`Connected to server (agentId=${AGENT_ID}).`);
+      // 上报本代理能力：主机名 + 打印机清单（id/name）+ 支持的传输方式。
+      const wc = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow.webContents : null;
+      const listP = wc ? wc.getPrintersAsync() : Promise.resolve([]);
+      listP.then(printers => {
+        const payload = {
+          type: 'register',
+          agentId: AGENT_ID,
+          name: os.hostname(),
+          printers: printers.map(p => ({ id: p.name, name: p.displayName || p.name })),
+          transports: ['driver'],
+        };
+        // 若配置了 ZPL 网络打印机默认地址，则声明支持 zpl 透传。
+        if (process.env.PLB_ZPL_HOST || process.env.PLB_ZPL_PRINTER_ID) payload.transports.push('zpl');
+        ws.send(JSON.stringify(payload));
+        log(`Available printers: ${payload.printers.map(p => p.name).join(', ') || '无'}`);
 
-          // Update UI
+        if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.executeJavaScript(`
             document.getElementById('status').innerHTML = '<span style="color:#2e7d32">● CONNECTED</span>';
-            document.getElementById('printers').innerHTML = '${printerNames.join('<br/>').replace(/'/g, "\\'")}';
+            document.getElementById('printers').innerHTML = '${payload.printers.map(p => p.name).join('<br/>').replace(/'/g, "\\'")}';
           `).catch(() => {});
-        }).catch(() => {});
-      }
+        }
+      }).catch(() => {});
     });
 
     ws.on('message', async (data) => {
       try {
         const msg = JSON.parse(data.toString());
-        log(`Received: ${msg.type} jobId=${msg.jobId || 'N/A'}`);
-
-        if (msg.type === 'print') {
-          await handlePrintJob(msg);
-        }
+        log(`Received: ${msg.type} jobId=${msg.jobId || 'N/A'} transport=${msg.transport || 'driver'}`);
+        if (msg.type === 'print') { await handlePrintJob(msg); }
       } catch (e) {
         log(`Error processing message: ${e.message}`);
       }
@@ -86,123 +101,95 @@ function connectWebSocket() {
       reconnectTimer = setTimeout(connectWebSocket, 10000);
     });
 
-    ws.on('error', (err) => {
-      log(`WebSocket error: ${err.message}`);
-      ws.close();
-    });
+    ws.on('error', (err) => { log(`WebSocket error: ${err.message}`); try { ws.close(); } catch (e) {} });
   } catch (e) {
     log(`Connection failed: ${e.message}. Retrying in 30s...`);
     reconnectTimer = setTimeout(connectWebSocket, 30000);
   }
 }
 
-async function handlePrintJob(job) {
-  const { jobId, items, templateId, printerName, copies = 1 } = job;
-
+// 回报任务状态给服务端（Bearer AGENT_TOKEN 鉴权）。
+async function notifyUpdate(jobId, result) {
   try {
-    // Ensure worker exists
-    createPrintWorker();
-    if (!printWorker || printWorker.isDestroyed()) {
-      createPrintWorker();
-    }
-
-    // Build HTML for printing
-    // 优先使用设计器生成的 WYSIWYG 标签 HTML，否则回退到内置文本样式
-    const printHtml = (job.labelsHtml && job.labelsHtml.trim())
-      ? job.labelsHtml
-      : await buildPrintHtml(items, templateId, job);
-
-    await printWorker.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(printHtml)}`);
-
-    // Wait for DOM to render
-    await new Promise(resolve => setTimeout(resolve, 800));
-
-    const printSettings = {
-      silent: true,
-      printBackground: true,
-      deviceName: printerName || undefined,
-      copies: parseInt(copies, 10) || 1,
-      color: false,
-      scaleFactor: 100
-    };
-
-    log(`Printing ${items.length} label(s) to ${printerName || 'default printer'}...`);
-
-    const result = await new Promise((resolve) => {
-      const timeout = setTimeout(() => {
-        resolve({ success: false, error: 'Print timeout (30s)' });
-      }, 30000);
-
-      printWorker.webContents.print(printSettings, (success, errorType) => {
-        clearTimeout(timeout);
-        resolve(success ? { success: true } : { success: false, error: errorType });
-      });
+    await fetch(`${SERVER_URL}/api/print/update`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${AGENT_TOKEN}` },
+      body: JSON.stringify({ jobId, status: result.success ? 'completed' : 'error', error: result.error || null })
     });
+  } catch (e) { /* 状态回报失败不影响本地打印 */ }
+}
 
-    if (result.success) {
-      log(`Print job ${jobId} completed successfully`);
-    } else {
-      log(`Print job ${jobId} failed: ${result.error}`);
+// driver：把服务端渲染好的标签 HTML 载入隐藏打印窗口并驱动系统打印机。
+async function printDriver(msg) {
+  const html = msg.html || '';
+  if (!html.trim()) return { success: false, error: '缺少标签 HTML' };
+  createPrintWorker();
+  if (!printWorker || printWorker.isDestroyed()) createPrintWorker();
+
+  await printWorker.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+  await new Promise(resolve => setTimeout(resolve, 800));
+
+  const printSettings = {
+    silent: true,
+    printBackground: true,
+    deviceName: msg.printerId || undefined, // 注册的打印机 id 即系统 deviceName
+    copies: parseInt(msg.copies, 10) || 1,
+    color: false,
+    scaleFactor: 100
+  };
+  log(`Printing ${msg.count || ''} label(s) to ${msg.printerId || 'default printer'} via driver...`);
+
+  return await new Promise((resolve) => {
+    const timeout = setTimeout(() => resolve({ success: false, error: 'Print timeout (30s)' }), 30000);
+    printWorker.webContents.print(printSettings, (success, errorType) => {
+      clearTimeout(timeout);
+      resolve(success ? { success: true } : { success: false, error: errorType });
+    });
+  });
+}
+
+// zpl：向网络/RAW9100 打印机直投原始 ZPL 指令。地址取自 msg.printerId（host:port）否则 env 默认。
+function printZpl(msg) {
+  return new Promise((resolve) => {
+    let host = '', port = 9100;
+    const m = String(msg.printerId || '').match(/^([^:/]+):(\d+)$/);
+    if (m) { host = m[1]; port = parseInt(m[2], 10); }
+    else if (process.env.PLB_ZPL_PRINTER_ID) {
+      const d = String(process.env.PLB_ZPL_PRINTER_ID).match(/^([^:/]+):(\d+)$/);
+      if (d) { host = d[1]; port = parseInt(d[2], 10); }
     }
+    if (!host && process.env.PLB_ZPL_HOST) { host = process.env.PLB_ZPL_HOST; port = parseInt(process.env.PLB_ZPL_PORT || '9100', 10); }
+    if (!host) return resolve({ success: false, error: 'ZPL 打印机地址未配置（printerId 需为 host:port 或设 PLB_ZPL_HOST）' });
+    if (!msg.zpl || !String(msg.zpl).trim()) return resolve({ success: false, error: '缺少 ZPL 内容' });
 
-    // Notify server
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      await fetch(`${SERVER_URL}/api/print/update`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${AGENT_TOKEN}` },
-        body: JSON.stringify({ jobId, status: result.success ? 'completed' : 'error', error: result.error || null })
-      }).catch(() => {});
-    }
+    const sock = new net.Socket();
+    let settled = false;
+    const done = (r) => { if (!settled) { settled = true; try { sock.destroy(); } catch (e) {} resolve(r); } };
+    sock.setTimeout(15000);
+    sock.once('connect', () => { sock.write(String(msg.zpl), 'latin1', () => done({ success: true })); });
+    sock.once('error', (e) => done({ success: false, error: 'ZPL: ' + e.message }));
+    sock.once('timeout', () => done({ success: false, error: 'ZPL 打印机连接超时' }));
+    sock.connect(port, host);
+  });
+}
 
-    // Cleanup
-    if (printWorker && !printWorker.isDestroyed()) {
-      printWorker.loadURL('about:blank');
-    }
-
+async function handlePrintJob(msg) {
+  const jobId = msg.jobId;
+  let result;
+  try {
+    if (msg.transport === 'zpl') result = await printZpl(msg);
+    else if (msg.transport === 'driver') result = await printDriver(msg);
+    else result = { success: false, error: `未知传输类型: ${msg.transport}` };
   } catch (e) {
-    log(`Print error: ${e.message}`);
-    if (printWorker && !printWorker.isDestroyed()) printWorker.destroy();
-    printWorker = null;
-  }
-}
-
-async function buildPrintHtml(items, templateId, job) {
-  // Build inline label HTML for printing
-  const { operator = '', medium = '', copies = 1 } = job;
-
-  // Since we can't render React on the print agent,
-  // we request the server to generate label HTML
-  // For now, use a simple fallback: text-based labels
-  const labels = [];
-  for (const item of items) {
-    const count = parseInt(copies) || 1;
-    for (let c = 0; c < count; c++) {
-      labels.push(`
-        <div style="page-break-after:always;padding:10mm;font-family:Arial,sans-serif;">
-          <div style="font-size:24pt;font-weight:bold;">${item.cccapNo || item.id || ''}</div>
-          <div style="font-size:14pt;margin-top:4pt;">${item.name || ''}</div>
-          <div style="font-size:10pt;margin-top:8pt;color:#666;">${operator} | ${new Date().toLocaleDateString()}</div>
-          <div style="margin-top:12pt;">
-            <svg width="80" height="80" viewBox="0 0 80 80">
-              <rect width="80" height="80" fill="white" stroke="black" stroke-width="0.5"/>
-              ${generateQRPath(item.cccapNo || item.id || '', 80)}
-            </svg>
-          </div>
-        </div>
-      `);
-    }
+    result = { success: false, error: e.message };
   }
 
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
-    @page { margin: 0; size: ${job.width || 50}mm ${job.height || 30}mm; }
-    body { margin: 0; padding: 0; }
-    * { box-sizing: border-box; color: #000; }
-  </style></head><body>${labels.join('')}</body></html>`;
-}
+  log(`Print job ${jobId} ${result.success ? 'completed' : 'failed'}${result.error ? ': ' + result.error : ''}`);
+  await notifyUpdate(jobId, result);
 
-function generateQRPath(text, size) {
-  // Simplified QR-like pattern - in production use the server-generated label HTML
-  return '';
+  // 清理驱动打印窗口
+  if (printWorker && !printWorker.isDestroyed()) { try { printWorker.loadURL('about:blank'); } catch (e) {} }
+  if (!result.success && printWorker && !printWorker.isDestroyed()) { /* 保留窗口供下次复用；错误已由 notifyUpdate 上报 */ }
 }
 
 function createWindow() {
@@ -210,12 +197,9 @@ function createWindow() {
     width: 480,
     height: 640,
     icon: path.join(__dirname, '../client/public/favicon.svg'),
-    webPreferences: {
-      nodeIntegration: true,
-      contextIsolation: false
-    },
+    webPreferences: { nodeIntegration: true, contextIsolation: false },
     autoHideMenuBar: true,
-    title: "BRC Print Agent v2"
+    title: 'CCCAP-PLB Print Agent v2'
   });
 
   mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`
@@ -237,20 +221,22 @@ function createWindow() {
 </style></head>
 <body>
   <div class="card">
-    <h1>BRC Print Agent</h1>
+    <h1>CCCAP-PLB Print Agent</h1>
     <div class="subtitle">v2.0.0 — LAN Thermal Label Printer Service</div>
     <div class="status-bar">
       <div id="status">○ CONNECTING...</div>
     </div>
     <div class="config"><span>Server:</span> ${SERVER_URL}</div>
+    <div class="config"><span>Agent ID:</span> ${AGENT_ID}</div>
+    <div class="config"><span>Transports:</span> driver${(process.env.PLB_ZPL_HOST || process.env.PLB_ZPL_PRINTER_ID) ? ', zpl' : ''}</div>
     <div class="section-title">Available Printers</div>
     <div id="printers">Loading...</div>
     <div class="section-title">Activity Log</div>
     <div id="log">Starting print agent...</div>
-    <div class="footer">CIP-CCCAP &bull; BRC Nexus v2</div>
+    <div class="footer">CIP-CCCAP &bull; CCCAP-PLB</div>
   </div>
   <script>
-    document.title = 'BRC Print Agent';
+    document.title = 'CCCAP-PLB Print Agent';
   </script>
 </body>
 </html>
@@ -271,12 +257,12 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   if (reconnectTimer) clearTimeout(reconnectTimer);
-  if (ws) { try { ws.close(); } catch(e) {} }
+  if (ws) { try { ws.close(); } catch (e) {} }
   if (process.platform !== 'darwin') app.quit();
 });
 
 app.on('before-quit', () => {
   if (reconnectTimer) clearTimeout(reconnectTimer);
-  if (ws) { try { ws.close(); } catch(e) {} }
+  if (ws) { try { ws.close(); } catch (e) {} }
   if (printWorker && !printWorker.isDestroyed()) printWorker.destroy();
 });

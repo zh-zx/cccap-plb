@@ -47,3 +47,20 @@ test('预览接口：/api/labels/preview 用预设模板返回HTML', async () =>
   const r = await app.inject({ url: `/api/labels/preview?template=${preset.id}&kind=culture`, headers: { authorization: `Bearer ${ed}` } });
   assert.equal(r.statusCode, 200); assert.ok(r.json().labelsHtml.includes('<html'));
 });
+
+test('打印路由：无代理时入队pending、delivered=false；/printers空', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const labelRoutes = (await import('../src/routes/labels.js')).default;
+  const isoRoutes = (await import('../src/routes/isolates.js')).default;
+  const printRoutes = (await import('../src/routes/print.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(labelRoutes); await f.register(isoRoutes); await f.register(printRoutes); });
+  const ed = await makeUserAndToken(app, { username: 'e', password: 'p', role: 'editor' });
+  const H = { authorization: `Bearer ${ed}`, 'content-type': 'application/json' };
+  const iso = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'PR-1', country: 'CN', last_activation_date: '2024-01-01' } })).json();
+  const preset = (await app.inject({ url: '/api/labels/templates', headers: H })).json().templates.find(t => t.type === 'culture');
+  const p = await app.inject({ method: 'POST', url: '/api/print', headers: H, payload: { templateId: preset.id, kind: 'culture', ids: [iso.id] } });
+  assert.equal(p.statusCode, 200); assert.equal(p.json().delivered, false); assert.equal(p.json().count, 1);
+  const job = (await app.inject({ url: `/api/print/status/${p.json().jobId}`, headers: H })).json();
+  assert.equal(job.status, 'pending'); assert.ok((job.html || '').includes('PR-1'));
+  assert.deepEqual((await app.inject({ url: '/api/print/printers', headers: H })).json().agents, []);
+});
