@@ -22,6 +22,7 @@ import ftaRoutes from './routes/fta.js';
 import locationsRoutes from './routes/locations.js';
 import isolatesRoutes from './routes/isolates.js';
 import statsRoutes from './routes/stats.js';
+import aiTokenRoutes from './routes/aitokens.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.PLB_PORT || '7801');
@@ -80,6 +81,7 @@ export async function buildApp() {
   await fastify.register(locationsRoutes);
   await fastify.register(isolatesRoutes);
   await fastify.register(statsRoutes);
+  await fastify.register(aiTokenRoutes);
   return fastify;
 }
 
