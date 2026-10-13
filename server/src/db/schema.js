@@ -121,9 +121,35 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_tube_isolate ON tube(isolate_id);
     CREATE INDEX IF NOT EXISTS idx_sc_isolate ON subculture_event(isolate_id);
   `);
+  // label_template 扩展列（幂等）
+  for (const [col, ddl] of [
+    ['shape', "TEXT DEFAULT 'rect'"], ['dpi', 'INTEGER DEFAULT 203'], ['output_kind', "TEXT DEFAULT 'html'"],
+    ['is_preset', 'INTEGER DEFAULT 0'], ['created_by', 'TEXT'], ['updated_by', 'TEXT'], ['version', 'INTEGER DEFAULT 1'], ['updated_at', 'TEXT'],
+  ]) { try { db.exec(`ALTER TABLE label_template ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ } }
+  seedLabelPresets();
   seedSettings();
   seedDict();
   seedStatus();
+}
+
+// 标签模板预设：仅当表为空时插入（不覆盖用户已有模板）
+function seedLabelPresets() {
+  const c = get('SELECT COUNT(*) c FROM label_template');
+  if (c && c.c > 0) return;
+  const put = (name, type, elements) => run('INSERT INTO label_template (id,name,type,width,height,shape,dpi,output_kind,elements_json,is_preset) VALUES (?,?,?,?,?,?,?,?,?,1)',
+    [crypto.randomUUID(), name, type, 50, 30, 'rounded', 203, 'html', JSON.stringify(elements)]);
+  put('培养物标签·预设', 'culture', [
+    { type: 'text', bind: 'isolate_no', x: 2, y: 2, fontSize: 10 },
+    { type: 'text', bind: 'location', x: 2, y: 9, fontSize: 7 },
+    { type: 'text', bind: 'last_activation_date', x: 2, y: 14, fontSize: 7 },
+    { type: 'barcode', symbology: 'code128', bind: 'code', x: 2, y: 19, w: 34, h: 8 },
+  ]);
+  put('寄主接种标签·预设', 'host', [
+    { type: 'text', bind: 'isolate_no', x: 2, y: 2, fontSize: 9 },
+    { type: 'text', bind: 'date', x: 2, y: 8, fontSize: 7 },
+    { type: 'text', bind: 'batch', x: 2, y: 13, fontSize: 7 },
+    { type: 'barcode', symbology: 'code128', bind: 'code', x: 2, y: 18, w: 34, h: 8 },
+  ]);
 }
 
 function seedSettings() {
