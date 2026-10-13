@@ -1,9 +1,11 @@
 // 伪基因型 → 结果状态（历史 bitable 把 Failed/存疑/chk 混在基因型里）
-const PSEUDO = { Failed: 'Failed', '存疑': '存疑', chk: '对照' };
+// ASCII 键大小写不敏感：failed/FAILED/CHK 均识别；先按原文查（覆盖 '存疑' 等非 ASCII 键）。
+const PSEUDO = { failed: 'Failed', '存疑': '存疑', chk: '对照' };
 export function mapPseudoGenotype(g) {
-  const key = String(g).trim();
+  const raw = String(g).trim();
+  const key = PSEUDO[raw] !== undefined ? raw : raw.toLowerCase();
   if (PSEUDO[key]) return { result_status: PSEUDO[key], genotype: null };
-  return { result_status: '成功', genotype: key };
+  return { result_status: '成功', genotype: raw };
 }
 export function parseGenotypes(v) {
   if (Array.isArray(v)) return v.map(x => String(x).trim()).filter(Boolean);

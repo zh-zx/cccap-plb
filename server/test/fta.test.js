@@ -11,6 +11,7 @@ test('基因型多值：解析/序列化/伪基因型映射', () => {
   assert.equal(mapPseudoGenotype('存疑').result_status, '存疑');
   assert.equal(mapPseudoGenotype('chk').result_status, '对照');
   assert.equal(mapPseudoGenotype('EU_8_A1').result_status, '成功');
+  assert.equal(mapPseudoGenotype('failed').result_status, 'Failed');
 });
 
 test('规整样本：数值清洗/多值基因型/伪值优先状态', () => {

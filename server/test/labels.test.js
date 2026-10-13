@@ -37,6 +37,14 @@ test('渲染：HTML含条码dataURL与菌株号；ZPL含^XA/^FS', async () => {
   assert.ok(zpl.startsWith('^XA')); assert.ok(zpl.includes('^FDPI-TEST^FS') || zpl.includes('^FDLA,PI-TEST')); assert.ok(zpl.includes('^XZ'));
 });
 
+test('渲染：静态文字元素(无bind的value)直接输出', async () => {
+  const tpl = { width: 30, height: 10, elements_json: JSON.stringify([{ type: 'text', value: '实验室专用', x: 1, y: 1, fontSize: 8 }]) };
+  const { labelsHtml } = await renderHtml(tpl, [{}]);
+  assert.ok(labelsHtml.includes('实验室专用'));
+  const { zpl } = renderZpl(tpl, [{}]);
+  assert.ok(zpl.includes('实验室专用'));
+});
+
 test('预览接口：/api/labels/preview 用预设模板返回HTML', async () => {
   const authRoutes = (await import('../src/routes/auth.js')).default;
   const labelRoutes = (await import('../src/routes/labels.js')).default;

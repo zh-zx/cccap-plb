@@ -12,10 +12,10 @@ export default async function excelRoutes(fastify) {
     return { headers: rows.length ? Object.keys(rows[0]) : [], preview: rows.slice(0, 5), total: rows.length };
   });
 
-  fastify.post('/api/excel/import', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+  fastify.post('/api/excel/import', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const { target, rows, mapping, mode } = req.body || {};
-    if (!Array.isArray(rows) || rows.length === 0) return { error: '无数据' };
-    if (target !== 'fta_result') return { error: '该 target 暂未支持' };
+    if (!Array.isArray(rows) || rows.length === 0) return reply.status(400).send({ error: '无数据' });
+    if (target !== 'fta_result') return reply.status(400).send({ error: '该 target 暂未支持' });
     const out = importRows({ filename: 'result-import', target, rows, mapping, mode: mode || 'merge', userId: req.user.id,
       applyRow: (row) => applyResultRow(row, mapping) });
     writeAudit({ table: 'excel_upload', recordId: out.uploadId, action: 'IMPORT', req, after: { target, rows: rows.length, updated: out.inserted } });

@@ -24,6 +24,9 @@ function fieldOf(item, key) {
   return item[key] ?? '';
 }
 
+// 文本元素取值：有 bind 时取数据字段；无 bind 时输出静态文字 e.value（如“实验室专用”）
+function textOf(item, e) { return e.bind ? fieldOf(item, e.bind) : (e.value || ''); }
+
 // 沿 storage_node 父链拼出完整库位路径
 function nodePath(id) {
   const parts = [];
@@ -67,7 +70,7 @@ export async function renderHtml(template, items) {
         continue;
       }
       const sz = e.fontSize || 9;
-      body += `<div style="position:absolute;left:${L}mm;top:${T}mm;font-size:${sz}pt;line-height:1.1;white-space:nowrap;overflow:hidden">${esc(fieldOf(item, e.bind))}</div>`;
+      body += `<div style="position:absolute;left:${L}mm;top:${T}mm;font-size:${sz}pt;line-height:1.1;white-space:nowrap;overflow:hidden">${esc(textOf(item, e))}</div>`;
     }
     parts.push(`<div style="position:relative;width:${w}mm;height:${h}mm;overflow:hidden;border:0.2mm dashed #bbb;border-radius:${rad};page-break-after:always">${body}</div>`);
   }
@@ -93,7 +96,7 @@ export function renderZpl(template, items) {
         else parts.push(`^FO${x},${y}^BY2^BC${d(e.h || 8)},Y,N,N^FD${val}^FS`);
       } else {
         const fs = Math.max(18, d((e.fontSize || 9) * 0.35));
-        parts.push(`^FO${x},${y}^A0N,${fs},${fs}^FD${fieldOf(item, e.bind)}^FS`);
+        parts.push(`^FO${x},${y}^A0N,${fs},${fs}^FD${textOf(item, e)}^FS`);
       }
     }
     parts.push(`^XZ`); return parts.join('\n');
