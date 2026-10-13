@@ -3,9 +3,17 @@ import { all, get, run } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
+import { renderHtml, previewItems } from '../services/label-render.js';
 
 // 标签模板 CRUD（共享：所有角色可读，admin/editor 可写）。渲染/预览为后续任务。
 export default async function labelRoutes(fastify) {
+  fastify.get('/api/labels/preview', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const t = get('SELECT * FROM label_template WHERE id=?', [req.query.template]);
+    if (!t) return reply.status(404).send({ error: '无模板' });
+    const items = await previewItems(req.query.kind || 'culture', req.query.ids);
+    const { labelsHtml } = await renderHtml(t, items);
+    return { labelsHtml, count: items.length };
+  });
   fastify.get('/api/labels/templates', { preHandler: [authMiddleware] }, async () =>
     ({ templates: all('SELECT * FROM label_template ORDER BY is_preset DESC, created_at DESC') }));
   fastify.get('/api/labels/templates/:id', { preHandler: [authMiddleware] }, async (req, reply) => {

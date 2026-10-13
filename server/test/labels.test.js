@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTestApp, makeUserAndToken } from './helpers.js';
+import { renderHtml, renderZpl } from '../src/services/label-render.js';
 
 test('标签模板：预设2个；editor可建；viewer可读不可写；预设不可删', async () => {
   const authRoutes = (await import('../src/routes/auth.js')).default;
@@ -21,4 +22,28 @@ test('标签模板：预设2个；editor可建；viewer可读不可写；预设�
   const vw = await makeUserAndToken(app2, { username: 'vv', password: 'p', role: 'viewer' });
   assert.equal((await app2.inject({ url: '/api/labels/templates', headers: { authorization: `Bearer ${vw}` } })).statusCode, 200);
   assert.equal((await app2.inject({ method: 'POST', url: '/api/labels/templates', headers: { authorization: `Bearer ${vw}`, 'content-type': 'application/json' }, payload: { name: 'x' } })).statusCode, 403);
+});
+
+test('渲染：HTML含条码dataURL与菌株号；ZPL含^XA/^FS', async () => {
+  const tpl = { width: 50, height: 30, shape: 'rounded', dpi: 203, elements_json: JSON.stringify([
+    { type: 'text', bind: 'isolate_no', x: 2, y: 2, fontSize: 10 },
+    { type: 'barcode', symbology: 'code128', bind: 'code', x: 2, y: 18, w: 34, h: 8 },
+  ]) };
+  // bwip-js v4 的 toBuffer 为异步，renderHtml 返回 Promise，需 await
+  const { labelsHtml } = await renderHtml(tpl, [{ isolate_no: 'PI-TEST' }]);
+  assert.ok(labelsHtml.includes('PI-TEST'));
+  assert.ok(labelsHtml.includes('data:image/png;base64,'));
+  const { zpl } = renderZpl(tpl, [{ isolate_no: 'PI-TEST' }]);
+  assert.ok(zpl.startsWith('^XA')); assert.ok(zpl.includes('^FDPI-TEST^FS') || zpl.includes('^FDLA,PI-TEST')); assert.ok(zpl.includes('^XZ'));
+});
+
+test('预览接口：/api/labels/preview 用预设模板返回HTML', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const labelRoutes = (await import('../src/routes/labels.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(labelRoutes); });
+  const ed = await makeUserAndToken(app, { username: 'e', password: 'p', role: 'editor' });
+  const list = (await app.inject({ url: '/api/labels/templates', headers: { authorization: `Bearer ${ed}` } })).json().templates;
+  const preset = list.find(t => t.type === 'culture');
+  const r = await app.inject({ url: `/api/labels/preview?template=${preset.id}&kind=culture`, headers: { authorization: `Bearer ${ed}` } });
+  assert.equal(r.statusCode, 200); assert.ok(r.json().labelsHtml.includes('<html'));
 });
