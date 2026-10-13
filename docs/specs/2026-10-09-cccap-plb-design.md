@@ -192,6 +192,9 @@ cccap-plb/
 1. **REST AI 网关**（server 内）：`GET /api/ai/tools` 返回**当前令牌角色范围内**的工具清单；`POST /api/ai/invoke` 执行工具。**每次调用服务端强制 RBAC 校验**（服务端是最终裁决者，越权一律 403）。它同时是带鉴权的 HTTP API + OpenAPI 描述——**不支持 MCP 的平台（部分国产办公 AI）可直接调 REST**。
 2. **MCP Server**（独立进程 `mcp-server/`，用 `@modelcontextprotocol/sdk` + zod）：读 `PLB_URL` + `PLB_TOKEN`；启动时仅注册范围内工具。支持 **stdio**（Claude/Cursor 用 `npx` 接）与 **HTTP transport**（`/mcp` 端点 + Bearer），覆盖 Claude、Cursor、ChatGPT 及任何 MCP 兼容 agent。
 3. **SKILL.md**（`cccap-plb` skill）：教 AI 使用工具的工作流程、权限矩阵、硬性规则。
+4. **CLI**（`cli/` 包，命令 `plb`）：同一网关的瘦客户端，供**有 shell 能力的 AI**（Claude Code/Cursor/本地 agent）或人使用；用同一作用域令牌、同套角色、同写审计（source=cli）。非独立权限体系。命令面与 AI 工具 1:1。
+
+> 说明：MCP-HTTP 需服务端 `/mcp` 端点（当前已实现 stdio MCP + REST + CLI；`/mcp` HTTP 为待办）。
 
 ### 9.2 权限模型（"不同人不同权限"的落地）
 - 管理员在「系统设置 → AI 接入」为**每个人**创建**作用域令牌**，绑定角色（admin/editor/viewer），**明文仅显示一次**，可吊销。

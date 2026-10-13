@@ -1,0 +1,2 @@
+{ "name": "cccap-plb-cli", "version": "1.0.0", "private": true, "type": "module",
+  "bin": { "plb": "src/index.js" }, "engines": { "node": ">=18" } }

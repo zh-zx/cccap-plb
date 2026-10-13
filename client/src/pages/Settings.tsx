@@ -24,7 +24,7 @@ type AuditRow = {
   user_id: string | null; timestamp: string; before_json: string | null; after_json: string | null;
 };
 
-/* ---------- 三种接入法：按「接入方式」给，不按平台罗列 ---------- */
+/* ---------- 四种接入法：按「接入方式」给，不按平台罗列 ---------- */
 function buildConnect(origin: string, plain: string) {
   const http = JSON.stringify({
     mcpServers: {
@@ -37,7 +37,14 @@ function buildConnect(origin: string, plain: string) {
     },
   }, null, 2);
   const rest = `curl -H "Authorization: Bearer ${plain}" ${origin}/api/ai/tools`;
-  return { http, stdio, rest };
+  const cli = [
+    `set PLB_URL=${origin}`,
+    `set PLB_TOKEN=${plain}`,
+    'npx -y cccap-plb-cli tools',
+    'plb stats',
+    'plb search-samples --country CN',
+  ].join('\n');
+  return { http, stdio, rest, cli };
 }
 
 function safeJson(s: string | null): any {
@@ -139,8 +146,8 @@ export default function Settings() {
 
   function copyMethods() {
     const c = buildConnect(origin, '‹新钥匙›');
-    const text = `【MCP · 网络/HTTP】\n${c.http}\n\n【MCP · 本机命令/stdio】\n${c.stdio}\n\n【REST / OpenAPI】\n${c.rest}\n\n（把 ‹新钥匙› 或 plb_… 换成发钥匙时保存的那串）`;
-    copyText(text, '已复制三种接入方法');
+    const text = `【MCP · 网络/HTTP】\n${c.http}\n\n【MCP · 本机命令/stdio】\n${c.stdio}\n\n【REST / OpenAPI】\n${c.rest}\n\n【CLI（命令行 / 有 shell 的 AI）】\n${c.cli}\n\n（把 ‹新钥匙› 或 plb_… 换成发钥匙时保存的那串）`;
+    copyText(text, '已复制四种接入方法');
   }
 
   async function testConnect(tok: string) {
@@ -206,7 +213,7 @@ export default function Settings() {
                   <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{t.last_used_at || <span className="muted">从未</span>}</td>
                   <td className="num" style={{ textAlign: 'right' }}>{t.use_count ?? 0}</td>
                   <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                    <button className="btn btn-ghost btn-sm" onClick={copyMethods} title="复制三种接入方法">复制接入法</button>
+                    <button className="btn btn-ghost btn-sm" onClick={copyMethods} title="复制四种接入方法">复制接入法</button>
                     {t.status === 'active' && <button className="btn btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => act(t.id, 'disable')}>禁用</button>}
                     {t.status === 'disabled' && <button className="btn btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => act(t.id, 'enable')}>启用</button>}
                     {t.status !== 'revoked' && <button className="btn btn-ghost btn-sm" style={{ marginLeft: 6, color: 'var(--danger)' }} onClick={() => act(t.id, 'revoke')}>吊销</button>}
@@ -332,13 +339,14 @@ export default function Settings() {
               </div>
             </div>
 
-            {/* 怎么接入：三种方式，URL / 钥匙已自动填好 */}
+            {/* 怎么接入：四种方式，URL / 钥匙已自动填好 */}
             <div>
-              <div className="label" style={{ display: 'block', marginBottom: 'var(--sp-3)' }}>怎么接入 · 按「接入方式」三选一（已自动填好地址和钥匙）</div>
+              <div className="label" style={{ display: 'block', marginBottom: 'var(--sp-3)' }}>怎么接入 · 按「接入方式」四选一（已自动填好地址和钥匙）</div>
               <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
                 {conn && <MethodCard title="MCP（网络 / HTTP）" desc="AI 里有「MCP / 连接器」设置就用它（Claude / ChatGPT 等）" snippet={conn.http} />}
                 {conn && <MethodCard title="MCP（本机命令 / stdio）" desc="能在本机跑命令的（Claude Desktop / Cursor）" snippet={conn.stdio} />}
                 {conn && <MethodCard title="REST / OpenAPI" desc="只能调网页接口的（多数国产办公 AI）" snippet={conn.rest} />}
+                {conn && <MethodCard title="CLI（命令行 / 有 shell 的 AI）" desc="与令牌同权限、同审计；适合 Claude Code/Cursor/本地 agent 或人工" snippet={conn.cli} />}
               </div>
             </div>
           </div>

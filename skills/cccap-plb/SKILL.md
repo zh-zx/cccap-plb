@@ -6,6 +6,7 @@ description: 连接 CCCAP 晚疫病菌管理平台 — 通过 MCP 工具查询�
 # CCCAP 晚疫病菌管理平台 — AI 接入指南
 
 CCCAP 平台内置 **REST AI 网关**（`/api/ai/tools` + `/api/ai/invoke`）与 **MCP Server**（仓库 `mcp-server/`），
+并提供同一网关的 **CLI**（仓库 `cli/`，命令 `plb`）供有 shell 能力的 agent 使用，
 让 AI 助手在**令牌角色作用域**内安全地查询与操作数据。服务端是最终裁决者：越权调用一律被拒绝。
 
 ## 1. 能做什么
@@ -47,7 +48,7 @@ CCCAP 平台内置 **REST AI 网关**（`/api/ai/tools` + `/api/ai/invoke`）与
 4. **基因型是多值**：`genotype` 为逗号分隔/数组多值（如 `US-23,US-8`，一个样品可携带多个基因型）；伪值 **`Failed`** 表示检测失败（非真实基因型），**`存疑`** 表示结果存疑，展示与统计时应区别说明。
 5. **批量迁移/导入仅总管**：`import_results` 会批量改写样品结果，除角色要求外，还需逐条核对 `mapping` 列映射与行数，经用户明确确认后方可执行。
 
-## 4. 连接方式（三种，按环境选一种）
+## 4. 连接方式（四种，按环境选一种）
 
 > Token 由管理员在 **系统设置 → AI 接入** 创建（仅显示一次明文）。不同角色 Token 可见的工具不同。
 
@@ -106,6 +107,27 @@ curl -X POST http://<服务器IP>:7801/api/ai/invoke \
 ```
 
 返回 `{"ok":true,"data":...}` 或 `{"ok":false,"error":"..."}`。
+
+### 方式四：CLI（命令行 / 有 shell 的 AI）
+
+**有 shell 能力的 agent（Claude Code / Cursor / 本地 agent）或人工**可直接用 `plb` 命令——它是同一网关（`/api/ai/invoke`）的瘦客户端：**同一把令牌、同一套角色、同一份审计**，服务端仍是最终裁决者；`plb tools` 先发现当前令牌作用域内的命令（与 AI 工具 1:1）。
+
+```bash
+# 配置（Windows 用 set，macOS/Linux 用 export）
+set PLB_URL=http://<服务器IP>:7801
+set PLB_TOKEN=<你的令牌>
+
+plb tools                        # 列出当前令牌可见的命令（= GET /api/ai/tools）
+plb stats
+plb search-samples --country CN --limit 10
+plb create-sample --sample-no FTA-2026-0100 --country CN --genotype "US-1"
+plb print --ids "id1=CODE-1,id2=CODE-2"
+plb import-results --file rows.json --key 样品编号 --genotype 基因型 --date 测序日期
+```
+
+未安装时用 `npx -y cccap-plb-cli <命令>` 直接运行；仓库源码在 `cli/`（依赖仅 Node ≥ 18 内置能力）。
+
+> CLI 的写命令（`create-sample` / `print` / `import-results`）与 MCP 同样受第 3 节硬性规则约束：**执行前必须先向用户完整复述并取得确认**；作用域外命令会被服务端拒绝（`权限不足：xxx 需 editor/admin`）。
 
 ## 5. 故障排查
 
