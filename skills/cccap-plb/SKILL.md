@@ -67,8 +67,8 @@ CCCAP 平台内置 **REST AI 网关**（`/api/ai/tools` + `/api/ai/invoke`）与
 }
 ```
 
-> ⚠️ **已知限制**：该方式需要服务端提供 `/mcp` 的 HTTP 端点（Streamable HTTP），**该端点尚未实现**。
-> 现阶段请优先使用下方 stdio 方式；`/mcp` 端点落地后此方式即可用。
+> ✅ **服务端已就绪**：服务端已提供 `/mcp` 的 HTTP 端点（Streamable / JSON-RPC），按上方 `url` + `Authorization: Bearer <令牌>` 即可直连。
+> 令牌作用域沿用 AI 钥匙的角色（viewer<editor<admin），每次工具调用均计入审计。
 
 ### 方式二：MCP（本机命令 / stdio）
 

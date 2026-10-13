@@ -343,7 +343,7 @@ export default function Settings() {
             <div>
               <div className="label" style={{ display: 'block', marginBottom: 'var(--sp-3)' }}>怎么接入 · 按「接入方式」四选一（已自动填好地址和钥匙）</div>
               <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
-                {conn && <MethodCard title="MCP（网络 / HTTP）" desc="AI 里有「MCP / 连接器」设置就用它（Claude / ChatGPT 等）" snippet={conn.http} />}
+                {conn && <MethodCard title="MCP（网络 / HTTP）" desc="AI 里有「MCP / 连接器」设置就用它（Claude / ChatGPT 等）· 服务端 POST /mcp 已就绪，按下方 url+Bearer 配置即可" snippet={conn.http} />}
                 {conn && <MethodCard title="MCP（本机命令 / stdio）" desc="能在本机跑命令的（Claude Desktop / Cursor）" snippet={conn.stdio} />}
                 {conn && <MethodCard title="REST / OpenAPI" desc="只能调网页接口的（多数国产办公 AI）" snippet={conn.rest} />}
                 {conn && <MethodCard title="CLI（命令行 / 有 shell 的 AI）" desc="与令牌同权限、同审计；适合 Claude Code/Cursor/本地 agent 或人工" snippet={conn.cli} />}

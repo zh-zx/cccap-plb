@@ -24,6 +24,7 @@ import isolatesRoutes from './routes/isolates.js';
 import statsRoutes from './routes/stats.js';
 import aiTokenRoutes from './routes/aitokens.js';
 import aiRoutes from './routes/ai.js';
+import mcpRoutes from './routes/mcp.js';
 import auditRoutes from './routes/audit.js';
 import labelRoutes from './routes/labels.js';
 
@@ -86,6 +87,7 @@ export async function buildApp() {
   await fastify.register(statsRoutes);
   await fastify.register(aiTokenRoutes);
   await fastify.register(aiRoutes);
+  await fastify.register(mcpRoutes);
   await fastify.register(auditRoutes);
   await fastify.register(labelRoutes);
   return fastify;
