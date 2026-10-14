@@ -60,13 +60,17 @@ const AGENT_JSON = `{
     "zebra-front": "192.168.1.51:9100"
   },
   // BarTender 渠道（可选，默认关闭；配好后才会在“打印方式”里可选）
+  // templates 是任意数量的模板清单：每项 = {name, btw, printer}
+  //   name=打印中心下拉里显示的模板名；btw=.btw 文件绝对路径；printer=该模板要用的打印机（可留空由 .btw 决定）
+  // 每个 .btw 自行控制尺寸/形状/内容；系统把记录全部字段以 CSV 下发，模板各取所需列。
   "bartender": {
     "enabled": false,  // 配好后改 true
     "exe": "C:/Program Files (x86)/Seagull/BarTender Suite/BarTender.exe",
-    "templates": {  // 两类标签各自的 .btw 模板
-      "culture": "C:/BarTender/culture-label.btw",
-      "host": "C:/BarTender/host-label.btw"
-    },
+    "templates": [
+      { "name": "FTA保存袋标·A4(13×5,3.8×2.1cm)", "btw": "C:/BarTender/fta-bag-a4.btw", "printer": "" },
+      { "name": "FTA卡·培养皿标·4×2透明卷标(碳带)", "btw": "C:/BarTender/fta-card-4x2.btw", "printer": "热转印碳带打印机" },
+      { "name": "冻存管标·3.6×0.95异形", "btw": "C:/BarTender/tube-36x95.btw", "printer": "" }
+    ],
     // 命令行参数：一般不用填；若你的 BarTender 版本参数不同，再用它覆盖
     // 占位符：{template}=模板路径  {csv}=数据CSV路径  {printer}=打印机名
     // "args": ["/F={template}", "/D={csv}", "/P", "/NOLOGO", "/PRN={printer}"],
@@ -177,11 +181,10 @@ export default function Help() {
             <SubTitle>配 BarTender（按 .btw 模板打印）</SubTitle>
             <ol style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
               <li>在接打印机那台电脑上装好 BarTender。</li>
-              <li>用 BarTender 做两个模板：<b>培养物标签</b>（culture）与<b>寄主接种标签</b>（host），各存为 .btw。模板里要用的字段命名对应平台下发的数据列：
-                <M>isolate_no, country, host, variety, medium, generation, last_activation_date, location, sample_no, result_status</M>（数据以 UTF-8 CSV 传入，中文不乱码）。</li>
-              <li>编辑 <M>agent.json</M>：<M>bartender.enabled</M> 改 <M>true</M>，<M>exe</M> 指向 BarTender 的 exe，<M>templates.culture</M> / <M>templates.host</M> 指向两个 .btw 的路径。</li>
+              <li>用 BarTender 做<b>任意多个</b>标签模板，各存为 .btw。<b>尺寸、形状、内容、条码全由每个 .btw 自己决定</b>（如 A4 整版 13×5 每枚 3.8×2.1cm、4×2cm 透明卷标、3.6×0.95cm 异形冻存管……都可以）。系统在打印时把<b>记录的全部字段</b>以 UTF-8 CSV 下发，每个 .btw 只映射它需要的那几列（列名＝字段名，如 <M>isolate_no</M>、<M>country</M>、<M>host</M>、<M>variety</M>、<M>medium</M>、<M>generation</M>、<M>location</M>、<M>sample_no</M>、<M>result_status</M> 等，中文不乱码）。</li>
+              <li>编辑 <M>agent.json</M>：<M>bartender.enabled</M> 改 <M>true</M>，<M>exe</M> 指向 BarTender 的 exe，<M>templates</M> 写成数组，每项 <M>{'{ name, btw, printer }'}</M>：<M>name</M> 是打印中心下拉里显示的模板名、<M>btw</M> 是 .btw 绝对路径、<M>printer</M> 是该模板要用的打印机（留空则由 .btw 自带设置决定）。</li>
               <li>重启打印代理（托盘右键退出，再双击 start-agent.bat）。</li>
-              <li>到 标签打印 → 打印中心，「打印方式」里选 <b>BarTender</b>（之前是灰的，现在可点）。</li>
+              <li>到 标签打印 → 打印中心，「打印方式」选 <b>BarTender</b>（之前是灰的，现在可点），再从「BarTender 模板」下拉里<b>选一个</b>要用的 .btw——列表就是你在这台代理上配的模板名。</li>
             </ol>
             <Fold title="BarTender 版本不同、命令行参数对不上怎么办？">
               <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>

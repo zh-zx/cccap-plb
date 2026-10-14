@@ -20,22 +20,21 @@ export function registerPrintAgentWs(fastify) {
     let token = '', agentId = '';
     try { const u = new URL(req.url, 'http://localhost'); token = u.searchParams.get('token') || ''; agentId = u.searchParams.get('agentId') || ''; } catch {}
     if (!checkPrintAgentToken(token).ok) { try { socket.close(4001, 'unauthorized'); } catch {} return; }
-    const meta = { agentId: agentId || crypto.randomUUID(), name: '', printers: [], transports: ['driver'], socket };
+    const meta = { agentId: agentId || crypto.randomUUID(), name: '', printers: [], transports: ['driver'], bartenderTemplates: [], socket };
     fastify.printAgents.set(meta.agentId, meta);
-    socket.on('message', (data) => { try { const m = JSON.parse(data.toString()); if (m.type === 'register') { Object.assign(meta, { agentId: m.agentId || meta.agentId, name: m.name || meta.name, printers: m.printers || meta.printers, transports: m.transports || meta.transports }); fastify.printAgents.set(meta.agentId, meta); redispatch(fastify, meta); } } catch {} });
+    socket.on('message', (data) => { try { const m = JSON.parse(data.toString()); if (m.type === 'register') { Object.assign(meta, { agentId: m.agentId || meta.agentId, name: m.name || meta.name, printers: m.printers || meta.printers, transports: m.transports || meta.transports, bartenderTemplates: Array.isArray(m.bartenderTemplates) ? m.bartenderTemplates : [] }); fastify.printAgents.set(meta.agentId, meta); redispatch(fastify, meta); } } catch {} });
     socket.on('close', () => { fastify.printAgents.delete(meta.agentId); });
   });
 }
 
 const isOpen = (s) => s && s.readyState === 1;
 
-// 下发给代理的记录数据（BarTender 渠道写 CSV 用）：仅保留关键字段。
-// driver/zpl 不消费 data（用 html/zpl 渲染结果），带上无害。
-const DATA_FIELDS = ['isolate_no', 'country', 'host', 'variety', 'medium', 'generation', 'last_activation_date', 'location', 'sample_no', 'result_status'];
+// 下发给代理的记录数据（BarTender 渠道写 CSV 用）：发送记录的「全部字段」，
+// 每个 .btw 模板各取所需列（字段名=列名）。driver/zpl 不消费 data，带上无害。
 export function trimData(items) {
   return (items || []).map(it => {
     const o = {};
-    for (const k of DATA_FIELDS) if (k in it && it[k] !== null && it[k] !== undefined) o[k] = it[k];
+    for (const [k, v] of Object.entries(it)) if (v !== null && v !== undefined) o[k] = v;
     return o;
   });
 }
@@ -48,17 +47,18 @@ export function redispatch(fastify, meta) {
   let n = 0;
   for (const job of jobs) {
     if (!isOpen(meta.socket)) break; // 循环中 socket 可能关闭
-    const t = get('SELECT * FROM label_template WHERE id=?', [job.template_id]) || {};
-    const renderKey = job.render_kind === 'zpl' ? 'zpl' : 'html';
     let data = []; try { data = JSON.parse(job.data_json || '[]'); } catch { /* 旧任务无快照 */ }
-    try {
-      meta.socket.send(JSON.stringify({
-        type: 'print', jobId: job.id, transport: job.transport || 'driver',
-        [renderKey]: job.html, kind: job.kind || 'culture', data,
-        printerId: job.printer_name,
-        width: t.width, height: t.height, shape: t.shape, copies: 1,
-      }));
-    } catch (e) { break; }
+    const isBt = job.transport === 'bartender';
+    let msg;
+    if (isBt) {
+      // BarTender 渠道：只用 data + btName（.btw 自选映射），不消费 html/zpl。
+      msg = { type: 'print', jobId: job.id, transport: 'bartender', btName: job.bt_name || '', kind: job.kind || 'culture', data, printerId: job.printer_name, copies: 1 };
+    } else {
+      const t = get('SELECT * FROM label_template WHERE id=?', [job.template_id]) || {};
+      const renderKey = job.render_kind === 'zpl' ? 'zpl' : 'html';
+      msg = { type: 'print', jobId: job.id, transport: job.transport || 'driver', [renderKey]: job.html, kind: job.kind || 'culture', data, printerId: job.printer_name, width: t.width, height: t.height, shape: t.shape, copies: 1 };
+    }
+    try { meta.socket.send(JSON.stringify(msg)); } catch (e) { break; }
     run("UPDATE print_job SET dispatched=1, status='queued', agent_id=? WHERE id=?", [meta.agentId, job.id]);
     n++;
   }
@@ -69,32 +69,45 @@ export default async function printRoutes(fastify) {
   if (!fastify.printAgents) fastify.printAgents = new Map();
 
   fastify.get('/api/print/printers', { preHandler: [authMiddleware] }, async () => ({
-    agents: [...fastify.printAgents.values()].map(a => ({ agentId: a.agentId, name: a.name, printers: a.printers, transports: a.transports })),
+    agents: [...fastify.printAgents.values()].map(a => ({ agentId: a.agentId, name: a.name, printers: a.printers, transports: a.transports, bartenderTemplates: a.bartenderTemplates || [] })),
   }));
 
   fastify.post('/api/print', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
-    const { templateId, kind = 'culture', ids = [], agentId = '', printerId = '', transport = '', copies = 1 } = req.body || {};
+    const { templateId, kind = 'culture', ids = [], agentId = '', printerId = '', transport = '', copies = 1, bartenderTemplate = '' } = req.body || {};
     if (!templateId) return reply.status(400).send({ error: '需模板' });
+    const wantBt = transport === 'bartender';
+    if (wantBt && !String(bartenderTemplate || '').trim()) return reply.status(400).send({ error: '请选择 BarTender 模板' });
     const t = get('SELECT * FROM label_template WHERE id=?', [templateId]);
     if (!t) return reply.status(404).send({ error: '模板不存在' });
     const items = await previewItems(kind, (ids || []).join(','));
     if (!items.length) return reply.status(400).send({ error: '无匹配记录' });
-    const wantBt = transport === 'bartender'; // BarTender：渲染照常入库（预览/留档），代理端只用 data+kind
-    const wantZpl = !wantBt && (transport === 'zpl' || t.output_kind === 'zpl');
-    // renderHtml 为异步：需 (await renderHtml(...)).labelsHtml，不能 await renderHtml(...).labelsHtml（会 await 到 undefined）。
-    const out = wantZpl ? { zpl: renderZpl(t, items).zpl } : { html: (await renderHtml(t, items)).labelsHtml };
+    // BarTender：不渲染 html/zpl（由代理端 .btw 自行排版），只留 data 快照供出纸/补发。
+    let out = {};
+    let transportReal;
+    if (wantBt) {
+      transportReal = 'bartender';
+    } else {
+      const wantZpl = transport === 'zpl' || t.output_kind === 'zpl';
+      // renderHtml 为异步：需 (await renderHtml(...)).labelsHtml，不能 await renderHtml(...).labelsHtml（会 await 到 undefined）。
+      out = wantZpl ? { zpl: renderZpl(t, items).zpl } : { html: (await renderHtml(t, items)).labelsHtml };
+      transportReal = out.zpl ? 'zpl' : 'driver';
+    }
     const jobId = crypto.randomUUID();
     const agent = agentId ? fastify.printAgents.get(agentId) : [...fastify.printAgents.values()][0];
     const delivered = !!(agent && isOpen(agent.socket));
-    const transportReal = wantBt ? 'bartender' : (out.zpl ? 'zpl' : 'driver');
     const renderKind = out.zpl ? 'zpl' : 'html';
-    const data = trimData(items); // 记录数据快照：BarTender CSV 渠道 + 补发时复用
-    run("INSERT INTO print_job (id,status,template_id,items_json,printer_name,html,agent_id,transport,render_kind,dispatched,kind,data_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))",
-      [jobId, delivered ? 'queued' : 'pending', templateId, JSON.stringify(ids), printerId, out.html || out.zpl || '', agent?.agentId || agentId || null, transportReal, renderKind, delivered ? 1 : 0, kind, JSON.stringify(data)]);
+    const data = trimData(items); // 记录数据快照（全部字段）：BarTender CSV 渠道 + 补发时复用
+    const btName = wantBt ? String(bartenderTemplate || '').trim() : null;
+    run("INSERT INTO print_job (id,status,template_id,items_json,printer_name,html,agent_id,transport,render_kind,dispatched,kind,data_json,bt_name,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))",
+      [jobId, delivered ? 'queued' : 'pending', templateId, JSON.stringify(ids), printerId, out.html || out.zpl || '', agent?.agentId || agentId || null, transportReal, renderKind, delivered ? 1 : 0, kind, JSON.stringify(data), btName]);
     if (delivered) {
-      agent.socket.send(JSON.stringify({ type: 'print', jobId, transport: transportReal, zpl: out.zpl, html: out.html, kind, data, printerId, width: t.width, height: t.height, shape: t.shape, copies: +copies || 1 }));
+      const base = { type: 'print', jobId, transport: transportReal, kind, data, printerId, copies: +copies || 1 };
+      const msg = wantBt
+        ? { ...base, btName }
+        : { ...base, zpl: out.zpl, html: out.html, width: t.width, height: t.height, shape: t.shape };
+      agent.socket.send(JSON.stringify(msg));
     }
-    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT', req, after: { templateId, kind, count: items.length, out: renderKind, transport: transportReal, agentId: agent?.agentId || null, delivered } });
+    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT', req, after: { templateId, kind, count: items.length, out: renderKind, transport: transportReal, bartenderTemplate: btName, agentId: agent?.agentId || null, delivered } });
     return { success: true, jobId, delivered, count: items.length };
   });
 

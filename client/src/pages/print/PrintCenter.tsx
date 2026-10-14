@@ -3,7 +3,7 @@ import { api } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
 
 type Printer = { id: string; name: string };
-type Agent = { agentId: string; name: string; printers?: Printer[]; transports?: string[] };
+type Agent = { agentId: string; name: string; printers?: Printer[]; transports?: string[]; bartenderTemplates?: string[] };
 type Template = { id: string; name: string; type?: string; width?: number; height?: number; output_kind?: string };
 type Iso = { id: string; isolate_no: string; country?: string; host?: string; isolation_year?: string };
 type Job = {
@@ -45,6 +45,7 @@ export default function PrintCenter() {
   const [agentId, setAgentId] = useState('');
   const [printerId, setPrinterId] = useState('');
   const [transport, setTransport] = useState<Transport>('driver');
+  const [btTemplate, setBtTemplate] = useState(''); // BarTender：选用的代理端 .btw 模板显示名
   const [copies, setCopies] = useState(1);
   const [preview, setPreview] = useState('');
   const [queue, setQueue] = useState<Job[]>([]);
@@ -91,11 +92,19 @@ export default function PrintCenter() {
     : Array.from(new Set(agents.flatMap(a => a.transports || ['driver'])));
   const hasAgent = agents.length > 0;
 
+  // BarTender 模板清单：来自所选代理上报的 .btw 名（非本系统 label_template）；无代理选择时取并集。
+  const btTemplates: string[] = selectedAgent
+    ? (selectedAgent.bartenderTemplates || [])
+    : Array.from(new Set(agents.flatMap(a => a.bartenderTemplates || [])));
+
   // 代理切换/上下线后，若当前打印方式不被所选代理支持则回落 driver（无代理时保持选择：任务排队等补发）
   useEffect(() => {
     if (!hasAgent) return;
     if (!transports.includes(transport)) setTransport(transports.includes('driver') ? 'driver' : ((transports[0] as Transport) ?? 'driver'));
   }, [transports, transport, hasAgent]);
+
+  // 已选 BarTender 模板若不再属于当前代理清单则清空（须重新必选）
+  useEffect(() => { if (btTemplate && !btTemplates.includes(btTemplate)) setBtTemplate(''); }, [btTemplates, btTemplate]);
 
   // 三个渠道卡片：可用性与“灰色原因”来自所选代理上报的 transports
   const methodCards: { id: Transport; name: string; desc: string; enabled: boolean; reason: string }[] = [
@@ -109,7 +118,7 @@ export default function PrintCenter() {
     {
       id: 'bartender',
       name: 'BarTender',
-      desc: '调用该电脑安装的 BarTender，按其 .btw 模板打印（数据以 CSV 传入模板）。',
+      desc: '调用该电脑安装的 BarTender，按你选的 .btw 模板打印（数据以 CSV 全量传入，模板各取所需字段）。',
       enabled: transports.includes('bartender'),
       reason: hasAgent ? '该代理未启用 BarTender（在代理 agent.json 配置）' : '无在线代理，无法调用其 BarTender；可先提交，任务排队等代理上线补发',
     },
@@ -139,7 +148,8 @@ export default function PrintCenter() {
   }
 
   const ids = Array.from(sel);
-  const ready = ids.length >= 1 && !!templateId;
+  const needBt = transport === 'bartender';
+  const ready = ids.length >= 1 && !!templateId && (!needBt || !!btTemplate);
 
   async function doPreview() {
     if (!ready) { toast('请至少选择 1 条记录并选择模板', 'warn'); return; }
@@ -159,7 +169,7 @@ export default function PrintCenter() {
     try {
       const r = await api('/api/print', {
         method: 'POST',
-        body: JSON.stringify({ templateId, kind, ids, agentId, printerId, transport, copies }),
+        body: JSON.stringify({ templateId, kind, ids, agentId, printerId, transport, copies, bartenderTemplate: needBt ? btTemplate : undefined }),
       });
       const count = r.count ?? ids.length;
       toast(r.delivered ? `已发送至打印代理（${count} 张）` : `已入队（${count} 张，等待代理领取）`, r.delivered ? 'ok' : 'warn');
@@ -281,6 +291,24 @@ export default function PrintCenter() {
               })}
             </div>
           </div>
+
+          {transport === 'bartender' && (
+            <div className="field" style={{ border: '1px solid var(--accent)', borderRadius: 'var(--radius-sm)', padding: 'var(--sp-3)', background: 'var(--accent-soft)' }}>
+              <span className="label">BarTender 模板（必选）</span>
+              <select className="select" value={btTemplate} onChange={e => setBtTemplate(e.target.value)}>
+                <option value="">选择该代理电脑上的 .btw 模板…</option>
+                {btTemplates.map(name => <option key={name} value={name}>{name}</option>)}
+              </select>
+              {!btTemplates.length && (
+                <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--warn)' }}>
+                  该代理未上报任何 BarTender 模板：请在其 agent.json 的 bartender.templates 里添加（可任意多个），重启代理。
+                </span>
+              )}
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>
+                列表来自代理机 BarTender 的 .btw 模板（尺寸/形状/内容各自定义）；系统会把记录全部字段以 CSV 下发，模板各取所需。
+              </span>
+            </div>
+          )}
 
           {!hasAgent && <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{NO_AGENT_HINT}</div>}
 

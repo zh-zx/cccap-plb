@@ -56,6 +56,28 @@ test('预览接口：/api/labels/preview 用预设模板返回HTML', async () =>
   assert.equal(r.statusCode, 200); assert.ok(r.json().labelsHtml.includes('<html'));
 });
 
+test('打印 BarTender 渠道：缺模板名400；带模板名则入队并持久化 bt_name + data 全字段快照', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const labelRoutes = (await import('../src/routes/labels.js')).default;
+  const isoRoutes = (await import('../src/routes/isolates.js')).default;
+  const printRoutes = (await import('../src/routes/print.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(labelRoutes); await f.register(isoRoutes); await f.register(printRoutes); });
+  const ed = await makeUserAndToken(app, { username: 'e', password: 'p', role: 'editor' });
+  const H = { authorization: `Bearer ${ed}`, 'content-type': 'application/json' };
+  const iso = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'BT-1', country: 'CN', host: 'potato', last_activation_date: '2024-01-01' } })).json();
+  const preset = (await app.inject({ url: '/api/labels/templates', headers: H })).json().templates.find(t => t.type === 'culture');
+  // 未选 BarTender 模板 → 400
+  const bad = await app.inject({ method: 'POST', url: '/api/print', headers: H, payload: { templateId: preset.id, kind: 'culture', ids: [iso.id], transport: 'bartender' } });
+  assert.equal(bad.statusCode, 400);
+  // 选定模板名 → 无代理入队 pending；bt_name 持久化，data 含全字段（isolate_no/country/host…），html 不渲染（空）
+  const ok = await app.inject({ method: 'POST', url: '/api/print', headers: H, payload: { templateId: preset.id, kind: 'culture', ids: [iso.id], transport: 'bartender', bartenderTemplate: '冻存管标·3.6×0.95异形' } });
+  assert.equal(ok.statusCode, 200); assert.equal(ok.json().delivered, false);
+  const job = (await app.inject({ url: `/api/print/status/${ok.json().jobId}`, headers: H })).json();
+  assert.equal(job.status, 'pending'); assert.equal(job.transport, 'bartender'); assert.equal(job.bt_name, '冻存管标·3.6×0.95异形');
+  assert.ok(!job.html, 'BarTender 任务不应渲染 HTML');
+  const data = JSON.parse(job.data_json); assert.equal(data[0].isolate_no, 'BT-1'); assert.equal(data[0].host, 'potato');
+});
+
 test('打印路由：无代理时入队pending、delivered=false；/printers空', async () => {
   const authRoutes = (await import('../src/routes/auth.js')).default;
   const labelRoutes = (await import('../src/routes/labels.js')).default;
