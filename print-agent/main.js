@@ -18,14 +18,26 @@ function loadConfig() {
   } catch (e) { /* 文件缺失或非法 JSON：使用默认值 */ }
   const zpl = (file.zplPrinters && typeof file.zplPrinters === 'object') ? file.zplPrinters : {};
   const bt = (file.bartender && typeof file.bartender === 'object') ? file.bartender : {};
-  const btTpl = (bt.templates && typeof bt.templates === 'object') ? bt.templates : {};
+  // bartender.templates 为「任意数量」的用户自定义模板清单（数组）：每项 {name, btw, printer?}。
+  // 兼容旧写法：若写成对象 {culture,host,...}，转成 [{name:键, btw:值}]。
+  let templates = [];
+  if (Array.isArray(bt.templates)) {
+    templates = bt.templates
+      .filter(t => t && typeof t === 'object')
+      .map(t => ({ name: String(t.name || '').trim(), btw: String(t.btw || '').trim(), printer: String(t.printer || '').trim() }))
+      .filter(t => t.name && t.btw);
+  } else if (bt.templates && typeof bt.templates === 'object') {
+    templates = Object.entries(bt.templates)
+      .filter(([, p]) => p)
+      .map(([name, p]) => ({ name: String(name), btw: String(p), printer: '' }));
+  }
   return {
     serverUrl: process.env.PLB_SERVER_URL || file.serverUrl || 'http://localhost:7801',
     token: process.env.PLB_AGENT_TOKEN || file.token || '',
     agentName: process.env.PLB_AGENT_NAME || file.agentName || os.hostname(),
     zplPrinters: zpl, // printerId -> "host:port"
     // BarTender 渠道（可选，默认关闭）：enabled 且 exe 存在才对外上报 bartender 能力。
-    //   templates.culture / templates.host：按标签类型选 .btw 模板。
+    //   templates：任意数量的 {name,btw,printer?}；打印时按消息里的 btName 选模板。
     //   dataDir：CSV 落盘目录（空 = os.tmpdir()）。
     //   args（可选）：覆盖默认命令行参数模板，占位符 {template} {csv} {printer}。
     //     —— BarTender 命令行开关随版本/许可不同（Starter 版不支持命令行），
@@ -33,7 +45,7 @@ function loadConfig() {
     bartender: {
       enabled: !!bt.enabled,
       exe: String(bt.exe || ''),
-      templates: { culture: String(btTpl.culture || ''), host: String(btTpl.host || '') },
+      templates,
       dataDir: String(bt.dataDir || ''),
       args: Array.isArray(bt.args) && bt.args.length ? bt.args : null,
     },
@@ -145,9 +157,11 @@ function connectWebSocket() {
           printers: printers.map(p => ({ id: p.name, name: p.displayName || p.name })),
           // 能力如实上报：driver 恒有；zpl 需配置了网络打印机；bartender 需启用且 exe 存在。
           transports: ['driver', ...(hasZpl() ? ['zpl'] : []), ...(hasBartender() ? ['bartender'] : [])],
+          // bartender 可用时上报全部模板显示名，供打印中心的「BarTender 模板」下拉选择。
+          bartenderTemplates: hasBartender() ? CONFIG.bartender.templates.map(t => t.name) : [],
         };
         ws.send(JSON.stringify(payload));
-        log(`Registered: name=${payload.name} printers=${payload.printers.length} transports=${payload.transports.join('+')}`);
+        log(`Registered: name=${payload.name} printers=${payload.printers.length} transports=${payload.transports.join('+')}${payload.bartenderTemplates.length ? ' bartender模板=' + payload.bartenderTemplates.length : ''}`);
 
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.executeJavaScript(`
@@ -300,25 +314,34 @@ function buildBtArgs(template, csvPath, printer) {
   return args;
 }
 
-// bartender：把本次任务的记录数据写成 CSV，喂给本机 BarTender 的 .btw 模板打印。
-// 注意：此渠道不消费服务端渲染的 html/zpl，只用 msg.data（服务端随任务下发的字段数组）。
+// bartender：把本次任务的记录数据（全部字段）写成 CSV，喂给所选 .btw 模板打印。
+// 模板由消息里的 btName（显示名）在 agent.json bartender.templates 清单中选出；
+// 每个 .btw 自行控制尺寸/形状/内容，只映射 CSV 中它需要的列。
+// 注意：此渠道不消费服务端渲染的 html/zpl，只用 msg.data。
 function printBartender(msg) {
   return new Promise((resolve) => {
     try {
       if (!hasBartender()) return resolve({ success: false, error: 'BarTender 未启用或 exe 不存在（agent.json bartender）' });
       const rows = Array.isArray(msg.data) ? msg.data : [];
       if (!rows.length) return resolve({ success: false, error: '任务未携带记录数据 data（服务端版本过旧？BarTender 渠道需要 data 数组）' });
-      const template = String(CONFIG.bartender.templates[msg.kind] || CONFIG.bartender.templates.culture || '');
-      if (!template) return resolve({ success: false, error: `未配置 BarTender 模板（agent.json bartender.templates.${msg.kind || 'culture'}）` });
-      if (!fs.existsSync(template)) return resolve({ success: false, error: 'BarTender 模板不存在: ' + template });
+      // 按显示名解析模板；未选/未匹配则报错（不回退到某个默认模板，避免打错标签）。
+      const btName = String(msg.btName || '').trim();
+      const entry = btName ? CONFIG.bartender.templates.find(t => t.name === btName) : null;
+      if (!entry) {
+        const avail = CONFIG.bartender.templates.map(t => t.name).join(' / ') || '（无）';
+        return resolve({ success: false, error: `未找到 BarTender 模板「${btName || '未选择'}」。agent.json 可用模板：${avail}` });
+      }
+      if (!fs.existsSync(entry.btw)) return resolve({ success: false, error: 'BarTender 模板不存在: ' + entry.btw });
 
       const dir = CONFIG.bartender.dataDir || os.tmpdir();
       fs.mkdirSync(dir, { recursive: true });
       const csvPath = path.join(dir, `plb-job-${msg.jobId || Date.now()}.csv`);
       fs.writeFileSync(csvPath, buildCsv(rows), 'utf8');
 
-      const args = buildBtArgs(template, csvPath, msg.printerId);
-      log(`BarTender -> ${CONFIG.bartender.exe} ${args.join(' ')}`);
+      // 目标打印机：模板项自带 printer 优先，否则用消息里的 printerId（可留空由 .btw 决定）。
+      const printer = entry.printer || msg.printerId || '';
+      const args = buildBtArgs(entry.btw, csvPath, printer);
+      log(`BarTender [${entry.name}] -> ${CONFIG.bartender.exe} ${args.join(' ')}`);
       const child = spawn(CONFIG.bartender.exe, args, { windowsHide: true });
       let stderr = '';
       child.stderr.on('data', d => { stderr += String(d); if (stderr.length > 4000) stderr = stderr.slice(0, 4000); });
@@ -376,6 +399,7 @@ function createWindow() {
 
   const transports = ['driver', ...(hasZpl() ? ['zpl'] : []), ...(hasBartender() ? ['bartender'] : [])].join(', ');
   const zplCount = Object.keys(CONFIG.zplPrinters).length;
+  const btNames = hasBartender() ? CONFIG.bartender.templates.map(t => t.name).join(', ') : '';
 
   mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`
 <!DOCTYPE html>
@@ -405,7 +429,7 @@ function createWindow() {
     <div class="config"><span>Server:</span> ${SERVER_URL}</div>
     <div class="config"><span>Agent ID:</span> ${AGENT_ID}</div>
     <div class="config"><span>Name:</span> ${CONFIG.agentName}</div>
-    <div class="config"><span>Transports:</span> ${transports}${zplCount ? ' (' + zplCount + ' zpl 目标)' : ''}</div>
+    <div class="config"><span>Transports:</span> ${transports}${zplCount ? ' (' + zplCount + ' zpl 目标)' : ''}</div>${btNames ? `\n    <div class="config"><span>BarTender 模板:</span> ${btNames}</div>` : ''}
     <div class="section-title">Available Printers</div>
     <div id="printers">Loading...</div>
     <div class="section-title">Activity Log</div>

@@ -9,10 +9,11 @@
   "bartender": {
     "enabled": false,
     "exe": "C:/Program Files (x86)/Seagull/BarTender Suite/BarTender.exe",
-    "templates": {
-      "culture": "C:/BarTender/culture-label.btw",
-      "host": "C:/BarTender/host-label.btw"
-    },
+    "templates": [
+      { "name": "FTA保存袋标·A4 13×5", "btw": "C:/BarTender/fta-bag-a4.btw", "printer": "" },
+      { "name": "FTA卡·培养皿标·4×2透明卷标", "btw": "C:/BarTender/fta-card-4x2.btw", "printer": "热转印碳带打印机" },
+      { "name": "冻存管标·3.6×0.95异形", "btw": "C:/BarTender/tube-36x95.btw", "printer": "" }
+    ],
     "dataDir": ""
   }
 }
