@@ -6,6 +6,7 @@ import { ScanDialog, useUsbScan } from '../../components/Scan';
 
 const emptyIso: any = { isolate_no:'', isolation_year:'', country:'', region:'', host:'', source_sample_id:'', note:'' };
 const emptySc: any = { operator:'', activation_date:'', result:'成功', medium:'water', return_date:'', note:'', new_tube:{ storage_node_id:'', medium:'water', filled_date:'' } };
+const VIEWS = [['list', '列表'], ['card', '卡片']] as const;
 
 function DuePill({ due }: { due: any }) {
   if (!due || !due.due_date) return <span className="muted">—</span>;
@@ -22,15 +23,19 @@ export default function Isolates() {
   const [scOpen,setScOpen]=useState(false); const [sc,setSc]=useState<any>(JSON.parse(JSON.stringify(emptySc)));
   const [scan,setScan]=useState(false);
   const [locs,setLocs]=useState<any[]>([]);
+  const [view,setView]=useState<'list'|'card'>('list');
+  const [cardRows,setCardRows]=useState<any[]>([]);
 
   async function load(){ const r=await api('/api/isolates'+qs({q,country,limit:size,offset:(page-1)*size})); setRows(r.rows); setTotal(r.total); }
+  async function loadCards(){ const r=await api('/api/isolates'+qs({q,country,limit:200,offset:0})); setCardRows(r.rows); }
   useEffect(()=>{load();},[page,q,country]);
+  useEffect(()=>{ if(view==='card') loadCards(); },[view,q,country]);
   useEffect(()=>{ (async()=>{ const [c,h,m,sr]=await Promise.all([api('/api/dict?group=country'),api('/api/dict?group=host'),api('/api/dict?group=medium'),api('/api/dict?group=subculture_result')]); setDict({country:c.items,host:h.items,medium:m.items,sr:sr.items}); })(); },[]);
   async function openIso(iso:any){ const d=await api(`/api/isolates/${iso.id}`); setDetail(d); setSel(iso); }
   async function flatLocs(){ const roots=(await api('/api/locations?root=1')).rows; const out:any[]=[]; for(const r of roots){ out.push({id:r.id,label:`${r.name}`}); const kids=(await api('/api/locations?parent='+r.id)).rows; for(const k of kids){ out.push({id:k.id,label:`${r.name} / ${k.name}`}); } } setLocs(out); }
   async function openSubculture(){ await flatLocs(); setSc(JSON.parse(JSON.stringify(emptySc))); if(detail?.isolate?.last_activation_date) setSc((s:any)=>({...s, activation_date:new Date().toISOString().slice(0,10)})); setScOpen(true); }
-  async function create(){ await api('/api/isolates',{method:'POST',body:JSON.stringify(add)}); setAddOpen(false); setAdd({...emptyIso}); setPage(1); load(); }
-  async function saveSc(){ await api(`/api/isolates/${detail.isolate.id}/subcultures`,{method:'POST',body:JSON.stringify({ ...sc, new_tube:{ ...sc.new_tube, medium:sc.medium, filled_date:sc.return_date } })}); setScOpen(false); const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); load(); }
+  async function create(){ await api('/api/isolates',{method:'POST',body:JSON.stringify(add)}); setAddOpen(false); setAdd({...emptyIso}); setPage(1); load(); if(view==='card') loadCards(); }
+  async function saveSc(){ await api(`/api/isolates/${detail.isolate.id}/subcultures`,{method:'POST',body:JSON.stringify({ ...sc, new_tube:{ ...sc.new_tube, medium:sc.medium, filled_date:sc.return_date } })}); setScOpen(false); const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); load(); if(view==='card') loadCards(); }
   async function printIso(){ if(!detail) return; const i=detail.isolate;
     const html = `<div style="width:50mm;height:30mm;padding:2mm;font-family:sans-serif;color:#000"><div style="font-weight:bold;font-size:14pt">${i.isolate_no}</div><div style="font-size:9pt">${i.isolation_year||''} ${i.country||''}</div><div style="font-size:8pt;margin-top:2mm">活化 ${i.last_activation_date||''}</div></div>`;
     await api('/api/print',{method:'POST',body:JSON.stringify({ items:[{id:i.id,code:i.isolate_no}], printerName:'', labelsHtml: html })});
@@ -44,11 +49,20 @@ export default function Isolates() {
   return (
     <div>
       <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:'var(--sp-4)'}}>
+        <div style={{display:'inline-flex',border:'1px solid var(--border)',borderRadius:'var(--radius-pill)',overflow:'hidden',background:'var(--surface)'}}>
+          {VIEWS.map(([v,label])=>{
+            const on=view===v;
+            return <button key={v} onClick={()=>setView(v)} title={v==='card'?'卡片画廊（最多显示 200 条）':'列表表格'}
+              style={{font:'inherit',fontSize:'var(--fs-sm)',cursor:'pointer',padding:'5px 14px',border:'none',background:on?'var(--accent)':'transparent',color:on?'var(--accent-contrast)':'var(--text-dim)'}}>{label}</button>;
+          })}
+        </div>
         <input className="input" style={{width:240}} placeholder="搜索 菌株号/地区" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
         <select className="select" style={{width:140}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">国别 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
         <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
+        {view==='card' && <span className="muted" style={{fontSize:'var(--fs-sm)'}}>共 {total} 条{cardRows.length<total?` · 显示前 ${cardRows.length} 条`:''}</span>}
         <button className="btn btn-primary" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
       </div>
+      {view==='list' && <>
       <div className="card" style={{overflow:'auto'}}>
         <table className="table"><thead><tr><th>菌株号</th><th>分离年</th><th>国别</th><th>地区</th><th>寄主</th><th>最近活化</th><th>到期</th></tr></thead>
         <tbody>{rows.map(iso=>(
@@ -61,6 +75,23 @@ export default function Isolates() {
         {rows.length===0 && <tr><td colSpan={7}><EmptyState title="还没有菌株" hint="点“+ 新菌株”录入，或等待历史导入"/></td></tr>}</tbody></table>
       </div>
       <Pagination page={page} size={size} total={total} onPage={setPage}/>
+      </>}
+      {view==='card' && (
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(220px,1fr))',gap:'var(--sp-4)'}}>
+          {cardRows.map(iso=>(
+            <div key={iso.id} className="card card-pad card-hover" style={{cursor:'pointer',display:'flex',flexDirection:'column',gap:'var(--sp-3)'}} onClick={()=>openIso(iso)}>
+              <span className="mono" style={{fontWeight:700}}>{iso.isolate_no}</span>
+              <div style={{display:'grid',gap:3,fontSize:'var(--fs-sm)'}}>
+                <div><span className="muted">国别</span> <span className="mono">{iso.country||'—'}</span></div>
+                <div><span className="muted">分离年</span> <span className="num">{iso.isolation_year||'—'}</span></div>
+                <div><span className="muted">最近活化</span> <span className="num">{iso.last_activation_date||'—'}</span></div>
+                <div><span className="muted">地区</span> {iso.region||'—'} · <span className="muted">寄主</span> {iso.host||'—'}</div>
+              </div>
+            </div>
+          ))}
+          {cardRows.length===0 && <div className="card card-pad"><EmptyState title="没有匹配的菌株" hint="调整筛选，或点“+ 新菌株”录入"/></div>}
+        </div>
+      )}
 
       <Modal open={addOpen} onClose={()=>setAddOpen(false)} title="新菌株"
         footer={<><button className="btn btn-ghost" onClick={()=>setAddOpen(false)}>取消</button><button className="btn btn-primary" onClick={create}>保存</button></>}>
