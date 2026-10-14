@@ -45,9 +45,11 @@ export default function Designer() {
   const [dirty, setDirty] = useState(false);
   const [sel, setSel] = useState<number | null>(null);      // 选中元素下标
   const [zoom, setZoom] = useState(4);                        // PX = px/mm
+  const [snap, setSnap] = useState(false);                     // 对齐网格（吸附到整 mm）
 
   // 拖拽态（用 ref 避免每次 pointerdown 触发额外渲染）
   const dragRef = useRef<{ active: boolean; idx: number; sx: number; sy: number; ox: number; oy: number }>({ active: false, idx: -1, sx: 0, sy: 0, ox: 0, oy: 0 });
+  const resizeRef = useRef<{ active: boolean; idx: number; sx: number; sy: number; ow: number; oh: number; ofs: number }>({ active: false, idx: -1, sx: 0, sy: 0, ow: 0, oh: 0, ofs: 0 });
 
   async function loadTemplates() {
     try { const r = await api('/api/labels/templates'); setTemplates(r.templates || []); }
@@ -61,7 +63,8 @@ export default function Designer() {
     setDirty(true);
   }
 
-  // ---- 画布交互：选中 + 指针拖拽移动 ----
+  // ---- 画布交互：选中 + 指针拖拽移动 + 角点缩放 ----
+  const q = (n: number) => (snap ? Math.max(0, Math.round(n)) : R(n)); // 坐标取整：对齐网格=1mm，否则0.1mm
   function onElemDown(i: number, e: RPointerEvent<HTMLDivElement>) {
     e.preventDefault(); e.stopPropagation();
     setSel(i);
@@ -72,14 +75,32 @@ export default function Designer() {
   function onElemMove(i: number, e: RPointerEvent<HTMLDivElement>) {
     const d = dragRef.current;
     if (!d.active || d.idx !== i) return;
-    const nx = R(d.ox + (e.clientX - d.sx) / zoom);
-    const ny = R(d.oy + (e.clientY - d.sy) / zoom);
-    setElem(i, { x: nx, y: ny });
+    setElem(i, { x: q(d.ox + (e.clientX - d.sx) / zoom), y: q(d.oy + (e.clientY - d.sy) / zoom) });
   }
   function onElemUp(e: RPointerEvent<HTMLDivElement>) {
     dragRef.current.active = false;
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* noop */ }
   }
+  // 角点缩放手柄：条码改 w/h(mm)，文本改字号(pt)
+  function onHandleDown(i: number, e: RPointerEvent<HTMLDivElement>) {
+    e.preventDefault(); e.stopPropagation();
+    const el = draft.elements[i];
+    resizeRef.current = { active: true, idx: i, sx: e.clientX, sy: e.clientY, ow: el.w ?? 34, oh: el.h ?? 8, ofs: el.fontSize ?? 9 };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }
+  function onHandleMove(i: number, e: RPointerEvent<HTMLDivElement>) {
+    const r = resizeRef.current;
+    if (!r.active || r.idx !== i) return;
+    const dxmm = (e.clientX - r.sx) / zoom, dymm = (e.clientY - r.sy) / zoom;
+    const el = draft.elements[i];
+    if (el.type === 'barcode') setElem(i, { w: Math.max(1, q(r.ow + dxmm)), h: Math.max(1, q(r.oh + dymm)) });
+    else setElem(i, { fontSize: Math.max(4, Math.round((r.ofs + (dxmm + dymm) / 0.35) * 2) / 2) });
+  }
+  function onHandleUp(e: RPointerEvent<HTMLDivElement>) {
+    resizeRef.current.active = false;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* noop */ }
+  }
+  const handleStyle: CSSProperties = { position: 'absolute', right: -6, bottom: -6, width: 11, height: 11, background: 'var(--accent)', border: '1.5px solid #fff', borderRadius: 3, cursor: 'nwse-resize', touchAction: 'none', boxShadow: '0 1px 3px rgba(0,0,0,.3)' };
 
   // ---- 添加元素（错开默认位置）----
   function stagger(): [number, number] {
@@ -104,6 +125,26 @@ export default function Designer() {
       : src === 'static' ? { ...el, bind: undefined, value: el.value ?? '静态文字' } : { ...el, bind: el.bind || 'isolate_no', value: undefined }) }));
     setDirty(true);
   }
+
+  // 方向键微调选中元素（默认 0.5mm，Shift 0.1mm）；输入框聚焦时不拦截
+  useEffect(() => {
+    function h(e: KeyboardEvent) {
+      if (sel == null) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag && /INPUT|TEXTAREA|SELECT/.test(tag)) return;
+      const el = draft.elements[sel]; if (!el) return;
+      const step = e.shiftKey ? 0.1 : 0.5;
+      let dx = 0, dy = 0;
+      if (e.key === 'ArrowLeft') dx = -step; else if (e.key === 'ArrowRight') dx = step;
+      else if (e.key === 'ArrowUp') dy = -step; else if (e.key === 'ArrowDown') dy = step;
+      else if (e.key === 'Delete' || e.key === 'Backspace') { delSel(); return; }
+      else return;
+      e.preventDefault();
+      setElem(sel, { x: Math.max(0, Math.round((el.x + dx) * 10) / 10), y: Math.max(0, Math.round((el.y + dy) * 10) / 10) });
+    }
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, [sel, draft.elements]);
 
   function loadTemplate(t: TemplateRow) {
     setDraft({
@@ -234,6 +275,9 @@ export default function Designer() {
           <button className="btn btn-ghost btn-sm" onClick={() => addBarcode('datamatrix')}>+ DataMatrix</button>
           <button className="btn btn-ghost btn-sm" onClick={delSel} disabled={sel == null}>删除</button>
           <span style={{ marginLeft: 'auto' }} className="muted" />
+          <label className="muted" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--fs-sm)', cursor: 'pointer' }}>
+            <input type="checkbox" checked={snap} onChange={e => setSnap(e.target.checked)} /> 对齐网格
+          </label>
           <div className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             <span className="label">缩放</span>
             <input type="range" min={2} max={10} step={1} value={zoom} onChange={e => setZoom(Number(e.target.value))} style={{ width: 90 }} />
@@ -262,6 +306,7 @@ export default function Designer() {
                       style={{ ...common, width: w, height: h, border: '1px dashed #9a9a9a', background: selected ? 'rgba(47,122,58,.08)' : 'rgba(0,0,0,.02)',
                         display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#555', fontSize: Math.min(12, Math.max(8, h * 0.3)), textAlign: 'center', lineHeight: 1.1, padding: 2 }}>
                       {symLabel(el.symbology)} · {el.bind ? bindLabel(el.bind) : 'code'}
+                      {selected && <div onPointerDown={e => onHandleDown(i, e)} onPointerMove={e => onHandleMove(i, e)} onPointerUp={onHandleUp} style={handleStyle} />}
                     </div>
                   );
                 }
@@ -270,6 +315,7 @@ export default function Designer() {
                     style={{ ...common, fontSize: (el.fontSize ?? 9) * 0.35 * PX, lineHeight: 1.1, whiteSpace: 'nowrap', color: '#000',
                       background: selected ? 'rgba(47,122,58,.08)' : 'transparent', padding: '0 2px', borderRadius: 3 }}>
                     {el.value || el.bind || '文本'}
+                    {selected && <div onPointerDown={e => onHandleDown(i, e)} onPointerMove={e => onHandleMove(i, e)} onPointerUp={onHandleUp} style={handleStyle} />}
                   </div>
                 );
               })}
