@@ -4,6 +4,7 @@ const os = require('os');
 const fs = require('fs');
 const net = require('net');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const WebSocket = require('ws');
 
 // ---------------------------------------------------------------------------
@@ -16,11 +17,26 @@ function loadConfig() {
     file = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) || {};
   } catch (e) { /* 文件缺失或非法 JSON：使用默认值 */ }
   const zpl = (file.zplPrinters && typeof file.zplPrinters === 'object') ? file.zplPrinters : {};
+  const bt = (file.bartender && typeof file.bartender === 'object') ? file.bartender : {};
+  const btTpl = (bt.templates && typeof bt.templates === 'object') ? bt.templates : {};
   return {
     serverUrl: process.env.PLB_SERVER_URL || file.serverUrl || 'http://localhost:7801',
     token: process.env.PLB_AGENT_TOKEN || file.token || '',
     agentName: process.env.PLB_AGENT_NAME || file.agentName || os.hostname(),
     zplPrinters: zpl, // printerId -> "host:port"
+    // BarTender 渠道（可选，默认关闭）：enabled 且 exe 存在才对外上报 bartender 能力。
+    //   templates.culture / templates.host：按标签类型选 .btw 模板。
+    //   dataDir：CSV 落盘目录（空 = os.tmpdir()）。
+    //   args（可选）：覆盖默认命令行参数模板，占位符 {template} {csv} {printer}。
+    //     —— BarTender 命令行开关随版本/许可不同（Starter 版不支持命令行），
+    //     默认集为 best-effort：/F=模板 /D=数据CSV /P 打印并关闭 /NOLOGO，需按现场 BarTender 调试。
+    bartender: {
+      enabled: !!bt.enabled,
+      exe: String(bt.exe || ''),
+      templates: { culture: String(btTpl.culture || ''), host: String(btTpl.host || '') },
+      dataDir: String(bt.dataDir || ''),
+      args: Array.isArray(bt.args) && bt.args.length ? bt.args : null,
+    },
   };
 }
 const CONFIG = loadConfig();
@@ -63,6 +79,11 @@ app.disableHardwareAcceleration();
 function hasZpl() {
   return Object.keys(CONFIG.zplPrinters).length > 0
     || !!process.env.PLB_ZPL_HOST || !!process.env.PLB_ZPL_PRINTER_ID;
+}
+
+// BarTender 能力：配置启用 + exe 路径存在（否则不上报、不尝试调用）。
+function hasBartender() {
+  return !!(CONFIG.bartender.enabled && CONFIG.bartender.exe && fs.existsSync(CONFIG.bartender.exe));
 }
 
 function createPrintWorker() {
@@ -122,7 +143,8 @@ function connectWebSocket() {
           agentId: AGENT_ID,
           name: CONFIG.agentName,
           printers: printers.map(p => ({ id: p.name, name: p.displayName || p.name })),
-          transports: hasZpl() ? ['driver', 'zpl'] : ['driver'],
+          // 能力如实上报：driver 恒有；zpl 需配置了网络打印机；bartender 需启用且 exe 存在。
+          transports: ['driver', ...(hasZpl() ? ['zpl'] : []), ...(hasBartender() ? ['bartender'] : [])],
         };
         ws.send(JSON.stringify(payload));
         log(`Registered: name=${payload.name} printers=${payload.printers.length} transports=${payload.transports.join('+')}`);
@@ -251,6 +273,68 @@ function printZpl(msg) {
   });
 }
 
+// CSV 字段转义：含引号/逗号/换行时加引号，内部引号翻倍。
+function csvEscape(v) {
+  const s = String(v ?? '');
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+// 记录数组 -> CSV 文本（列取所有记录键的并集，保持稳定列序）。
+function buildCsv(rows) {
+  const keys = [];
+  for (const r of rows) for (const k of Object.keys(r)) if (!keys.includes(k)) keys.push(k);
+  const lines = [keys.join(',')];
+  for (const r of rows) lines.push(keys.map(k => csvEscape(r[k])).join(','));
+  return '\uFEFF' + lines.join('\r\n') + '\r\n'; // UTF-8 BOM：BarTender 读中文 CSV 不乱码
+}
+
+// 组装 BarTender 命令行。默认集为 best-effort（不同版本/许可可能需微调）；
+// 可在 agent.json 用 bartender.args 覆盖，占位符：{template} {csv} {printer}。
+function buildBtArgs(template, csvPath, printer) {
+  if (CONFIG.bartender.args) {
+    return CONFIG.bartender.args.map(a => String(a)
+      .replace('{template}', template).replace('{csv}', csvPath).replace('{printer}', printer || ''));
+  }
+  const args = ['/F=' + template, '/D=' + csvPath, '/P', '/NOLOGO'];
+  if (printer) args.push('/PRN=' + printer); // 尽力而为：指定打印机（留空则由 .btw 模板决定）
+  return args;
+}
+
+// bartender：把本次任务的记录数据写成 CSV，喂给本机 BarTender 的 .btw 模板打印。
+// 注意：此渠道不消费服务端渲染的 html/zpl，只用 msg.data（服务端随任务下发的字段数组）。
+function printBartender(msg) {
+  return new Promise((resolve) => {
+    try {
+      if (!hasBartender()) return resolve({ success: false, error: 'BarTender 未启用或 exe 不存在（agent.json bartender）' });
+      const rows = Array.isArray(msg.data) ? msg.data : [];
+      if (!rows.length) return resolve({ success: false, error: '任务未携带记录数据 data（服务端版本过旧？BarTender 渠道需要 data 数组）' });
+      const template = String(CONFIG.bartender.templates[msg.kind] || CONFIG.bartender.templates.culture || '');
+      if (!template) return resolve({ success: false, error: `未配置 BarTender 模板（agent.json bartender.templates.${msg.kind || 'culture'}）` });
+      if (!fs.existsSync(template)) return resolve({ success: false, error: 'BarTender 模板不存在: ' + template });
+
+      const dir = CONFIG.bartender.dataDir || os.tmpdir();
+      fs.mkdirSync(dir, { recursive: true });
+      const csvPath = path.join(dir, `plb-job-${msg.jobId || Date.now()}.csv`);
+      fs.writeFileSync(csvPath, buildCsv(rows), 'utf8');
+
+      const args = buildBtArgs(template, csvPath, msg.printerId);
+      log(`BarTender -> ${CONFIG.bartender.exe} ${args.join(' ')}`);
+      const child = spawn(CONFIG.bartender.exe, args, { windowsHide: true });
+      let stderr = '';
+      child.stderr.on('data', d => { stderr += String(d); if (stderr.length > 4000) stderr = stderr.slice(0, 4000); });
+      const killer = setTimeout(() => { try { child.kill(); } catch (e) {} }, 60000);
+      child.on('error', (e) => { clearTimeout(killer); resolve({ success: false, error: 'BarTender 启动失败: ' + e.message }); });
+      child.on('exit', (code) => {
+        clearTimeout(killer);
+        // BarTender 命令行打印：退出码 0 视为已送打；非 0 附带 stderr 回报。
+        resolve(code === 0 ? { success: true } : { success: false, error: `BarTender 退出码 ${code}${stderr.trim() ? ': ' + stderr.trim() : ''}` });
+      });
+    } catch (e) {
+      resolve({ success: false, error: 'BarTender: ' + e.message });
+    }
+  });
+}
+
 async function handlePrintJob(msg) {
   const jobId = msg.jobId;
   // 已被取消：跳过打印（不调用 webContents.print / net），仅回报 cancelled。
@@ -263,6 +347,7 @@ async function handlePrintJob(msg) {
   let result;
   try {
     if (msg.transport === 'zpl') result = await printZpl(msg);
+    else if (msg.transport === 'bartender') result = await printBartender(msg);
     else if (msg.transport === 'driver') result = await printDriver(msg);
     else result = { success: false, error: `未知传输类型: ${msg.transport}` };
   } catch (e) {
@@ -289,7 +374,7 @@ function createWindow() {
     title: 'CCCAP-PLB Print Agent v2'
   });
 
-  const transports = 'driver' + (hasZpl() ? ', zpl' : '');
+  const transports = ['driver', ...(hasZpl() ? ['zpl'] : []), ...(hasBartender() ? ['bartender'] : [])].join(', ');
   const zplCount = Object.keys(CONFIG.zplPrinters).length;
 
   mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`

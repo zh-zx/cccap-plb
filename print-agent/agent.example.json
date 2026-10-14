@@ -5,5 +5,14 @@
   "zplPrinters": {
     "zebra-1": "192.168.1.50:9100",
     "zebra-front": "192.168.1.51:9100"
+  },
+  "bartender": {
+    "enabled": false,
+    "exe": "C:/Program Files (x86)/Seagull/BarTender Suite/BarTender.exe",
+    "templates": {
+      "culture": "C:/BarTender/culture-label.btw",
+      "host": "C:/BarTender/host-label.btw"
+    },
+    "dataDir": ""
   }
 }
