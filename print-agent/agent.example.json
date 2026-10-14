@@ -1,0 +1,9 @@
+{
+  "serverUrl": "http://localhost:7801",
+  "token": "在此填入与服务端 print.agent_token 一致的令牌",
+  "agentName": "LAB-PC-01",
+  "zplPrinters": {
+    "zebra-1": "192.168.1.50:9100",
+    "zebra-front": "192.168.1.51:9100"
+  }
+}

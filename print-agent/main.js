@@ -1,4 +1,4 @@
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
@@ -6,29 +6,62 @@ const net = require('net');
 const crypto = require('crypto');
 const WebSocket = require('ws');
 
-const SERVER_URL = process.env.PLB_SERVER_URL || 'http://localhost:7801';
-const AGENT_TOKEN = process.env.PLB_AGENT_TOKEN || '';
+// ---------------------------------------------------------------------------
+// 配置：agent.json（与本文件同目录）+ 环境变量覆盖。优先级 env > agent.json > 默认。
+// ---------------------------------------------------------------------------
+const CONFIG_PATH = path.join(__dirname, 'agent.json');
+function loadConfig() {
+  let file = {};
+  try {
+    file = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) || {};
+  } catch (e) { /* 文件缺失或非法 JSON：使用默认值 */ }
+  const zpl = (file.zplPrinters && typeof file.zplPrinters === 'object') ? file.zplPrinters : {};
+  return {
+    serverUrl: process.env.PLB_SERVER_URL || file.serverUrl || 'http://localhost:7801',
+    token: process.env.PLB_AGENT_TOKEN || file.token || '',
+    agentName: process.env.PLB_AGENT_NAME || file.agentName || os.hostname(),
+    zplPrinters: zpl, // printerId -> "host:port"
+  };
+}
+const CONFIG = loadConfig();
 
-// 稳定的代理身份：优先 env PLB_AGENT_ID，否则读取/落盘到 userData 下的小文件，多机部署时可辨识。
+// 稳定代理身份：env PLB_AGENT_ID > print-agent/agent-id.txt > (legacy) userData/plb-agent-id.txt > 新建并落盘。
 function getAgentId() {
-  if (process.env.PLB_AGENT_ID) return process.env.PLB_AGENT_ID;
-  const file = path.join(app.getPath('userData'), 'plb-agent-id.txt');
-  try { const s = fs.readFileSync(file, 'utf8').trim(); if (s) return s; } catch (e) { /* 首启无文件 */ }
+  if (process.env.PLB_AGENT_ID) return process.env.PLB_AGENT_ID.trim();
+  const primary = path.join(__dirname, 'agent-id.txt');
+  const legacy = path.join(app.getPath('userData'), 'plb-agent-id.txt');
+  for (const file of [primary, legacy]) {
+    try { const s = fs.readFileSync(file, 'utf8').trim(); if (s) return s; } catch (e) { /* 忽略 */ }
+  }
   const id = crypto.randomUUID();
-  try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, id); } catch (e) { /* 只读安装目录：退化为进程内临时 id */ }
+  for (const file of [primary, legacy]) {
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, id); break; } catch (e) { /* 只读目录则尝试下一个 */ }
+  }
   return id;
 }
 const AGENT_ID = getAgentId();
+
+const SERVER_URL = CONFIG.serverUrl;
+const AGENT_TOKEN = CONFIG.token;
 const WS_URL = SERVER_URL.replace(/^http/, 'ws') + '/ws/print-agent'
   + '?token=' + encodeURIComponent(AGENT_TOKEN) + '&agentId=' + encodeURIComponent(AGENT_ID);
 
+const START_MINIMIZED = process.argv.includes('--start-minimized') || process.argv.includes('--hidden');
+
 let mainWindow = null;
+let tray = null;
 let ws = null;
 let reconnectTimer = null;
+let heartbeatTimer = null;
 let printWorker = null;
 
 // Disable hardware acceleration to prevent freezing
 app.disableHardwareAcceleration();
+
+function hasZpl() {
+  return Object.keys(CONFIG.zplPrinters).length > 0
+    || !!process.env.PLB_ZPL_HOST || !!process.env.PLB_ZPL_PRINTER_ID;
+}
 
 function createPrintWorker() {
   if (printWorker && !printWorker.isDestroyed()) return;
@@ -48,39 +81,65 @@ function log(msg) {
   }
 }
 
+function setStatus(html) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.executeJavaScript(`document.getElementById('status').innerHTML = '${html.replace(/'/g, "\\'")}'`).catch(() => {});
+  }
+}
+
+// 关闭并清理旧 socket，移除监听避免其 'close' 再排一次重连（防止重复连接/心跳泄漏）。
+function teardownSocket() {
+  if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+  if (ws) {
+    const old = ws; ws = null;
+    try { old.removeAllListeners('open'); old.removeAllListeners('message'); old.removeAllListeners('close'); old.removeAllListeners('error'); } catch (e) {}
+    try { old.close(); } catch (e) {}
+  }
+}
+
 function connectWebSocket() {
-  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  teardownSocket();
 
   log(`Connecting to CCCAP-PLB server at ${WS_URL}...`);
+  setStatus('○ CONNECTING...');
 
   try {
     ws = new WebSocket(WS_URL);
 
     ws.on('open', () => {
       log(`Connected to server (agentId=${AGENT_ID}).`);
-      // 上报本代理能力：主机名 + 打印机清单（id/name）+ 支持的传输方式。
+      // 上报本代理能力：名称 + 打印机清单（id/name）+ 支持的传输方式。
+      // 每次（重）连都重发完整 register，服务端据此刷新打印机列表。
       const wc = (mainWindow && !mainWindow.isDestroyed()) ? mainWindow.webContents : null;
       const listP = wc ? wc.getPrintersAsync() : Promise.resolve([]);
       listP.then(printers => {
+        if (!ws || ws.readyState !== WebSocket.OPEN) return;
         const payload = {
           type: 'register',
           agentId: AGENT_ID,
-          name: os.hostname(),
+          name: CONFIG.agentName,
           printers: printers.map(p => ({ id: p.name, name: p.displayName || p.name })),
-          transports: ['driver'],
+          transports: hasZpl() ? ['driver', 'zpl'] : ['driver'],
         };
-        // 若配置了 ZPL 网络打印机默认地址，则声明支持 zpl 透传。
-        if (process.env.PLB_ZPL_HOST || process.env.PLB_ZPL_PRINTER_ID) payload.transports.push('zpl');
         ws.send(JSON.stringify(payload));
-        log(`Available printers: ${payload.printers.map(p => p.name).join(', ') || '无'}`);
+        log(`Registered: name=${payload.name} printers=${payload.printers.length} transports=${payload.transports.join('+')}`);
 
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.executeJavaScript(`
             document.getElementById('status').innerHTML = '<span style="color:#2e7d32">● CONNECTED</span>';
-            document.getElementById('printers').innerHTML = '${payload.printers.map(p => p.name).join('<br/>').replace(/'/g, "\\'")}';
+            document.getElementById('printers').innerHTML = '${payload.printers.map(p => p.name).join('<br/>').replace(/'/g, "\\'") || '无'}';
           `).catch(() => {});
         }
       }).catch(() => {});
+
+      // 轻量心跳：每 25s 一个 {type:'ping'}，供服务端跟踪存活（服务端忽略未知类型，无害）。
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      heartbeatTimer = setInterval(() => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) {}
+        }
+      }, 25000);
     });
 
     ws.on('message', async (data) => {
@@ -94,10 +153,9 @@ function connectWebSocket() {
     });
 
     ws.on('close', () => {
+      if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
       log('Disconnected from server. Reconnecting in 10s...');
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.executeJavaScript(`document.getElementById('status').innerHTML = '<span style="color:orange">○ RECONNECTING...</span>'`).catch(() => {});
-      }
+      setStatus('<span style="color:orange">○ RECONNECTING...</span>');
       reconnectTimer = setTimeout(connectWebSocket, 10000);
     });
 
@@ -106,6 +164,12 @@ function connectWebSocket() {
     log(`Connection failed: ${e.message}. Retrying in 30s...`);
     reconnectTimer = setTimeout(connectWebSocket, 30000);
   }
+}
+
+function reconnectNow() {
+  log('手动重新连接…');
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  connectWebSocket();
 }
 
 // 回报任务状态给服务端（Bearer AGENT_TOKEN 鉴权）。
@@ -148,20 +212,25 @@ async function printDriver(msg) {
   });
 }
 
-// zpl：向网络/RAW9100 打印机直投原始 ZPL 指令。地址取自 msg.printerId（host:port）否则 env 默认。
+// zpl：向网络/RAW9100 打印机直投原始 ZPL 指令。
+// 地址解析优先级：config.zplPrinters[printerId] > msg.printerId(host:port) > env 默认。
 function printZpl(msg) {
   return new Promise((resolve) => {
     let host = '', port = 9100;
-    const m = String(msg.printerId || '').match(/^([^:/]+):(\d+)$/);
-    if (m) { host = m[1]; port = parseInt(m[2], 10); }
-    else if (process.env.PLB_ZPL_PRINTER_ID) {
-      const d = String(process.env.PLB_ZPL_PRINTER_ID).match(/^([^:/]+):(\d+)$/);
-      if (d) { host = d[1]; port = parseInt(d[2], 10); }
+    const parse = (s) => { const m = String(s || '').match(/^([^:/]+):(\d+)$/); return m ? { host: m[1], port: parseInt(m[2], 10) } : null; };
+    const cfgAddr = CONFIG.zplPrinters && CONFIG.zplPrinters[msg.printerId];
+    let picked = cfgAddr ? parse(cfgAddr) : null;
+    if (!picked) picked = parse(msg.printerId); // printerId 本身可能就是 host:port
+    if (picked) { host = picked.host; port = picked.port; }
+
+    if (!host && process.env.PLB_ZPL_PRINTER_ID) {
+      const d = parse(process.env.PLB_ZPL_PRINTER_ID); if (d) { host = d.host; port = d.port; }
     }
     if (!host && process.env.PLB_ZPL_HOST) { host = process.env.PLB_ZPL_HOST; port = parseInt(process.env.PLB_ZPL_PORT || '9100', 10); }
-    if (!host) return resolve({ success: false, error: 'ZPL 打印机地址未配置（printerId 需为 host:port 或设 PLB_ZPL_HOST）' });
+    if (!host) return resolve({ success: false, error: 'ZPL 打印机地址未配置（agent.json zplPrinters 或 printerId=host:port 或设 PLB_ZPL_HOST）' });
     if (!msg.zpl || !String(msg.zpl).trim()) return resolve({ success: false, error: '缺少 ZPL 内容' });
 
+    log(`ZPL -> ${host}:${port} (printerId=${msg.printerId || 'N/A'})`);
     const sock = new net.Socket();
     let settled = false;
     const done = (r) => { if (!settled) { settled = true; try { sock.destroy(); } catch (e) {} resolve(r); } };
@@ -196,11 +265,15 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     width: 480,
     height: 640,
+    show: !START_MINIMIZED,
     icon: path.join(__dirname, '../client/public/favicon.svg'),
     webPreferences: { nodeIntegration: true, contextIsolation: false },
     autoHideMenuBar: true,
     title: 'CCCAP-PLB Print Agent v2'
   });
+
+  const transports = 'driver' + (hasZpl() ? ', zpl' : '');
+  const zplCount = Object.keys(CONFIG.zplPrinters).length;
 
   mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`
 <!DOCTYPE html>
@@ -218,21 +291,24 @@ function createWindow() {
   .footer { text-align: center; font-size: 10px; color: #bbb; margin-top: 20px; }
   .config { font-size: 11px; background: #f5f5f5; border-radius: 8px; padding: 8px 12px; margin: 4px 0; }
   .config span { font-weight: bold; color: #333; }
+  .hint { font-size: 10px; color: #999; margin-top: 6px; }
 </style></head>
 <body>
   <div class="card">
     <h1>CCCAP-PLB Print Agent</h1>
-    <div class="subtitle">v2.0.0 — LAN Thermal Label Printer Service</div>
+    <div class="subtitle">v2.1.0 — LAN Thermal Label Printer Service（托盘常驻）</div>
     <div class="status-bar">
       <div id="status">○ CONNECTING...</div>
     </div>
     <div class="config"><span>Server:</span> ${SERVER_URL}</div>
     <div class="config"><span>Agent ID:</span> ${AGENT_ID}</div>
-    <div class="config"><span>Transports:</span> driver${(process.env.PLB_ZPL_HOST || process.env.PLB_ZPL_PRINTER_ID) ? ', zpl' : ''}</div>
+    <div class="config"><span>Name:</span> ${CONFIG.agentName}</div>
+    <div class="config"><span>Transports:</span> ${transports}${zplCount ? ' (' + zplCount + ' zpl 目标)' : ''}</div>
     <div class="section-title">Available Printers</div>
     <div id="printers">Loading...</div>
     <div class="section-title">Activity Log</div>
     <div id="log">Starting print agent...</div>
+    <div class="hint">关闭窗口只会隐藏到系统托盘，代理保持运行。托盘右键 → 退出 才会停止。</div>
     <div class="footer">CIP-CCCAP &bull; CCCAP-PLB</div>
   </div>
   <script>
@@ -242,27 +318,96 @@ function createWindow() {
 </html>
   `)}`);
 
+  // 关窗 → 隐藏到托盘，不退出。
+  mainWindow.on('close', (e) => {
+    if (!app.isQuitting) {
+      e.preventDefault();
+      mainWindow.hide();
+      log('窗口已隐藏到托盘（代理仍在运行）。');
+    }
+  });
   mainWindow.on('closed', () => { mainWindow = null; });
+
+  if (START_MINIMIZED) mainWindow.hide();
 }
 
-app.whenReady().then(() => {
-  createWindow();
-  // Give the window a moment to render, then connect
-  setTimeout(connectWebSocket, 1000);
+// 生成 16x16 纯色托盘图标（BGRA 位图缓冲，无需外部资源文件）。
+function makeTrayIcon() {
+  const size = 16;
+  const buf = Buffer.alloc(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    buf[i * 4] = 50;      // B
+    buf[i * 4 + 1] = 125; // G
+    buf[i * 4 + 2] = 46;  // R  (#2e7d32 品牌绿)
+    buf[i * 4 + 3] = 255; // A
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) { createWindow(); }
+  if (!mainWindow.isVisible()) mainWindow.show();
+  mainWindow.focus();
+}
+
+function toggleMainWindow() {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+    mainWindow.hide();
+  } else {
+    showMainWindow();
+  }
+}
+
+function createTray() {
+  try {
+    tray = new Tray(makeTrayIcon());
+    tray.setToolTip(`CCCAP-PLB Print Agent — ${CONFIG.agentName}`);
+    const menu = Menu.buildFromTemplate([
+      { label: '显示状态窗口', click: () => showMainWindow() },
+      { label: '重新连接', click: () => reconnectNow() },
+      { type: 'separator' },
+      { label: '退出', click: () => { app.isQuitting = true; app.quit(); } },
+    ]);
+    tray.setContextMenu(menu);
+    tray.on('click', () => toggleMainWindow()); // 左键切换显隐
+  } catch (e) {
+    log(`托盘初始化失败（窗口关闭将退化为直接退出）：${e.message}`);
+    tray = null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 生命周期
+// ---------------------------------------------------------------------------
+const gotTheLock = app.requestSingleInstanceLock();
+if (!gotTheLock) {
+  // 已有实例：直接退出，避免启动两个代理。
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    // 二次启动：聚焦已有窗口。
+    showMainWindow();
   });
-});
 
-app.on('window-all-closed', () => {
-  if (reconnectTimer) clearTimeout(reconnectTimer);
-  if (ws) { try { ws.close(); } catch (e) {} }
-  if (process.platform !== 'darwin') app.quit();
-});
+  app.whenReady().then(() => {
+    createWindow();
+    createTray();
+    // 给窗口一点渲染时间再连接
+    setTimeout(connectWebSocket, 1000);
 
-app.on('before-quit', () => {
-  if (reconnectTimer) clearTimeout(reconnectTimer);
-  if (ws) { try { ws.close(); } catch (e) {} }
-  if (printWorker && !printWorker.isDestroyed()) printWorker.destroy();
-});
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
+  });
+
+  // 托盘常驻：所有窗口关闭（隐藏）也绝不退出，保持 tray + ws 存活。
+  app.on('window-all-closed', () => { /* no-op：由托盘“退出”驱动真正退出 */ });
+
+  app.on('before-quit', () => {
+    app.isQuitting = true;
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    teardownSocket();
+    if (printWorker && !printWorker.isDestroyed()) printWorker.destroy();
+    if (tray) { try { tray.destroy(); tray = null; } catch (e) {} }
+  });
+}
