@@ -6,7 +6,7 @@ export function clearToken() { localStorage.removeItem(TOKEN_KEY); }
 export async function api<T = any>(path: string, opts: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     ...opts,
-    headers: { 'Content-Type': 'application/json', ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}), ...(opts.headers || {}) },
+    headers: { ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}), ...(opts.headers || {}) },
   });
   if (res.status === 401) { clearToken(); location.hash = '#/login'; throw new Error('未登录'); }
   const data = await res.json().catch(() => ({}));
