@@ -72,3 +72,51 @@ test('打印路由：无代理时入队pending、delivered=false；/printers空'
   assert.equal(job.status, 'pending'); assert.ok((job.html || '').includes('PR-1'));
   assert.deepEqual((await app.inject({ url: '/api/print/printers', headers: H })).json().agents, []);
 });
+
+test('打印队列：jobs查询状态字段(dispatched=0)；取消pending；重复取消400；已完成不可取消；viewer 403', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const labelRoutes = (await import('../src/routes/labels.js')).default;
+  const isoRoutes = (await import('../src/routes/isolates.js')).default;
+  const printRoutes = (await import('../src/routes/print.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(labelRoutes); await f.register(isoRoutes); await f.register(printRoutes); });
+  const ed = await makeUserAndToken(app, { username: 'e', password: 'p', role: 'editor' });
+  const H = { authorization: `Bearer ${ed}`, 'content-type': 'application/json' };
+  const iso = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'PQ-1', country: 'CN', last_activation_date: '2024-01-01' } })).json();
+  const preset = (await app.inject({ url: '/api/labels/templates', headers: H })).json().templates.find(t => t.type === 'culture');
+  const p = await app.inject({ method: 'POST', url: '/api/print', headers: H, payload: { templateId: preset.id, kind: 'culture', ids: [iso.id] } });
+  assert.equal(p.statusCode, 200); assert.equal(p.json().delivered, false);
+  const jobId = p.json().jobId;
+
+  // GET /api/print/jobs?status=pending 含该任务；字段齐全且 dispatched=0
+  const pend = (await app.inject({ url: '/api/print/jobs?status=pending', headers: H })).json().jobs;
+  const job = pend.find(j => j.id === jobId);
+  assert.ok(job, 'pending 列表应含新任务');
+  assert.equal(job.dispatched, 0); assert.equal(job.transport, 'driver'); assert.equal(job.status, 'pending');
+  // 完整字段（render_kind/agent_id/dispatched）经 status 接口校验
+  const full = (await app.inject({ url: `/api/print/status/${jobId}`, headers: H })).json();
+  assert.equal(full.render_kind, 'html'); assert.equal(full.agent_id, null); assert.equal(full.dispatched, 0);
+
+  // 取消 → success；jobs 中状态为 cancelled
+  const c1 = await app.inject({ method: 'POST', url: `/api/print/${jobId}/cancel`, headers: H, payload: {} });
+  assert.equal(c1.statusCode, 200); assert.equal(c1.json().success, true);
+  const after = (await app.inject({ url: '/api/print/jobs', headers: H })).json().jobs.find(j => j.id === jobId);
+  assert.equal(after.status, 'cancelled');
+
+  // 重复取消 → 400
+  const c2 = await app.inject({ method: 'POST', url: `/api/print/${jobId}/cancel`, headers: H, payload: {} });
+  assert.equal(c2.statusCode, 400);
+
+  // 已完成任务不可取消（模拟 agent 回执 completed 后）
+  const p2 = await app.inject({ method: 'POST', url: '/api/print', headers: H, payload: { templateId: preset.id, kind: 'culture', ids: [iso.id] } });
+  await app.inject({ method: 'POST', url: '/api/print/update', payload: { jobId: p2.json().jobId, status: 'completed' } });
+  const c3 = await app.inject({ method: 'POST', url: `/api/print/${p2.json().jobId}/cancel`, headers: H, payload: {} });
+  assert.equal(c3.statusCode, 400);
+
+  // viewer 无取消权限 → 403
+  const p3 = await app.inject({ method: 'POST', url: '/api/print', headers: H, payload: { templateId: preset.id, kind: 'culture', ids: [iso.id] } });
+  const vw = await makeUserAndToken(app, { username: 'vw', password: 'p', role: 'viewer' });
+  const c4 = await app.inject({ method: 'POST', url: `/api/print/${p3.json().jobId}/cancel`, headers: { authorization: `Bearer ${vw}` } });
+  assert.equal(c4.statusCode, 403);
+  // viewer 仍可读 jobs 列表
+  assert.equal((await app.inject({ url: '/api/print/jobs', headers: { authorization: `Bearer ${vw}` } })).statusCode, 200);
+});

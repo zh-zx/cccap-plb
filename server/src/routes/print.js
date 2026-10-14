@@ -22,12 +22,35 @@ export function registerPrintAgentWs(fastify) {
     if (!checkPrintAgentToken(token).ok) { try { socket.close(4001, 'unauthorized'); } catch {} return; }
     const meta = { agentId: agentId || crypto.randomUUID(), name: '', printers: [], transports: ['driver'], socket };
     fastify.printAgents.set(meta.agentId, meta);
-    socket.on('message', (data) => { try { const m = JSON.parse(data.toString()); if (m.type === 'register') { Object.assign(meta, { agentId: m.agentId || meta.agentId, name: m.name || meta.name, printers: m.printers || meta.printers, transports: m.transports || meta.transports }); fastify.printAgents.set(meta.agentId, meta); } } catch {} });
+    socket.on('message', (data) => { try { const m = JSON.parse(data.toString()); if (m.type === 'register') { Object.assign(meta, { agentId: m.agentId || meta.agentId, name: m.name || meta.name, printers: m.printers || meta.printers, transports: m.transports || meta.transports }); fastify.printAgents.set(meta.agentId, meta); redispatch(fastify, meta); } } catch {} });
     socket.on('close', () => { fastify.printAgents.delete(meta.agentId); });
   });
 }
 
 const isOpen = (s) => s && s.readyState === 1;
+
+// 代理(重)连接后补发积压任务：把该代理名下（或其未指定代理时）未派发的 pending 任务重新下发。
+// 解决“提交打印时代理离线→任务滞留 pending”的问题。返回补发条数。
+export function redispatch(fastify, meta) {
+  if (!meta || !isOpen(meta.socket)) return 0;
+  const jobs = all("SELECT * FROM print_job WHERE status='pending' AND dispatched=0 AND (agent_id = ? OR agent_id IS NULL) ORDER BY created_at ASC", [meta.agentId]);
+  let n = 0;
+  for (const job of jobs) {
+    if (!isOpen(meta.socket)) break; // 循环中 socket 可能关闭
+    const t = get('SELECT * FROM label_template WHERE id=?', [job.template_id]) || {};
+    const kind = job.render_kind === 'zpl' ? 'zpl' : 'html';
+    try {
+      meta.socket.send(JSON.stringify({
+        type: 'print', jobId: job.id, transport: job.transport || 'driver',
+        [kind]: job.html, printerId: job.printer_name,
+        width: t.width, height: t.height, shape: t.shape, copies: 1,
+      }));
+    } catch (e) { break; }
+    run("UPDATE print_job SET dispatched=1, status='queued', agent_id=? WHERE id=?", [meta.agentId, job.id]);
+    n++;
+  }
+  return n;
+}
 
 export default async function printRoutes(fastify) {
   if (!fastify.printAgents) fastify.printAgents = new Map();
@@ -47,15 +70,16 @@ export default async function printRoutes(fastify) {
     // renderHtml 为异步：需 (await renderHtml(...)).labelsHtml，不能 await renderHtml(...).labelsHtml（会 await 到 undefined）。
     const out = wantZpl ? { zpl: renderZpl(t, items).zpl } : { html: (await renderHtml(t, items)).labelsHtml };
     const jobId = crypto.randomUUID();
-    run("INSERT INTO print_job (id,status,template_id,items_json,printer_name,html,created_at) VALUES (?,'pending',?,?,?,?,datetime('now'))",
-      [jobId, templateId, JSON.stringify(ids), printerId, out.html || out.zpl || '']);
     const agent = agentId ? fastify.printAgents.get(agentId) : [...fastify.printAgents.values()][0];
-    let delivered = false;
-    if (agent && isOpen(agent.socket)) {
-      agent.socket.send(JSON.stringify({ type: 'print', jobId, transport: out.zpl ? 'zpl' : 'driver', zpl: out.zpl, html: out.html, printerId, width: t.width, height: t.height, shape: t.shape, copies: +copies || 1 }));
-      delivered = true;
+    const delivered = !!(agent && isOpen(agent.socket));
+    const transportReal = out.zpl ? 'zpl' : 'driver';
+    const renderKind = out.zpl ? 'zpl' : 'html';
+    run("INSERT INTO print_job (id,status,template_id,items_json,printer_name,html,agent_id,transport,render_kind,dispatched,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now'))",
+      [jobId, delivered ? 'queued' : 'pending', templateId, JSON.stringify(ids), printerId, out.html || out.zpl || '', agent?.agentId || agentId || null, transportReal, renderKind, delivered ? 1 : 0]);
+    if (delivered) {
+      agent.socket.send(JSON.stringify({ type: 'print', jobId, transport: transportReal, zpl: out.zpl, html: out.html, printerId, width: t.width, height: t.height, shape: t.shape, copies: +copies || 1 }));
     }
-    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT', req, after: { templateId, kind, count: items.length, out: out.zpl ? 'zpl' : 'html', agentId: agent?.agentId || null, delivered } });
+    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT', req, after: { templateId, kind, count: items.length, out: renderKind, agentId: agent?.agentId || null, delivered } });
     return { success: true, jobId, delivered, count: items.length };
   });
 
@@ -63,6 +87,31 @@ export default async function printRoutes(fastify) {
     const j = get('SELECT * FROM print_job WHERE id=?', [req.params.jobId]); if (!j) return reply.status(404).send({ error: '未找到' }); return j;
   });
   fastify.get('/api/print/queue', { preHandler: [authMiddleware] }, async () => ({ jobs: all("SELECT * FROM print_job WHERE status='pending' ORDER BY created_at ASC") }));
+
+  // 队列管理：最近任务（含状态/派发字段），可选 status 过滤
+  fastify.get('/api/print/jobs', { preHandler: [authMiddleware] }, async (req) => {
+    const base = 'SELECT id,status,template_id,printer_name,agent_id,transport,dispatched,items_json,created_at,completed_at,error FROM print_job';
+    const status = req.query?.status;
+    const jobs = status
+      ? all(`${base} WHERE status=? ORDER BY created_at DESC LIMIT 200`, [status])
+      : all(`${base} ORDER BY created_at DESC LIMIT 200`);
+    return { jobs };
+  });
+
+  // 取消任务：pending/queued/error 可取消；已派发的尽力通知代理（已在打印中的无法回撤）
+  fastify.post('/api/print/:id/cancel', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const job = get('SELECT * FROM print_job WHERE id=?', [req.params.id]);
+    if (!job) return reply.status(404).send({ error: '未找到' });
+    if (job.status === 'completed' || job.status === 'cancelled') return reply.status(400).send({ error: '该任务已结束，无法取消' });
+    run("UPDATE print_job SET status='cancelled' WHERE id=?", [job.id]);
+    if (job.dispatched && job.agent_id) {
+      const meta = fastify.printAgents.get(job.agent_id);
+      if (meta && isOpen(meta.socket)) { try { meta.socket.send(JSON.stringify({ type: 'cancel', jobId: job.id })); } catch (e) { /* 尽力通知 */ } }
+    }
+    writeAudit({ table: 'print_job', recordId: job.id, action: 'CANCEL', req, before: { status: job.status }, after: { status: 'cancelled' } });
+    return { success: true };
+  });
+
   fastify.post('/api/print/update', async (req, reply) => {
     const h = String(req.headers.authorization || ''); const tok = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
     if (!checkPrintAgentToken(tok).ok) return reply.status(401).send({ error: '打印代理未授权' });

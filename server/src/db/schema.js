@@ -126,6 +126,11 @@ export function runMigrations() {
     ['shape', "TEXT DEFAULT 'rect'"], ['dpi', 'INTEGER DEFAULT 203'], ['output_kind', "TEXT DEFAULT 'html'"],
     ['is_preset', 'INTEGER DEFAULT 0'], ['created_by', 'TEXT'], ['updated_by', 'TEXT'], ['version', 'INTEGER DEFAULT 1'], ['updated_at', 'TEXT'],
   ]) { try { db.exec(`ALTER TABLE label_template ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ } }
+  // print_job 队列管理扩展列（幂等）：agent_id/transport/render_kind/dispatched
+  // 状态机：pending(未派发/代理离线) → queued(已派发待回执) → completed|error|cancelled
+  for (const [col, ddl] of [
+    ['agent_id', 'TEXT'], ['transport', "TEXT DEFAULT 'driver'"], ['render_kind', "TEXT DEFAULT 'html'"], ['dispatched', 'INTEGER DEFAULT 0'],
+  ]) { try { db.exec(`ALTER TABLE print_job ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ } }
   seedLabelPresets();
   seedSettings();
   seedDict();
