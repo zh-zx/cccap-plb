@@ -21,6 +21,7 @@ import printRoutes, { registerPrintAgentWs } from './routes/print.js';
 import ftaRoutes from './routes/fta.js';
 import locationsRoutes from './routes/locations.js';
 import isolatesRoutes from './routes/isolates.js';
+import exportRoutes from './routes/export.js';
 import statsRoutes from './routes/stats.js';
 import aiTokenRoutes from './routes/aitokens.js';
 import aiRoutes from './routes/ai.js';
@@ -85,6 +86,7 @@ export async function buildApp() {
   await fastify.register(ftaRoutes);
   await fastify.register(locationsRoutes);
   await fastify.register(isolatesRoutes);
+  await fastify.register(exportRoutes);
   await fastify.register(statsRoutes);
   await fastify.register(aiTokenRoutes);
   await fastify.register(aiRoutes);

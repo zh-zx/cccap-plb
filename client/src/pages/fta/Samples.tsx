@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { ScanLine } from 'lucide-react';
-import { api, qs } from '../../api';
-import { StatusPill, Drawer, Modal, EmptyState, Pagination } from '../../components/ui';
+import { Download, ScanLine } from 'lucide-react';
+import { api, qs, downloadFile } from '../../api';
+import { StatusPill, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
 
 // 懒加载：echarts 只在地图视图按需加载（与 App 路由懒加载拆分策略一致）
@@ -30,6 +30,10 @@ export default function Samples() {
   useEffect(() => { if (view === 'card') loadCards(); }, [view, filters]);
   useEffect(() => { (async () => { const [country, host, result_status] = await Promise.all([api('/api/dict?group=country'), api('/api/dict?group=host'), api('/api/dict?group=result_status')]); setDict({ country: country.items, host: host.items, result_status: result_status.items }); })(); }, []);
   const upd = (k: string, v: string) => { setPage(1); setFilters((s: any) => ({ ...s, [k]: v })); };
+  async function exportXlsx() {
+    try { await downloadFile('/api/export/samples' + qs(filters)); toast('已按当前筛选导出样品 Excel', 'ok'); }
+    catch (e: any) { toast(e.message || '导出失败', 'danger'); }
+  }
   function applyScan(code: string) { setFilters((s: any) => ({ ...s, q: code })); setPage(1); setScan(false); }
   useUsbScan(applyScan, !scan && view !== 'map');
 
@@ -67,6 +71,7 @@ export default function Samples() {
           <input className="input" style={{ width: 110 }} placeholder="采集年份" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
           <select className="select" style={{ width: 130 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
           <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
+          <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配样品（Excel）" onClick={exportXlsx}><Download size={16} />导出</button>
           {view === 'card' && <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>共 {total} 条{cardRows.length < total ? ` · 显示前 ${cardRows.length} 条` : ''}</span>}
           <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
         </>)}

@@ -20,3 +20,20 @@ export function qs(obj: Record<string, any>): string {
   const s = p.toString();
   return s ? '?' + s : '';
 }
+
+// 带鉴权下载文件（如 Excel 导出）：从 Content-Disposition 取文件名并触发浏览器下载
+export async function downloadFile(path: string) {
+  const res = await fetch(path, { headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {} });
+  if (!res.ok) {
+    let m = '导出失败';
+    try { m = (await res.json()).error || m; } catch { /* 非 JSON 错误体，沿用默认文案 */ }
+    throw new Error(m);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const cd = res.headers.get('Content-Disposition') || '';
+  const name = (/filename="?([^"]+)"?/.exec(cd) || [])[1] || 'export.xlsx';
+  const a = document.createElement('a');
+  a.href = url; a.download = name; a.click();
+  URL.revokeObjectURL(url);
+}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ScanLine } from 'lucide-react';
-import { api, qs } from '../../api';
-import { Modal, Drawer, EmptyState, Pagination, StatusPill } from '../../components/ui';
+import { Download, ScanLine } from 'lucide-react';
+import { api, qs, downloadFile } from '../../api';
+import { Modal, Drawer, EmptyState, Pagination, StatusPill, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
 
 const emptyIso: any = { isolate_no:'', isolation_year:'', country:'', region:'', host:'', source_sample_id:'', note:'' };
@@ -44,6 +44,10 @@ export default function Isolates() {
   const ai=(k:string)=>(e:any)=>setAdd((s:any)=>({...s,[k]:e.target.value}));
   const cs=(k:string)=>(e:any)=>setSc((s:any)=>({...s,[k]:e.target.value}));
   function applyScan(code:string){ setQ(code); setPage(1); setScan(false); }
+  async function exportXlsx(){
+    try { await downloadFile('/api/export/isolates'+qs({q,country})); toast('已按当前筛选导出菌株 Excel','ok'); }
+    catch(e:any){ toast(e.message||'导出失败','danger'); }
+  }
   useUsbScan(applyScan, !scan);
 
   return (
@@ -59,6 +63,7 @@ export default function Isolates() {
         <input className="input" style={{width:240}} placeholder="搜索 菌株号/地区" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
         <select className="select" style={{width:140}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">国别 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
         <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
+        <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配菌株（Excel）" onClick={exportXlsx}><Download size={16}/>导出</button>
         {view==='card' && <span className="muted" style={{fontSize:'var(--fs-sm)'}}>共 {total} 条{cardRows.length<total?` · 显示前 ${cardRows.length} 条`:''}</span>}
         <button className="btn btn-primary" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
       </div>

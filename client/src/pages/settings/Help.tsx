@@ -276,7 +276,7 @@ export default function Help() {
           </div>
           <div>
             <SubTitle>导出</SubTitle>
-            列表按当前筛选导出 Excel（xlsx）是本平台的既定能力，随版本逐步补齐上线；暂时需要批量取数时，可用 AI 接入的检索工具（<M>search_samples</M> / <M>search_isolates</M> 等）或联系总管从备份取数。
+            已支持：样品/菌株列表可按当前筛选「导出」为 Excel —— 在 FTA 卡管理 → 样品、晚疫病菌库 → 菌株台账 两个列表的工具栏点「导出」，即下载<b>全部匹配结果</b>（不受分页限制）。程序化批量取数仍可用 AI 接入的检索工具（<M>search_samples</M> / <M>search_isolates</M> 等）。
           </div>
         </div>
       </Section>
