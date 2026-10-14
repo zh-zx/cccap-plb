@@ -70,6 +70,11 @@ export async function buildApp() {
     return reply.status(status).send({ error: status >= 500 ? '服务器内部错误，请稍后重试' : (err.message || '请求错误') });
   });
   await fastify.register(cors, { origin: true, credentials: true });
+  // 全局：容忍无 body 的 application/json 请求（取消/启用/已读等 POST 不带 body 也不应 400）
+  fastify.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+    try { done(null, body && String(body).length ? JSON.parse(body) : {}); }
+    catch (err) { err.statusCode = 400; done(err); }
+  });
   await fastify.register(multipart, { limits: { fileSize: Math.max(1, getSettingInt('upload.max_mb', 30)) * 1024 * 1024 } });
   await fastify.register(websocket);
   registerPrintAgentWs(fastify);
