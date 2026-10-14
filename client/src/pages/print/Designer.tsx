@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { ChangeEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { ChangeEvent, CSSProperties, PointerEvent as RPointerEvent } from 'react';
 import { api } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
 
@@ -19,6 +19,10 @@ const SYMBOLOGIES: [string, string][] = [
   ['code128', 'Code128'], ['code39', 'Code39'], ['ean13', 'EAN13'], ['upc', 'UPC'],
   ['qr', 'QR'], ['datamatrix', 'DataMatrix'], ['pdf417', 'PDF417'],
 ];
+const bindLabel = (v?: string) => BIND_FIELDS.find(([k]) => k === v)?.[1] || v || '未选字段';
+const symLabel = (v?: string) => SYMBOLOGIES.find(([k]) => k === v)?.[1] || v || 'Code128';
+
+const R = (n: number) => Math.max(0, Math.round(n * 10) / 10); // 坐标mm：四舍五入0.1、非负
 
 const blankDraft = (): Draft => ({
   id: null, name: '', type: 'culture', width: 50, height: 30, shape: 'rect', dpi: 203,
@@ -32,12 +36,18 @@ const blankDraft = (): Draft => ({
 function parseElements(json: string | undefined): Elem[] {
   try { const a = JSON.parse(json || '[]'); return Array.isArray(a) ? (a as Elem[]) : []; } catch { return []; }
 }
+function shapeRadius(shape: string): string { return shape === 'circle' ? '50%' : shape === 'rounded' ? '8px' : '0'; }
 
 export default function Designer() {
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [draft, setDraft] = useState<Draft>(blankDraft());
   const [preview, setPreview] = useState('');
   const [dirty, setDirty] = useState(false);
+  const [sel, setSel] = useState<number | null>(null);      // 选中元素下标
+  const [zoom, setZoom] = useState(4);                        // PX = px/mm
+
+  // 拖拽态（用 ref 避免每次 pointerdown 触发额外渲染）
+  const dragRef = useRef<{ active: boolean; idx: number; sx: number; sy: number; ox: number; oy: number }>({ active: false, idx: -1, sx: 0, sy: 0, ox: 0, oy: 0 });
 
   async function loadTemplates() {
     try { const r = await api('/api/labels/templates'); setTemplates(r.templates || []); }
@@ -50,32 +60,36 @@ export default function Designer() {
     setDraft(d => ({ ...d, elements: d.elements.map((el, idx) => idx === i ? { ...el, ...p } : el) }));
     setDirty(true);
   }
-  function changeType(i: number, type: ElemType) {
-    setDraft(d => ({
-      ...d,
-      elements: d.elements.map((el, idx) => {
-        if (idx !== i) return el;
-        return type === 'barcode'
-          ? { type, bind: el.bind || 'code', symbology: el.symbology || 'code128', x: el.x, y: el.y, w: el.w ?? 34, h: el.h ?? 8 }
-          : { type, bind: el.bind || 'isolate_no', x: el.x, y: el.y, fontSize: el.fontSize ?? 9 };
-      }),
-    }));
-    setDirty(true);
+
+  // ---- 画布交互：选中 + 指针拖拽移动 ----
+  function onElemDown(i: number, e: RPointerEvent<HTMLDivElement>) {
+    e.preventDefault(); e.stopPropagation();
+    setSel(i);
+    const el = draft.elements[i];
+    dragRef.current = { active: true, idx: i, sx: e.clientX, sy: e.clientY, ox: el.x, oy: el.y };
+    e.currentTarget.setPointerCapture(e.pointerId);
   }
-  function addText() { setDraft(d => ({ ...d, elements: [...d.elements, { type: 'text', bind: 'isolate_no', x: 2, y: 2 + d.elements.length * 5, fontSize: 9 }] })); setDirty(true); }
-  // 文本元素来源：绑定字段 vs 静态文字。选静态 → 去掉 bind（保存时 JSON.stringify 会丢弃 undefined）、写入 value；
-  // 选绑定 → 恢复默认 bind、去掉 value。后端在无 bind 时渲染 e.value。
-  function changeSource(i: number, src: 'bind' | 'static') {
-    setDraft(d => ({
-      ...d,
-      elements: d.elements.map((el, idx) => idx === i
-        ? (src === 'static' ? { ...el, bind: undefined, value: el.value ?? '静态文字' } : { ...el, bind: el.bind || 'isolate_no', value: undefined })
-        : el),
-    }));
-    setDirty(true);
+  function onElemMove(i: number, e: RPointerEvent<HTMLDivElement>) {
+    const d = dragRef.current;
+    if (!d.active || d.idx !== i) return;
+    const nx = R(d.ox + (e.clientX - d.sx) / zoom);
+    const ny = R(d.oy + (e.clientY - d.sy) / zoom);
+    setElem(i, { x: nx, y: ny });
   }
-  function addBarcode() { setDraft(d => ({ ...d, elements: [...d.elements, { type: 'barcode', bind: 'code', symbology: 'code128', x: 2, y: 18, w: 34, h: 8 }] })); setDirty(true); }
-  function delElem(i: number) { setDraft(d => ({ ...d, elements: d.elements.filter((_, idx) => idx !== i) })); setDirty(true); }
+  function onElemUp(e: RPointerEvent<HTMLDivElement>) {
+    dragRef.current.active = false;
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* noop */ }
+  }
+
+  // ---- 添加元素（错开默认位置）----
+  function stagger(): [number, number] {
+    const n = draft.elements.length; return [2 + (n % 6) * 2, 2 + (n % 6) * 3];
+  }
+  function addElem(el: Elem) { setDraft(d => ({ ...d, elements: [...d.elements, el] })); setSel(draft.elements.length); setDirty(true); }
+  function addText() { const [x, y] = stagger(); addElem({ type: 'text', bind: 'isolate_no', x, y, fontSize: 9 }); }
+  function addStatic() { const [x, y] = stagger(); addElem({ type: 'text', value: '静态文字', x, y, fontSize: 9 }); }
+  function addBarcode(sym = 'code128') { const [x, y] = stagger(); addElem({ type: 'barcode', bind: 'code', symbology: sym, x, y, w: sym === 'qr' || sym === 'datamatrix' ? 12 : 34, h: sym === 'qr' || sym === 'datamatrix' ? 12 : 8 }); }
+  function delSel() { if (sel == null) return; setDraft(d => ({ ...d, elements: d.elements.filter((_, idx) => idx !== sel) })); setSel(null); setDirty(true); }
 
   function loadTemplate(t: TemplateRow) {
     setDraft({
@@ -83,34 +97,25 @@ export default function Designer() {
       shape: t.shape || 'rect', dpi: t.dpi ?? 203, output_kind: t.output_kind || 'html',
       is_preset: !!t.is_preset, elements: parseElements(t.elements_json),
     });
-    setPreview(''); setDirty(false);
+    setPreview(''); setDirty(false); setSel(null);
   }
-  function newDraft() { setDraft(blankDraft()); setPreview(''); setDirty(false); }
+  function newDraft() { setDraft(blankDraft()); setPreview(''); setDirty(false); setSel(null); }
 
-  async function save() {
-    if (!draft.name.trim()) { toast('请填写模板名称', 'warn'); return; }
+  async function save(): Promise<string | null> {
+    if (!draft.name.trim()) { toast('请填写模板名称', 'warn'); return null; }
     const body = { name: draft.name, type: draft.type, width: draft.width, height: draft.height, shape: draft.shape, dpi: draft.dpi, output_kind: draft.output_kind, elements: draft.elements };
     try {
       if (draft.id && !draft.is_preset) {
         await api(`/api/labels/templates/${draft.id}`, { method: 'PUT', body: JSON.stringify(body) });
         toast('已保存模板', 'ok');
-      } else {
-        const r = await api('/api/labels/templates', { method: 'POST', body: JSON.stringify(body) });
-        setDraft(d => ({ ...d, id: r.id, is_preset: false }));
-        toast(draft.is_preset ? '预设已另存为新模板' : '已创建模板', 'ok');
+        return draft.id;
       }
-      setDirty(false);
-      await loadTemplates();
-    } catch (e: any) { toast(e?.message || '保存失败', 'danger'); }
-  }
-
-  async function doPreview() {
-    if (!draft.id) { toast('预览基于已保存的模板，请先保存', 'warn'); return; }
-    try {
-      const r = await api(`/api/labels/preview?template=${encodeURIComponent(draft.id)}&kind=${encodeURIComponent(draft.type)}`);
-      setPreview(r.labelsHtml || '');
-      if (r.count === 0) toast('没有可用示例记录', 'info');
-    } catch (e: any) { toast(e?.message || '预览失败', 'danger'); }
+      const r = await api('/api/labels/templates', { method: 'POST', body: JSON.stringify(body) });
+      setDraft(d => ({ ...d, id: r.id, is_preset: false }));
+      toast(draft.is_preset ? '预设已另存为新模板' : '已创建模板', 'ok');
+      setDirty(false); await loadTemplates();
+      return r.id as string;
+    } catch (e: any) { toast(e?.message || '保存失败', 'danger'); return null; }
   }
 
   async function del(t: TemplateRow) {
@@ -124,48 +129,50 @@ export default function Designer() {
     } catch (e: any) { toast(e?.message || '删除失败', 'danger'); }
   }
 
+  const PX = zoom;
+  const W = Math.max(1, draft.width) * PX;
+  const H = Math.max(1, draft.height) * PX;
+  const gridStyle: CSSProperties = {
+    backgroundColor: '#fff',
+    backgroundImage:
+      'linear-gradient(to right, rgba(0,0,0,.05) 1px, transparent 1px),' +
+      'linear-gradient(to bottom, rgba(0,0,0,.05) 1px, transparent 1px),' +
+      'linear-gradient(to right, rgba(47,122,58,.16) 1px, transparent 1px),' +
+      'linear-gradient(to bottom, rgba(47,122,58,.16) 1px, transparent 1px)',
+    backgroundSize: `${PX}px ${PX}px, ${PX}px ${PX}px, ${PX * 5}px ${PX * 5}px, ${PX * 5}px ${PX * 5}px`,
+  };
+
   return (
-    <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
-      {/* 模板列表 */}
-      <div className="card" style={{ overflow: 'hidden' }}>
-        <div style={{ padding: 'var(--sp-4) var(--sp-5)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--border)' }}>
-          <span className="label">模板库（{templates.length}）</span>
-          <button className="btn btn-primary btn-sm" onClick={newDraft}>+ 新建模板</button>
+    <div className="fade-up" style={{ display: 'grid', gridTemplateColumns: '260px minmax(0,1fr) 300px', gap: 'var(--sp-5)', alignItems: 'start' }}>
+      {/* 左：模板库 */}
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 140px)' }}>
+        <div style={{ padding: 'var(--sp-4) var(--sp-4)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--border)' }}>
+          <span className="label">模板库 · {templates.length}</span>
+          <button className="btn btn-ghost btn-sm" onClick={newDraft}>+ 新建</button>
         </div>
-        <table className="table">
-          <thead><tr><th>名称</th><th>类型</th><th>尺寸(mm)</th><th>输出</th><th style={{ width: 88, textAlign: 'right' }}>操作</th></tr></thead>
-          <tbody>
-            {templates.map(t => (
-              <tr key={t.id} style={{ cursor: 'pointer' }} onClick={() => loadTemplate(t)}>
-                <td style={{ fontWeight: 600 }}>{t.name}{t.is_preset ? ' ' : ''}{t.is_preset && <span className="pill">预设</span>}</td>
-                <td className="muted">{t.type === 'host' ? '寄主' : '培养物'}</td>
-                <td className="num">{t.width ?? 50} × {t.height ?? 30}</td>
-                <td className="muted">{t.output_kind || 'html'}</td>
-                <td style={{ textAlign: 'right' }}>
-                  <button className="btn btn-ghost btn-sm" disabled={!!t.is_preset}
-                    onClick={e => { e.stopPropagation(); del(t); }}>删除</button>
-                </td>
-              </tr>
-            ))}
-            {templates.length === 0 && <tr><td colSpan={5}><EmptyState title="还没有模板" hint="点“+ 新建模板”开始设计" /></td></tr>}
-          </tbody>
-        </table>
+        <div style={{ overflow: 'auto', padding: 'var(--sp-2)' }}>
+          {templates.map(t => (
+            <div key={t.id} onClick={() => loadTemplate(t)}
+              style={{ cursor: 'pointer', padding: '10px 12px', borderRadius: 'var(--radius-sm)', marginBottom: 4,
+                border: '1px solid ' + (draft.id === t.id && !draft.is_preset && draft.id ? 'var(--accent)' : 'transparent'),
+                background: draft.id === t.id ? 'var(--accent-soft)' : 'transparent' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <b style={{ fontSize: 'var(--fs-md)' }}>{t.name}</b>
+                {!!t.is_preset && <span className="pill">预设</span>}
+              </div>
+              <div className="muted num" style={{ fontSize: 'var(--fs-xs)', marginTop: 2 }}>
+                {t.type === 'host' ? '寄主' : '培养物'} · {t.width ?? 50}×{t.height ?? 30}mm
+              </div>
+            </div>
+          ))}
+          {templates.length === 0 && <EmptyState title="还没有模板" hint="点“+ 新建”开始设计" />}
+        </div>
       </div>
 
-      {/* 编辑器 */}
-      <div className="card card-pad" style={{ display: 'grid', gap: 'var(--sp-4)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <b style={{ fontSize: 'var(--fs-xl)' }}>{draft.id ? (draft.is_preset ? '编辑预设（保存将另存为新模板）' : '编辑模板') : '新模板'}{dirty ? ' ·' : ''}</b>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <button className="btn btn-ghost" onClick={doPreview} disabled={!draft.id}>预览</button>
-            <button className="btn btn-primary" onClick={save}>{draft.id && !draft.is_preset ? '保存' : '另存为新模板'}</button>
-          </div>
-        </div>
-
-        {draft.is_preset && <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>预设模板不可覆盖或删除；编辑后保存会创建一份副本，可自由修改。</div>}
-
+      {/* 中：元数据 + 工具栏 + 画布 + 预览 */}
+      <div style={{ display: 'grid', gap: 'var(--sp-4)', minWidth: 0 }}>
         {/* 元数据 */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 'var(--sp-4)' }}>
+        <div className="card card-pad" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 'var(--sp-3)' }}>
           <div className="field" style={{ gridColumn: 'span 2' }}>
             <span className="label">名称</span>
             <input className="input" value={draft.name} placeholder="如 培养物标签·50×30" onChange={e => patch('name', e.target.value)} />
@@ -186,95 +193,114 @@ export default function Designer() {
             <select className="select" value={draft.output_kind} onChange={e => patch('output_kind', e.target.value)}>
               <option value="html">HTML</option><option value="zpl">ZPL</option>
             </select></div>
-          <div className="field"><span className="label">宽 (mm)</span>
+          <div className="field"><span className="label">宽 mm</span>
             <input className="input num" type="number" min={1} value={draft.width} onChange={e => patch('width', Number(e.target.value) || 0)} /></div>
-          <div className="field"><span className="label">高 (mm)</span>
+          <div className="field"><span className="label">高 mm</span>
             <input className="input num" type="number" min={1} value={draft.height} onChange={e => patch('height', Number(e.target.value) || 0)} /></div>
         </div>
 
-        {/* 元素编辑 */}
-        <div>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: 'var(--sp-2) 0' }}>
-            <span className="label">元素（{draft.elements.length}）— 坐标/尺寸单位 mm，字号单位 pt</span>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn btn-ghost btn-sm" onClick={addText}>+ 文本</button>
-              <button className="btn btn-ghost btn-sm" onClick={addBarcode}>+ 条码</button>
+        {/* 工具栏 */}
+        <div className="card" style={{ padding: 'var(--sp-3) var(--sp-4)', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          <button className="btn btn-ghost btn-sm" onClick={addText}>+ 文本</button>
+          <button className="btn btn-ghost btn-sm" onClick={addStatic}>+ 静态文字</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => addBarcode('code128')}>+ 条码</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => addBarcode('qr')}>+ 二维码</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => addBarcode('datamatrix')}>+ DataMatrix</button>
+          <button className="btn btn-ghost btn-sm" onClick={delSel} disabled={sel == null}>删除</button>
+          <span style={{ marginLeft: 'auto' }} className="muted" />
+          <div className="field" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <span className="label">缩放</span>
+            <input type="range" min={2} max={10} step={1} value={zoom} onChange={e => setZoom(Number(e.target.value))} style={{ width: 90 }} />
+            <span className="num muted" style={{ fontSize: 'var(--fs-xs)' }}>{zoom}×</span>
+          </div>
+          <button className="btn btn-primary btn-sm" onClick={() => { void save(); }}>{draft.id && !draft.is_preset ? '保存' : '另存为新模板'}{dirty ? ' ·' : ''}</button>
+        </div>
+
+        {/* 画布 */}
+        <div className="card card-pad" style={{ overflow: 'auto' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--sp-3)' }}>
+            <span className="label">{draft.id ? (draft.is_preset ? '编辑预设（保存将另存为新模板）' : '编辑模板') : '新模板'} · 单位 mm，拖动元素调整位置</span>
+            <span className="muted num" style={{ fontSize: 'var(--fs-xs)' }}>{draft.width}×{draft.height}mm</span>
+          </div>
+          <div onPointerDown={() => setSel(null)} style={{ display: 'flex', justifyContent: 'center', padding: 'var(--sp-4)', background: 'var(--surface-2)', borderRadius: 'var(--radius)' }}>
+            <div style={{ position: 'relative', width: W, height: H, borderRadius: shapeRadius(draft.shape), overflow: 'hidden', boxShadow: 'var(--shadow-2)', flex: '0 0 auto', userSelect: 'none', ...gridStyle }}>
+              {draft.elements.map((el, i) => {
+                const selected = i === sel;
+                const common: CSSProperties = { position: 'absolute', left: el.x * PX, top: el.y * PX, cursor: 'move', touchAction: 'none',
+                  outline: selected ? '2px solid var(--accent)' : undefined, outlineOffset: 1, zIndex: selected ? 5 : 1 };
+                if (el.type === 'barcode') {
+                  const w = (el.w ?? 34) * PX, h = (el.h ?? 8) * PX;
+                  return (
+                    <div key={i} onPointerDown={e => onElemDown(i, e)} onPointerMove={e => onElemMove(i, e)} onPointerUp={onElemUp}
+                      style={{ ...common, width: w, height: h, border: '1px dashed #9a9a9a', background: selected ? 'rgba(47,122,58,.08)' : 'rgba(0,0,0,.02)',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#555', fontSize: Math.min(12, Math.max(8, h * 0.3)), textAlign: 'center', lineHeight: 1.1, padding: 2 }}>
+                      {symLabel(el.symbology)} · {el.bind ? bindLabel(el.bind) : 'code'}
+                    </div>
+                  );
+                }
+                return (
+                  <div key={i} onPointerDown={e => onElemDown(i, e)} onPointerMove={e => onElemMove(i, e)} onPointerUp={onElemUp}
+                    style={{ ...common, fontSize: (el.fontSize ?? 9) * 0.35 * PX, lineHeight: 1.1, whiteSpace: 'nowrap', color: '#000',
+                      background: selected ? 'rgba(47,122,58,.08)' : 'transparent', padding: '0 2px', borderRadius: 3 }}>
+                    {el.value || el.bind || '文本'}
+                  </div>
+                );
+              })}
+              {draft.elements.length === 0 && (
+                <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#bbb', fontSize: 13 }}>用上方工具栏添加元素</div>
+              )}
             </div>
           </div>
-
-          <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
-            {draft.elements.map((el, i) => {
-              const staticText = el.type === 'text' && !el.bind;
-              return (
-              <div key={i} className="card" style={{ padding: 'var(--sp-3) var(--sp-4)', display: 'flex', gap: 'var(--sp-3)', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-                <div className="field" style={{ width: 96 }}>
-                  <span className="label">类型</span>
-                  <select className="select" value={el.type} onChange={e => changeType(i, e.target.value as ElemType)}>
-                    <option value="text">文本</option><option value="barcode">条码</option>
-                  </select>
-                </div>
-                {el.type === 'text' && (
-                  <div className="field" style={{ width: 116 }}>
-                    <span className="label">来源</span>
-                    <select className="select" value={staticText ? 'static' : 'bind'} onChange={e => changeSource(i, e.target.value as 'bind' | 'static')}>
-                      <option value="bind">绑定字段</option><option value="static">静态文字</option>
-                    </select>
-                  </div>
-                )}
-                {el.type === 'text' && staticText ? (
-                  <div className="field" style={{ width: 200 }}>
-                    <span className="label">静态文字</span>
-                    <input className="input" value={el.value ?? ''} placeholder="如 实验室专用" onChange={e => setElem(i, { value: e.target.value })} />
-                  </div>
-                ) : (
-                  <div className="field" style={{ width: 160 }}>
-                    <span className="label">绑定字段</span>
-                    <select className="select" value={el.bind || ''} onChange={e => setElem(i, { bind: e.target.value })}>
-                      <option value="">选择…</option>
-                      {BIND_FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                    </select>
-                  </div>
-                )}
-                <NumField label="X" value={el.x} on={v => setElem(i, { x: v })} />
-                <NumField label="Y" value={el.y} on={v => setElem(i, { y: v })} />
-                {el.type === 'text' ? (
-                  <NumField label="字号 pt" value={el.fontSize ?? 9} step={0.5} on={v => setElem(i, { fontSize: v })} />
-                ) : (
-                  <>
-                    <NumField label="宽 mm" value={el.w ?? 34} on={v => setElem(i, { w: v })} />
-                    <NumField label="高 mm" value={el.h ?? 8} on={v => setElem(i, { h: v })} />
-                    <div className="field" style={{ width: 130 }}>
-                      <span className="label">码制</span>
-                      <select className="select" value={el.symbology || 'code128'} onChange={e => setElem(i, { symbology: e.target.value })}>
-                        {SYMBOLOGIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-                      </select>
-                    </div>
-                  </>
-                )}
-                <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => delElem(i)}>删除</button>
-              </div>
-              );
-            })}
-            {draft.elements.length === 0 && <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>还没有元素 — 点“+ 文本”或“+ 条码”添加。</div>}
-          </div>
         </div>
+
+        {/* 预览 */}
+        {preview && (
+          <div className="card card-pad">
+            <div className="label" style={{ marginBottom: 8 }}>真机预览（示例记录·真实条码）</div>
+            <iframe title="模板预览" srcDoc={preview} style={{ width: '100%', height: 340, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />
+          </div>
+        )}
       </div>
 
-      {/* 预览 iframe */}
-      {preview && (
-        <div className="card card-pad">
-          <div className="label" style={{ marginBottom: 8 }}>预览（基于已保存模板的示例记录）</div>
-          <iframe title="模板预览" srcDoc={preview} style={{ width: '100%', height: 340, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />
-        </div>
-      )}
+      {/* 右：属性面板 */}
+      <div className="card card-pad" style={{ display: 'grid', gap: 'var(--sp-3)' }}>
+        <span className="label">属性 · {sel == null ? '未选中元素' : `第 ${sel + 1} 个`}</span>
+        {sel != null && draft.elements[sel] ? (
+          <PropPanel el={draft.elements[sel]} on={p => setElem(sel, p)} />
+        ) : (
+          <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>点击画布中的元素以编辑其坐标、字号/尺寸与绑定内容。</div>
+        )}
+      </div>
     </div>
   );
 }
 
-function NumField({ label, value, on, step = 1 }: { label: string; value: number; on: (n: number) => void; step?: number }) {
-  const handle = (e: ChangeEvent<HTMLInputElement>) => on(Number(e.target.value) || 0);
+// Stage 1：基础属性面板（绑定/码制等在 Stage 2 补全）
+function PropPanel({ el, on }: { el: Elem; on: (p: Partial<Elem>) => void }) {
   return (
-    <div className="field" style={{ width: 92 }}>
+    <>
+      <div className="field"><span className="label">类型</span>
+        <input className="input" value={el.type === 'barcode' ? '条码' : (el.bind ? '文本·绑定' : '文本·静态')} readOnly /></div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+        <NumField label="X mm" value={el.x} on={v => on({ x: v })} />
+        <NumField label="Y mm" value={el.y} on={v => on({ y: v })} />
+      </div>
+      {el.type === 'text' ? (
+        <NumField label="字号 pt" value={el.fontSize ?? 9} step={0.5} on={v => on({ fontSize: v })} />
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+          <NumField label="宽 mm" value={el.w ?? 34} on={v => on({ w: v })} />
+          <NumField label="高 mm" value={el.h ?? 8} on={v => on({ h: v })} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function NumField({ label, value, on, step = 0.1 }: { label: string; value: number; on: (n: number) => void; step?: number }) {
+  const handle = (e: ChangeEvent<HTMLInputElement>) => on(Math.max(0, Number(e.target.value) || 0));
+  return (
+    <div className="field">
       <span className="label">{label}</span>
       <input className="input num" type="number" step={step} min={0} value={Number.isFinite(value) ? value : 0} onChange={handle} />
     </div>
