@@ -3,8 +3,9 @@ import { PageHeader } from '../components/ui';
 import Users from './settings/Users';
 import AiAccess from './settings/AiAccess';
 import Basic from './settings/Basic';
+import Help from './settings/Help';
 
-const TABS: [string, string][] = [['users', '用户管理'], ['ai', 'AI 接入'], ['basic', '基本设置']];
+const TABS: [string, string][] = [['users', '用户管理'], ['ai', 'AI 接入'], ['basic', '基本设置'], ['help', '帮助说明']];
 
 export default function Settings() {
   const [tab, setTab] = useState('users');
@@ -19,6 +20,7 @@ export default function Settings() {
       {tab === 'users' && <Users />}
       {tab === 'ai' && <AiAccess />}
       {tab === 'basic' && <Basic />}
+      {tab === 'help' && <Help />}
     </div>
   );
 }
