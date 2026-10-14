@@ -27,6 +27,7 @@ import aiRoutes from './routes/ai.js';
 import mcpRoutes from './routes/mcp.js';
 import auditRoutes from './routes/audit.js';
 import labelRoutes from './routes/labels.js';
+import usersRoutes from './routes/users.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.PLB_PORT || '7801');
@@ -90,6 +91,7 @@ export async function buildApp() {
   await fastify.register(mcpRoutes);
   await fastify.register(auditRoutes);
   await fastify.register(labelRoutes);
+  await fastify.register(usersRoutes);
   return fastify;
 }
 
