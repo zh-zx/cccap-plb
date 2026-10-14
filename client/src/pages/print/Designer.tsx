@@ -91,6 +91,20 @@ export default function Designer() {
   function addBarcode(sym = 'code128') { const [x, y] = stagger(); addElem({ type: 'barcode', bind: 'code', symbology: sym, x, y, w: sym === 'qr' || sym === 'datamatrix' ? 12 : 34, h: sym === 'qr' || sym === 'datamatrix' ? 12 : 8 }); }
   function delSel() { if (sel == null) return; setDraft(d => ({ ...d, elements: d.elements.filter((_, idx) => idx !== sel) })); setSel(null); setDirty(true); }
 
+  // 类型切换 / 文本来源切换（绑定 ↔ 静态），补全属性面板编辑
+  function changeType(i: number, type: ElemType) {
+    setDraft(d => ({ ...d, elements: d.elements.map((el, idx) => idx !== i ? el
+      : type === 'barcode'
+        ? { type, bind: el.bind || 'code', symbology: el.symbology || 'code128', x: el.x, y: el.y, w: el.w ?? 34, h: el.h ?? 8 }
+        : { type, bind: el.bind || 'isolate_no', x: el.x, y: el.y, fontSize: el.fontSize ?? 9 }) }));
+    setDirty(true);
+  }
+  function changeSource(i: number, src: 'bind' | 'static') {
+    setDraft(d => ({ ...d, elements: d.elements.map((el, idx) => idx !== i ? el
+      : src === 'static' ? { ...el, bind: undefined, value: el.value ?? '静态文字' } : { ...el, bind: el.bind || 'isolate_no', value: undefined }) }));
+    setDirty(true);
+  }
+
   function loadTemplate(t: TemplateRow) {
     setDraft({
       id: t.id, name: t.name, type: t.type || 'culture', width: t.width ?? 50, height: t.height ?? 30,
@@ -266,7 +280,7 @@ export default function Designer() {
       <div className="card card-pad" style={{ display: 'grid', gap: 'var(--sp-3)' }}>
         <span className="label">属性 · {sel == null ? '未选中元素' : `第 ${sel + 1} 个`}</span>
         {sel != null && draft.elements[sel] ? (
-          <PropPanel el={draft.elements[sel]} on={p => setElem(sel, p)} />
+          <PropPanel el={draft.elements[sel]} on={p => setElem(sel, p)} onType={t => changeType(sel, t)} onSource={s => changeSource(sel, s)} />
         ) : (
           <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>点击画布中的元素以编辑其坐标、字号/尺寸与绑定内容。</div>
         )}
@@ -275,23 +289,59 @@ export default function Designer() {
   );
 }
 
-// Stage 1：基础属性面板（绑定/码制等在 Stage 2 补全）
-function PropPanel({ el, on }: { el: Elem; on: (p: Partial<Elem>) => void }) {
+// 属性面板：文本(绑定/静态)与条码(码制/绑定/尺寸)全量编辑，实时反映到画布
+function PropPanel({ el, on, onType, onSource }: {
+  el: Elem; on: (p: Partial<Elem>) => void; onType: (t: ElemType) => void; onSource: (s: 'bind' | 'static') => void;
+}) {
+  const staticText = el.type === 'text' && !el.bind;
   return (
     <>
       <div className="field"><span className="label">类型</span>
-        <input className="input" value={el.type === 'barcode' ? '条码' : (el.bind ? '文本·绑定' : '文本·静态')} readOnly /></div>
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
-        <NumField label="X mm" value={el.x} on={v => on({ x: v })} />
-        <NumField label="Y mm" value={el.y} on={v => on({ y: v })} />
-      </div>
+        <select className="select" value={el.type} onChange={e => onType(e.target.value as ElemType)}>
+          <option value="text">文本</option><option value="barcode">条码</option>
+        </select></div>
+
       {el.type === 'text' ? (
-        <NumField label="字号 pt" value={el.fontSize ?? 9} step={0.5} on={v => on({ fontSize: v })} />
+        <>
+          <div className="field"><span className="label">来源</span>
+            <select className="select" value={staticText ? 'static' : 'bind'} onChange={e => onSource(e.target.value as 'bind' | 'static')}>
+              <option value="bind">绑定字段</option><option value="static">静态文字</option>
+            </select></div>
+          {staticText ? (
+            <div className="field"><span className="label">静态文字</span>
+              <input className="input" value={el.value ?? ''} placeholder="如 实验室专用" onChange={e => on({ value: e.target.value })} /></div>
+          ) : (
+            <div className="field"><span className="label">绑定字段</span>
+              <select className="select" value={el.bind || ''} onChange={e => on({ bind: e.target.value })}>
+                <option value="">选择…</option>
+                {BIND_FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select></div>
+          )}
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+            <NumField label="X mm" value={el.x} on={v => on({ x: v })} />
+            <NumField label="Y mm" value={el.y} on={v => on({ y: v })} />
+          </div>
+          <NumField label="字号 pt" value={el.fontSize ?? 9} step={0.5} on={v => on({ fontSize: v })} />
+        </>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
-          <NumField label="宽 mm" value={el.w ?? 34} on={v => on({ w: v })} />
-          <NumField label="高 mm" value={el.h ?? 8} on={v => on({ h: v })} />
-        </div>
+        <>
+          <div className="field"><span className="label">码制</span>
+            <select className="select" value={el.symbology || 'code128'} onChange={e => on({ symbology: e.target.value })}>
+              {SYMBOLOGIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select></div>
+          <div className="field"><span className="label">绑定字段</span>
+            <select className="select" value={el.bind || 'code'} onChange={e => on({ bind: e.target.value })}>
+              {BIND_FIELDS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select></div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+            <NumField label="X mm" value={el.x} on={v => on({ x: v })} />
+            <NumField label="Y mm" value={el.y} on={v => on({ y: v })} />
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+            <NumField label="宽 mm" value={el.w ?? 34} on={v => on({ w: v })} />
+            <NumField label="高 mm" value={el.h ?? 8} on={v => on({ h: v })} />
+          </div>
+        </>
       )}
     </>
   );
