@@ -1,10 +1,14 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { ScanLine } from 'lucide-react';
 import { api, qs } from '../../api';
 import { StatusPill, Drawer, Modal, EmptyState, Pagination } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
 
+// 懒加载：echarts 只在地图视图按需加载（与 App 路由懒加载拆分策略一致）
+const MapView = lazy(() => import('../analytics/MapView'));
+
 const emptyAdd: any = { sample_no: '', country: '', host: '', variety: '', sampler: '', collect_year: '', genotype: '', result_status: '未结果' };
+const VIEWS = [['list', '列表'], ['card', '卡片'], ['map', '地图']] as const;
 
 export default function Samples() {
   const [rows, setRows] = useState<any[]>([]);
@@ -17,57 +21,113 @@ export default function Samples() {
   const [addOpen, setAddOpen] = useState(false);
   const [add, setAdd] = useState<any>({ ...emptyAdd });
   const [scan, setScan] = useState(false);
+  const [view, setView] = useState<'list' | 'card' | 'map'>('list');
+  const [cardRows, setCardRows] = useState<any[]>([]);
 
   async function load() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); }
+  async function loadCards() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: 200, offset: 0 })); setCardRows(r.rows); }
   useEffect(() => { load(); }, [page, filters]);
+  useEffect(() => { if (view === 'card') loadCards(); }, [view, filters]);
   useEffect(() => { (async () => { const [country, host, result_status] = await Promise.all([api('/api/dict?group=country'), api('/api/dict?group=host'), api('/api/dict?group=result_status')]); setDict({ country: country.items, host: host.items, result_status: result_status.items }); })(); }, []);
   const upd = (k: string, v: string) => { setPage(1); setFilters((s: any) => ({ ...s, [k]: v })); };
   function applyScan(code: string) { setFilters((s: any) => ({ ...s, q: code })); setPage(1); setScan(false); }
-  useUsbScan(applyScan, !scan);
+  useUsbScan(applyScan, !scan && view !== 'map');
 
   async function open(s: any) { const full = await api(`/api/fta/samples/${s.id}`); setSel(full); setDraft({ ...full, genotype: (JSON.parse(full.genotype_json || '[]')).join(', ') }); }
   const d = (k: string, v: any) => setDraft((s: any) => ({ ...s, [k]: v }));
   async function save() {
     await api(`/api/fta/samples/${sel.id}`, { method: 'PATCH', body: JSON.stringify({ genotype: draft.genotype, result_status: draft.result_status, extract_status: draft.extract_status, extract_date: draft.extract_date, extract_operator: draft.extract_operator, pcr_status: draft.pcr_status, pcr_date: draft.pcr_date, seq_status: draft.seq_status, seq_date: draft.seq_date, dna_location_node_id: draft.dna_location_node_id }) });
-    setSel(null); load();
+    setSel(null); load(); if (view === 'card') loadCards();
   }
-  async function create() { await api('/api/fta/samples', { method: 'POST', body: JSON.stringify(add) }); setAddOpen(false); setAdd({ ...emptyAdd }); setPage(1); load(); }
+  async function create() { await api('/api/fta/samples', { method: 'POST', body: JSON.stringify(add) }); setAddOpen(false); setAdd({ ...emptyAdd }); setPage(1); load(); if (view === 'card') loadCards(); }
 
   const Genes = ({ j }: { j: string }) => { const arr = JSON.parse(j || '[]'); return arr.length ? <span className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{arr.join(', ')}</span> : <span className="muted">—</span>; };
+
+  const GenoChips = ({ j }: { j?: string }) => {
+    let arr: any[] = [];
+    try { const p = JSON.parse(j || '[]'); if (Array.isArray(p)) arr = p; } catch { arr = []; }
+    if (!arr.length) return <span className="pill">未测</span>;
+    return <>{arr.map((g: any, i: number) => <span key={i} className="pill">{String(g)}</span>)}</>;
+  };
 
   return (
     <div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--sp-4)' }}>
-        <input className="input" style={{ width: 220 }} placeholder="搜索 样品号/品种/采样人" value={filters.q} onChange={e => upd('q', e.target.value)} />
-        <select className="select" style={{ width: 130 }} value={filters.country} onChange={e => upd('country', e.target.value)}><option value="">国别 全部</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-        <select className="select" style={{ width: 120 }} value={filters.host} onChange={e => upd('host', e.target.value)}><option value="">寄主 全部</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-        <input className="input" style={{ width: 110 }} placeholder="采集年份" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
-        <select className="select" style={{ width: 130 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-        <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
-        <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
+        <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-pill)', overflow: 'hidden', background: 'var(--surface)' }}>
+          {VIEWS.map(([v, label]) => {
+            const on = view === v;
+            return <button key={v} onClick={() => setView(v)} title={v === 'map' ? '世界地图（全部样品 GPS 点位）' : v === 'card' ? '卡片画廊（最多显示 200 条）' : '列表表格'}
+              style={{ font: 'inherit', fontSize: 'var(--fs-sm)', cursor: 'pointer', padding: '5px 14px', border: 'none', background: on ? 'var(--accent)' : 'transparent', color: on ? 'var(--accent-contrast)' : 'var(--text-dim)' }}>{label}</button>;
+          })}
+        </div>
+        {view !== 'map' && (<>
+          <input className="input" style={{ width: 220 }} placeholder="搜索 样品号/品种/采样人" value={filters.q} onChange={e => upd('q', e.target.value)} />
+          <select className="select" style={{ width: 130 }} value={filters.country} onChange={e => upd('country', e.target.value)}><option value="">国别 全部</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+          <select className="select" style={{ width: 120 }} value={filters.host} onChange={e => upd('host', e.target.value)}><option value="">寄主 全部</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+          <input className="input" style={{ width: 110 }} placeholder="采集年份" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
+          <select className="select" style={{ width: 130 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+          <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
+          {view === 'card' && <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>共 {total} 条{cardRows.length < total ? ` · 显示前 ${cardRows.length} 条` : ''}</span>}
+          <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
+        </>)}
       </div>
 
-      <div className="card" style={{ overflow: 'auto' }}>
-        <table className="table">
-          <thead><tr><th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th>采集</th><th>基因型</th><th>结果</th></tr></thead>
-          <tbody>
-            {rows.map(s => (
-              <tr key={s.id} style={{ cursor: 'pointer' }} onClick={() => open(s)}>
-                <td className="mono">{s.sample_no}</td>
-                <td className="mono">{s.country}</td>
-                <td>{s.host || '—'}</td>
-                <td>{s.variety || '—'}</td>
-                <td>{s.sampler || '—'}</td>
-                <td className="num">{[s.collect_year, s.collect_month, s.collect_day].filter(Boolean).join('-') || '—'}</td>
-                <td><Genes j={s.genotype_json} /></td>
-                <td><StatusPill status={s.result_status} /></td>
-              </tr>
-            ))}
-            {rows.length === 0 && <tr><td colSpan={8}><EmptyState title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
-          </tbody>
-        </table>
-      </div>
-      <Pagination page={page} size={size} total={total} onPage={setPage} />
+      {view === 'list' && <>
+        <div className="card" style={{ overflow: 'auto' }}>
+          <table className="table">
+            <thead><tr><th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th>采集</th><th>基因型</th><th>结果</th></tr></thead>
+            <tbody>
+              {rows.map(s => (
+                <tr key={s.id} style={{ cursor: 'pointer' }} onClick={() => open(s)}>
+                  <td className="mono">{s.sample_no}</td>
+                  <td className="mono">{s.country}</td>
+                  <td>{s.host || '—'}</td>
+                  <td>{s.variety || '—'}</td>
+                  <td>{s.sampler || '—'}</td>
+                  <td className="num">{[s.collect_year, s.collect_month, s.collect_day].filter(Boolean).join('-') || '—'}</td>
+                  <td><Genes j={s.genotype_json} /></td>
+                  <td><StatusPill status={s.result_status} /></td>
+                </tr>
+              ))}
+              {rows.length === 0 && <tr><td colSpan={8}><EmptyState title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
+            </tbody>
+          </table>
+        </div>
+        <Pagination page={page} size={size} total={total} onPage={setPage} />
+      </>}
+
+      {view === 'card' && (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(240px,1fr))', gap: 'var(--sp-4)' }}>
+          {cardRows.map(s => (
+            <div key={s.id} className="card card-pad card-hover" style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' }} onClick={() => open(s)}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span className="mono" style={{ fontWeight: 700 }}>{s.sample_no}</span>
+                <StatusPill status={s.result_status} />
+              </div>
+              <div style={{ display: 'grid', gap: 3, fontSize: 'var(--fs-sm)' }}>
+                <div><span className="muted">国别</span> <span className="mono">{s.country || '—'}</span></div>
+                <div><span className="muted">寄主·品种</span> {s.host || '—'} · {s.variety || '—'}</div>
+                <div><span className="muted">采样人</span> {s.sampler || '—'}</div>
+                <div><span className="muted">采集年份</span> <span className="num">{s.collect_year || '—'}</span></div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span className="label">基因型</span>
+                <GenoChips j={s.genotype_json} />
+              </div>
+              {(s.latitude != null || s.longitude != null) && (
+                <div className="muted mono" style={{ fontSize: 'var(--fs-xs)' }}>{s.latitude ?? '—'}, {s.longitude ?? '—'}</div>
+              )}
+            </div>
+          ))}
+          {cardRows.length === 0 && <div className="card card-pad"><EmptyState title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></div>}
+        </div>
+      )}
+
+      {view === 'map' && (
+        <Suspense fallback={<div className="card card-pad"><div className="skeleton" style={{ height: '62vh' }} /></div>}>
+          <MapView />
+        </Suspense>
+      )}
 
       <Drawer open={!!sel} onClose={() => setSel(null)} title={`样品 ${sel?.sample_no || ''}`}
         footer={<><button className="btn btn-ghost" onClick={() => setSel(null)}>关闭</button><button className="btn btn-primary" onClick={save}>保存补录</button></>}>
