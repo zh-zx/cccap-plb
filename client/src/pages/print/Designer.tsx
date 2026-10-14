@@ -122,6 +122,7 @@ export default function Designer() {
       if (draft.id && !draft.is_preset) {
         await api(`/api/labels/templates/${draft.id}`, { method: 'PUT', body: JSON.stringify(body) });
         toast('已保存模板', 'ok');
+        setDirty(false); await loadTemplates();
         return draft.id;
       }
       const r = await api('/api/labels/templates', { method: 'POST', body: JSON.stringify(body) });
@@ -130,6 +131,17 @@ export default function Designer() {
       setDirty(false); await loadTemplates();
       return r.id as string;
     } catch (e: any) { toast(e?.message || '保存失败', 'danger'); return null; }
+  }
+
+  // 真机预览：用已保存模板 id 请求后端渲染（示例记录 + 真实条码）
+  async function doPreview(id?: string) {
+    const tid = id || draft.id;
+    if (!tid) { toast('请先保存模板再预览', 'warn'); return; }
+    try {
+      const r = await api(`/api/labels/preview?template=${encodeURIComponent(tid)}&kind=${encodeURIComponent(draft.type)}`);
+      setPreview(r.labelsHtml || '');
+      if (r.count === 0) toast('没有可用示例记录', 'info');
+    } catch (e: any) { toast(e?.message || '预览失败', 'danger'); }
   }
 
   async function del(t: TemplateRow) {
@@ -227,13 +239,14 @@ export default function Designer() {
             <input type="range" min={2} max={10} step={1} value={zoom} onChange={e => setZoom(Number(e.target.value))} style={{ width: 90 }} />
             <span className="num muted" style={{ fontSize: 'var(--fs-xs)' }}>{zoom}×</span>
           </div>
-          <button className="btn btn-primary btn-sm" onClick={() => { void save(); }}>{draft.id && !draft.is_preset ? '保存' : '另存为新模板'}{dirty ? ' ·' : ''}</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => void doPreview()} disabled={!draft.id}>预览</button>
+          <button className="btn btn-primary btn-sm" onClick={() => { void save().then(id => { if (id) void doPreview(id); }); }}>{draft.id && !draft.is_preset ? '保存并预览' : '另存并预览'}</button>
         </div>
 
         {/* 画布 */}
         <div className="card card-pad" style={{ overflow: 'auto' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--sp-3)' }}>
-            <span className="label">{draft.id ? (draft.is_preset ? '编辑预设（保存将另存为新模板）' : '编辑模板') : '新模板'} · 单位 mm，拖动元素调整位置</span>
+            <span className="label">{draft.id ? (draft.is_preset ? '编辑预设（保存将另存为新模板）' : '编辑模板') : '新模板'}{dirty ? ' · 未保存' : ''} · 单位 mm，拖动元素调整位置</span>
             <span className="muted num" style={{ fontSize: 'var(--fs-xs)' }}>{draft.width}×{draft.height}mm</span>
           </div>
           <div onPointerDown={() => setSel(null)} style={{ display: 'flex', justifyContent: 'center', padding: 'var(--sp-4)', background: 'var(--surface-2)', borderRadius: 'var(--radius)' }}>
