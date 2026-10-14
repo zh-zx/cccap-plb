@@ -25,6 +25,9 @@ const STATUS_META: Record<string, { label: string; tone?: string }> = {
 const INFO_PILL_STYLE: CSSProperties = { background: 'rgba(37,99,168,.12)', color: 'var(--info)', borderColor: 'transparent' };
 const CANCELABLE = new Set(['pending', 'queued', 'error']);
 const NO_AGENT_HINT = '未检测到在线打印代理：请在装有打印机的电脑上双击 print-agent\\start-agent.bat（会常驻托盘），任务会排队并自动补发。';
+const AGENT_HINT = '运行在“接着打印机的电脑”上的小工具；决定能不能真的出纸。';
+type Transport = 'driver' | 'zpl' | 'bartender';
+const TRANSPORT_LABEL: Record<string, string> = { driver: '系统驱动', zpl: 'ZPL', bartender: 'BarTender' };
 
 function StatusPill({ status, error }: { status: string; error?: string | null }) {
   const m = STATUS_META[status] || { label: status };
@@ -41,7 +44,7 @@ export default function PrintCenter() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [agentId, setAgentId] = useState('');
   const [printerId, setPrinterId] = useState('');
-  const [transport, setTransport] = useState<'driver' | 'zpl'>('driver');
+  const [transport, setTransport] = useState<Transport>('driver');
   const [copies, setCopies] = useState(1);
   const [preview, setPreview] = useState('');
   const [queue, setQueue] = useState<Job[]>([]);
@@ -88,11 +91,36 @@ export default function PrintCenter() {
     : Array.from(new Set(agents.flatMap(a => a.transports || ['driver'])));
   const hasAgent = agents.length > 0;
 
-  // 代理切换后，若当前传输方式不被支持则回落 driver
+  // 代理切换/上下线后，若当前打印方式不被所选代理支持则回落 driver（无代理时保持选择：任务排队等补发）
   useEffect(() => {
-    if (transport === 'zpl' && !transports.includes('zpl')) setTransport('driver');
-    if (transports.length && !transports.includes(transport)) setTransport(transports.includes('driver') ? 'driver' : transports[0] as 'zpl');
-  }, [transports, transport]);
+    if (!hasAgent) return;
+    if (!transports.includes(transport)) setTransport(transports.includes('driver') ? 'driver' : ((transports[0] as Transport) ?? 'driver'));
+  }, [transports, transport, hasAgent]);
+
+  // 三个渠道卡片：可用性与“灰色原因”来自所选代理上报的 transports
+  const methodCards: { id: Transport; name: string; desc: string; enabled: boolean; reason: string }[] = [
+    {
+      id: 'driver',
+      name: '系统驱动 / HTML',
+      desc: '用打印机驱动静默打印渲染好的标签，激光/喷墨/热敏带驱动的都行，最通用。',
+      enabled: !hasAgent || transports.includes('driver'),
+      reason: '所选代理不支持驱动打印',
+    },
+    {
+      id: 'bartender',
+      name: 'BarTender',
+      desc: '调用该电脑安装的 BarTender，按其 .btw 模板打印（数据以 CSV 传入模板）。',
+      enabled: transports.includes('bartender'),
+      reason: hasAgent ? '该代理未启用 BarTender（在代理 agent.json 配置）' : '无在线代理，无法调用其 BarTender；可先提交，任务排队等代理上线补发',
+    },
+    {
+      id: 'zpl',
+      name: 'ZPL（斑马/网络）',
+      desc: '把标签指令直接发到网络热敏打印机（需在代理里配置打印机 IP:端口）。',
+      enabled: transports.includes('zpl'),
+      reason: hasAgent ? '代理未配置网络 ZPL 打印机' : '无在线代理，无法直连网络打印机；可先提交，任务排队等代理上线补发',
+    },
+  ];
 
   // 代理切换后，若已选打印机不属于该代理则清空
   useEffect(() => { if (printerId && !printers.some(p => p.id === printerId)) setPrinterId(''); }, [printers, printerId]);
@@ -203,6 +231,7 @@ export default function PrintCenter() {
                 <option value="">自动（首个在线代理）</option>
                 {agents.map(a => <option key={a.agentId} value={a.agentId}>{a.name || a.agentId}</option>)}
               </select>
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>{AGENT_HINT}</span>
             </div>
             <div className="field" style={{ flex: '1 1 180px' }}>
               <span className="label">打印机</span>
@@ -210,13 +239,9 @@ export default function PrintCenter() {
                 <option value="">默认打印机</option>
                 {printers.map(p => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
               </select>
-            </div>
-            <div className="field" style={{ flex: '1 1 140px' }}>
-              <span className="label">传输方式</span>
-              <select className="select" value={transport} onChange={e => setTransport(e.target.value as 'driver' | 'zpl')}>
-                <option value="driver" disabled={!transports.includes('driver') && transports.length > 0}>driver</option>
-                <option value="zpl" disabled={!transports.includes('zpl')}>zpl</option>
-              </select>
+              {transport === 'bartender' && (
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>BarTender 渠道：打印机一般由 .btw 模板决定，此项可留空。</span>
+              )}
             </div>
             <div className="field" style={{ flex: '0 1 96px' }}>
               <span className="label">份数</span>
@@ -224,7 +249,49 @@ export default function PrintCenter() {
             </div>
           </div>
 
+          <div className="field">
+            <span className="label">打印方式（渠道）</span>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(190px,1fr))', gap: 'var(--sp-3)' }}>
+              {methodCards.map(m => {
+                const active = transport === m.id;
+                return (
+                  <button
+                    key={m.id} type="button" disabled={!m.enabled}
+                    title={m.enabled ? m.desc : m.reason}
+                    onClick={() => setTransport(m.id)}
+                    style={{
+                      textAlign: 'left', padding: '10px 12px', font: 'inherit', color: 'var(--text)',
+                      cursor: m.enabled ? 'pointer' : 'not-allowed', opacity: m.enabled ? 1 : 0.55,
+                      border: active ? '2px solid var(--accent)' : '1px solid var(--border-strong)',
+                      background: active ? 'var(--accent-soft)' : 'var(--surface)',
+                      borderRadius: 'var(--radius-sm)', display: 'flex', flexDirection: 'column', gap: 4,
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                      <span aria-hidden style={{
+                        width: 13, height: 13, borderRadius: '50%', flex: '0 0 auto', background: 'var(--surface)',
+                        border: active ? '4px solid var(--accent)' : '1.5px solid var(--border-strong)',
+                      }} />
+                      {m.name}
+                    </span>
+                    <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5, paddingLeft: 21 }}>{m.desc}</span>
+                    {!m.enabled && <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--warn)', lineHeight: 1.5, paddingLeft: 21 }}>{m.reason}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {!hasAgent && <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{NO_AGENT_HINT}</div>}
+
+          <details style={{ borderTop: '1px solid var(--border)', paddingTop: 'var(--sp-3)' }}>
+            <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 'var(--fs-sm)' }}>打印是怎么工作的？</summary>
+            <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7, marginTop: 'var(--sp-2)' }}>
+              「打印代理」是运行在连接打印机那台电脑上的小工具：网页把任务发给它，由它负责真正出纸；没有代理在线时任务只会排队，不会出纸。
+              <br />「打印方式（渠道）」是代理出纸的手段：系统驱动＝用电脑上的打印机驱动打印渲染好的标签；BarTender＝调用那台电脑安装的 BarTender、按它的 .btw 模板打印；ZPL＝把标签指令直接发给斑马网络打印机。
+              <br />哪些方式可以选，取决于上面这台代理电脑配置了什么；灰色不可选＝该代理没配这种渠道，原因就写在卡片上。
+            </div>
+          </details>
 
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
             <button className="btn btn-ghost" onClick={doPreview} disabled={!ready || busy}>预览</button>
@@ -246,7 +313,7 @@ export default function PrintCenter() {
           ) : (
             <div style={{ overflowX: 'auto' }}>
               <table className="table">
-                <thead><tr><th>时间</th><th>模板</th><th>数量</th><th>目标</th><th>传输</th><th>状态</th><th>操作</th></tr></thead>
+                <thead><tr><th>时间</th><th>模板</th><th>数量</th><th>目标</th><th>方式</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>
                   {queue.map(j => (
                     <tr key={j.id}>
@@ -254,7 +321,7 @@ export default function PrintCenter() {
                       <td className="muted">{tplName(j.template_id)}</td>
                       <td className="num">{jobCount(j)}</td>
                       <td className="muted">{j.printer_name || '默认'}{agentName(j.agent_id) ? ` · ${agentName(j.agent_id)}` : ''}</td>
-                      <td className="muted">{j.transport || 'driver'}</td>
+                      <td className="muted">{TRANSPORT_LABEL[j.transport || 'driver'] || j.transport}</td>
                       <td><StatusPill status={j.status} error={j.error} /></td>
                       <td>
                         {CANCELABLE.has(j.status)

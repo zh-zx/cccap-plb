@@ -29,6 +29,17 @@ export function registerPrintAgentWs(fastify) {
 
 const isOpen = (s) => s && s.readyState === 1;
 
+// 下发给代理的记录数据（BarTender 渠道写 CSV 用）：仅保留关键字段。
+// driver/zpl 不消费 data（用 html/zpl 渲染结果），带上无害。
+const DATA_FIELDS = ['isolate_no', 'country', 'host', 'variety', 'medium', 'generation', 'last_activation_date', 'location', 'sample_no', 'result_status'];
+export function trimData(items) {
+  return (items || []).map(it => {
+    const o = {};
+    for (const k of DATA_FIELDS) if (k in it && it[k] !== null && it[k] !== undefined) o[k] = it[k];
+    return o;
+  });
+}
+
 // 代理(重)连接后补发积压任务：把该代理名下（或其未指定代理时）未派发的 pending 任务重新下发。
 // 解决“提交打印时代理离线→任务滞留 pending”的问题。返回补发条数。
 export function redispatch(fastify, meta) {
@@ -38,11 +49,13 @@ export function redispatch(fastify, meta) {
   for (const job of jobs) {
     if (!isOpen(meta.socket)) break; // 循环中 socket 可能关闭
     const t = get('SELECT * FROM label_template WHERE id=?', [job.template_id]) || {};
-    const kind = job.render_kind === 'zpl' ? 'zpl' : 'html';
+    const renderKey = job.render_kind === 'zpl' ? 'zpl' : 'html';
+    let data = []; try { data = JSON.parse(job.data_json || '[]'); } catch { /* 旧任务无快照 */ }
     try {
       meta.socket.send(JSON.stringify({
         type: 'print', jobId: job.id, transport: job.transport || 'driver',
-        [kind]: job.html, printerId: job.printer_name,
+        [renderKey]: job.html, kind: job.kind || 'culture', data,
+        printerId: job.printer_name,
         width: t.width, height: t.height, shape: t.shape, copies: 1,
       }));
     } catch (e) { break; }
@@ -66,20 +79,22 @@ export default async function printRoutes(fastify) {
     if (!t) return reply.status(404).send({ error: '模板不存在' });
     const items = await previewItems(kind, (ids || []).join(','));
     if (!items.length) return reply.status(400).send({ error: '无匹配记录' });
-    const wantZpl = transport === 'zpl' || t.output_kind === 'zpl';
+    const wantBt = transport === 'bartender'; // BarTender：渲染照常入库（预览/留档），代理端只用 data+kind
+    const wantZpl = !wantBt && (transport === 'zpl' || t.output_kind === 'zpl');
     // renderHtml 为异步：需 (await renderHtml(...)).labelsHtml，不能 await renderHtml(...).labelsHtml（会 await 到 undefined）。
     const out = wantZpl ? { zpl: renderZpl(t, items).zpl } : { html: (await renderHtml(t, items)).labelsHtml };
     const jobId = crypto.randomUUID();
     const agent = agentId ? fastify.printAgents.get(agentId) : [...fastify.printAgents.values()][0];
     const delivered = !!(agent && isOpen(agent.socket));
-    const transportReal = out.zpl ? 'zpl' : 'driver';
+    const transportReal = wantBt ? 'bartender' : (out.zpl ? 'zpl' : 'driver');
     const renderKind = out.zpl ? 'zpl' : 'html';
-    run("INSERT INTO print_job (id,status,template_id,items_json,printer_name,html,agent_id,transport,render_kind,dispatched,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,datetime('now'))",
-      [jobId, delivered ? 'queued' : 'pending', templateId, JSON.stringify(ids), printerId, out.html || out.zpl || '', agent?.agentId || agentId || null, transportReal, renderKind, delivered ? 1 : 0]);
+    const data = trimData(items); // 记录数据快照：BarTender CSV 渠道 + 补发时复用
+    run("INSERT INTO print_job (id,status,template_id,items_json,printer_name,html,agent_id,transport,render_kind,dispatched,kind,data_json,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))",
+      [jobId, delivered ? 'queued' : 'pending', templateId, JSON.stringify(ids), printerId, out.html || out.zpl || '', agent?.agentId || agentId || null, transportReal, renderKind, delivered ? 1 : 0, kind, JSON.stringify(data)]);
     if (delivered) {
-      agent.socket.send(JSON.stringify({ type: 'print', jobId, transport: transportReal, zpl: out.zpl, html: out.html, printerId, width: t.width, height: t.height, shape: t.shape, copies: +copies || 1 }));
+      agent.socket.send(JSON.stringify({ type: 'print', jobId, transport: transportReal, zpl: out.zpl, html: out.html, kind, data, printerId, width: t.width, height: t.height, shape: t.shape, copies: +copies || 1 }));
     }
-    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT', req, after: { templateId, kind, count: items.length, out: renderKind, agentId: agent?.agentId || null, delivered } });
+    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT', req, after: { templateId, kind, count: items.length, out: renderKind, transport: transportReal, agentId: agent?.agentId || null, delivered } });
     return { success: true, jobId, delivered, count: items.length };
   });
 
