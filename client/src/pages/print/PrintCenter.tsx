@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { api } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
 
@@ -6,11 +6,31 @@ type Printer = { id: string; name: string };
 type Agent = { agentId: string; name: string; printers?: Printer[]; transports?: string[] };
 type Template = { id: string; name: string; type?: string; width?: number; height?: number; output_kind?: string };
 type Iso = { id: string; isolate_no: string; country?: string; host?: string; isolation_year?: string };
-type Job = { id: string; status: string; created_at?: string; printer_name?: string; items_json?: string; template_id?: string };
+type Job = {
+  id: string; status: string; template_id?: string; printer_name?: string; agent_id?: string;
+  transport?: string; dispatched?: number; items_json?: string; created_at?: string; completed_at?: string; error?: string | null;
+};
 
 const jobCount = (j: Job): number => {
   try { const a = JSON.parse(j.items_json || '[]'); return Array.isArray(a) ? a.length : 0; } catch { return 0; }
 };
+
+const STATUS_META: Record<string, { label: string; tone?: string }> = {
+  pending: { label: '待派发' },
+  queued: { label: '已排队', tone: 'info' },
+  completed: { label: '完成', tone: 'ok' },
+  error: { label: '错误', tone: 'danger' },
+  cancelled: { label: '已取消' },
+};
+const INFO_PILL_STYLE: CSSProperties = { background: 'rgba(37,99,168,.12)', color: 'var(--info)', borderColor: 'transparent' };
+const CANCELABLE = new Set(['pending', 'queued', 'error']);
+const NO_AGENT_HINT = '未检测到在线打印代理：请在装有打印机的电脑上双击 print-agent\\start-agent.bat（会常驻托盘），任务会排队并自动补发。';
+
+function StatusPill({ status, error }: { status: string; error?: string | null }) {
+  const m = STATUS_META[status] || { label: status };
+  const cls = m.tone && m.tone !== 'info' ? m.tone : '';
+  return <span className={`pill ${cls}`} style={m.tone === 'info' ? INFO_PILL_STYLE : undefined} title={error || undefined}>{m.label}</span>;
+}
 
 export default function PrintCenter() {
   const [kind, setKind] = useState<'culture' | 'host'>('culture');
@@ -27,9 +47,17 @@ export default function PrintCenter() {
   const [queue, setQueue] = useState<Job[]>([]);
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState('');
 
   async function loadPrinters() { try { const r = await api('/api/print/printers'); setAgents(r.agents || []); } catch { /* 忽略轮询错误 */ } }
-  async function loadQueue() { try { const r = await api('/api/print/queue'); setQueue(r.jobs || []); } catch { /* 忽略 */ } }
+  async function loadJobs() {
+    try {
+      const r = await api('/api/print/jobs');
+      const jobs: Job[] = Array.isArray(r.jobs) ? r.jobs : [];
+      jobs.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+      setQueue(jobs);
+    } catch { /* 忽略轮询错误 */ }
+  }
 
   useEffect(() => {
     (async () => {
@@ -40,10 +68,11 @@ export default function PrintCenter() {
         if (tpl.length) setTemplateId(tpl[0].id);
         setIsolates(i.rows || []);
       } catch (e: any) { toast(e?.message || '加载失败', 'danger'); }
-      await Promise.all([loadPrinters(), loadQueue()]);
+      await Promise.all([loadPrinters(), loadJobs()]);
     })();
     const iv = setInterval(loadPrinters, 15000);
-    return () => clearInterval(iv);
+    const ivJobs = setInterval(loadJobs, 5000);
+    return () => { clearInterval(iv); clearInterval(ivJobs); };
   }, []);
 
   const filtered = useMemo(() => {
@@ -106,10 +135,23 @@ export default function PrintCenter() {
       });
       const count = r.count ?? ids.length;
       toast(r.delivered ? `已发送至打印代理（${count} 张）` : `已入队（${count} 张，等待代理领取）`, r.delivered ? 'ok' : 'warn');
-      await loadQueue();
+      await loadJobs();
     } catch (e: any) { toast(e?.message || '打印失败', 'danger'); }
     finally { setBusy(false); }
   }
+
+  async function cancelJob(id: string) {
+    setCancelling(id);
+    try {
+      await api(`/api/print/${id}/cancel`, { method: 'POST' });
+      toast('已取消该打印任务', 'ok');
+    } catch (e: any) { toast(e?.message || '取消失败', 'danger'); }
+    finally { setCancelling(''); }
+    await loadJobs();
+  }
+
+  const tplName = (id?: string) => templates.find(t => t.id === id)?.name || id || '—';
+  const agentName = (id?: string) => (id ? agents.find(a => a.agentId === id)?.name || '' : '');
 
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px,1fr) minmax(360px,1.15fr)', gap: 'var(--sp-5)', alignItems: 'start' }}>
@@ -182,7 +224,7 @@ export default function PrintCenter() {
             </div>
           </div>
 
-          {!hasAgent && <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>当前无在线打印代理，任务将进入待打队列。</div>}
+          {!hasAgent && <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{NO_AGENT_HINT}</div>}
 
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
             <button className="btn btn-ghost" onClick={doPreview} disabled={!ready || busy}>预览</button>
@@ -196,23 +238,34 @@ export default function PrintCenter() {
         </div>
 
         <div className="card" style={{ overflow: 'hidden' }}>
-          <div style={{ padding: 'var(--sp-4) var(--sp-5) var(--sp-2)' }} className="label">待打印队列（{queue.length}）</div>
+          <div style={{ padding: 'var(--sp-4) var(--sp-5) var(--sp-2)' }} className="label">打印队列 / 状态（{queue.length}）</div>
           {queue.length === 0 ? (
-            <div className="muted" style={{ padding: '0 var(--sp-5) var(--sp-5)', fontSize: 'var(--fs-sm)' }}>队列为空 — 无代理在线时任务会留在此处。</div>
+            <div className="muted" style={{ padding: '0 var(--sp-5) var(--sp-5)', fontSize: 'var(--fs-sm)' }}>
+              {hasAgent ? '暂无打印任务 — 提交打印后会在此显示状态。' : NO_AGENT_HINT}
+            </div>
           ) : (
-            <table className="table">
-              <thead><tr><th>创建时间</th><th>张数</th><th>打印机</th><th>状态</th></tr></thead>
-              <tbody>
-                {queue.map(j => (
-                  <tr key={j.id}>
-                    <td className="num" style={{ fontSize: 'var(--fs-sm)' }}>{j.created_at || '—'}</td>
-                    <td className="num">{jobCount(j)}</td>
-                    <td className="muted">{j.printer_name || '默认'}</td>
-                    <td><span className={`pill ${j.status === 'pending' ? 'warn' : ''}`}>{j.status}</span></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div style={{ overflowX: 'auto' }}>
+              <table className="table">
+                <thead><tr><th>时间</th><th>模板</th><th>数量</th><th>目标</th><th>传输</th><th>状态</th><th>操作</th></tr></thead>
+                <tbody>
+                  {queue.map(j => (
+                    <tr key={j.id}>
+                      <td className="num" style={{ fontSize: 'var(--fs-sm)' }}>{j.created_at || '—'}</td>
+                      <td className="muted">{tplName(j.template_id)}</td>
+                      <td className="num">{jobCount(j)}</td>
+                      <td className="muted">{j.printer_name || '默认'}{agentName(j.agent_id) ? ` · ${agentName(j.agent_id)}` : ''}</td>
+                      <td className="muted">{j.transport || 'driver'}</td>
+                      <td><StatusPill status={j.status} error={j.error} /></td>
+                      <td>
+                        {CANCELABLE.has(j.status)
+                          ? <button className="btn btn-ghost btn-sm" disabled={cancelling === j.id} onClick={() => cancelJob(j.id)}>{cancelling === j.id ? '取消中…' : '取消'}</button>
+                          : <span className="muted">—</span>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       </div>

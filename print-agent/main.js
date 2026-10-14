@@ -54,6 +54,8 @@ let ws = null;
 let reconnectTimer = null;
 let heartbeatTimer = null;
 let printWorker = null;
+// 已被服务端取消的任务 id（尽力而为：已开始打印的无法撤回）。
+const cancelledJobs = new Set();
 
 // Disable hardware acceleration to prevent freezing
 app.disableHardwareAcceleration();
@@ -146,7 +148,14 @@ function connectWebSocket() {
       try {
         const msg = JSON.parse(data.toString());
         log(`Received: ${msg.type} jobId=${msg.jobId || 'N/A'} transport=${msg.transport || 'driver'}`);
-        if (msg.type === 'print') { await handlePrintJob(msg); }
+        if (msg.type === 'cancel') {
+          if (msg.jobId) {
+            cancelledJobs.add(msg.jobId);
+            // 防内存膨胀：只保留最近 500 个取消标记。
+            if (cancelledJobs.size > 500) cancelledJobs.delete(cancelledJobs.values().next().value);
+            log(`Job ${msg.jobId} 标记为已取消（best-effort，已开打无法撤回）。`);
+          }
+        } else if (msg.type === 'print') { await handlePrintJob(msg); }
       } catch (e) {
         log(`Error processing message: ${e.message}`);
       }
@@ -178,7 +187,7 @@ async function notifyUpdate(jobId, result) {
     await fetch(`${SERVER_URL}/api/print/update`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${AGENT_TOKEN}` },
-      body: JSON.stringify({ jobId, status: result.success ? 'completed' : 'error', error: result.error || null })
+      body: JSON.stringify({ jobId, status: result.status || (result.success ? 'completed' : 'error'), error: result.error || null })
     });
   } catch (e) { /* 状态回报失败不影响本地打印 */ }
 }
@@ -244,6 +253,13 @@ function printZpl(msg) {
 
 async function handlePrintJob(msg) {
   const jobId = msg.jobId;
+  // 已被取消：跳过打印（不调用 webContents.print / net），仅回报 cancelled。
+  if (cancelledJobs.has(jobId)) {
+    cancelledJobs.delete(jobId);
+    log(`Print job ${jobId} skipped: cancelled before printing.`);
+    await notifyUpdate(jobId, { status: 'cancelled' });
+    return;
+  }
   let result;
   try {
     if (msg.transport === 'zpl') result = await printZpl(msg);
@@ -255,6 +271,7 @@ async function handlePrintJob(msg) {
 
   log(`Print job ${jobId} ${result.success ? 'completed' : 'failed'}${result.error ? ': ' + result.error : ''}`);
   await notifyUpdate(jobId, result);
+  cancelledJobs.delete(jobId);
 
   // 清理驱动打印窗口
   if (printWorker && !printWorker.isDestroyed()) { try { printWorker.loadURL('about:blank'); } catch (e) {} }
