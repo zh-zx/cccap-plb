@@ -11,6 +11,7 @@ import { initDb, backupDb, get, run } from './db/connection.js';
 import { runMigrations } from './db/schema.js';
 import { getSettingBool, getSettingInt } from './db/settings.js';
 import { postDueReminders } from './services/reminders.js';
+import { applyPendingRestore } from './services/restore.js';
 import authRoutes from './routes/auth.js';
 import healthRoutes from './routes/health.js';
 import dictRoutes from './routes/dict.js';
@@ -80,7 +81,8 @@ export async function buildApp() {
     return reply.status(status).send({ error: status >= 500 ? '服务器内部错误，请稍后重试' : (err.message || '请求错误') });
   });
   await fastify.register(cors, { origin: true, credentials: true });
-  await fastify.register(multipart, { limits: { fileSize: Math.max(1, getSettingInt('upload.max_mb', 30)) * 1024 * 1024 } });
+  // 上传上限：取上传设置，但不低于 500MB（数据库恢复需上传整库快照）
+  await fastify.register(multipart, { limits: { fileSize: Math.max(getSettingInt('upload.max_mb', 30) * 1024 * 1024, 500 * 1024 * 1024) } });
   await fastify.register(websocket);
   registerPrintAgentWs(fastify);
 
@@ -109,6 +111,12 @@ export async function buildApp() {
 }
 
 async function main() {
+  // 待恢复的备份必须在打开连接（initDb）之前应用：此时无连接持有库文件，可安全替换。
+  try {
+    const restore = applyPendingRestore();
+    if (restore?.restored) console.log(`[restore] 已应用待恢复备份（留底：${restore.safety || '无'}），当前库已回退`);
+    else if (restore?.aborted) console.warn(`[restore] ${restore.reason}`);
+  } catch (e) { console.error('[restore] 应用待恢复备份失败：', e.message); }
   initDb();
   runMigrations();
   seedAdmin();
