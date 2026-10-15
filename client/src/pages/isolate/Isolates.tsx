@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, ScanLine } from 'lucide-react';
+import { Download, ScanLine, Upload } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
 import { Modal, Drawer, EmptyState, Pagination, StatusPill, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -31,6 +31,7 @@ export default function Isolates() {
   const [editMode,setEditMode]=useState(false); const [editForm,setEditForm]=useState<any>({}); const [editSaving,setEditSaving]=useState(false);
   const [selected,setSelected]=useState<Set<string>>(new Set());
   const [batchOpen,setBatchOpen]=useState(false); const [batchField,setBatchField]=useState('country'); const [batchValue,setBatchValue]=useState(''); const [batchSaving,setBatchSaving]=useState(false);
+  const [impOpen,setImpOpen]=useState(false); const [impFileName,setImpFileName]=useState(''); const [impHeaders,setImpHeaders]=useState<string[]>([]); const [impRows,setImpRows]=useState<any[]>([]); const [impBusy,setImpBusy]=useState(false); const [impRes,setImpRes]=useState<any>(null);
 
   async function load(){ const r=await api('/api/isolates'+qs({q,country,limit:size,offset:(page-1)*size})); setRows(r.rows); setTotal(r.total); }
   async function loadCards(){ const r=await api('/api/isolates'+qs({q,country,limit:200,offset:0})); setCardRows(r.rows); }
@@ -94,6 +95,31 @@ export default function Isolates() {
     try { await downloadFile('/api/export/isolates'+qs({q,country})); toast('已按当前筛选导出菌株 Excel','ok'); }
     catch(e:any){ toast(e.message||'导出失败','danger'); }
   }
+  // ── 批量导入（Excel，按菌株号新增/更新）──
+  function openImport(){ setImpFileName(''); setImpHeaders([]); setImpRows([]); setImpRes(null); setImpOpen(true); }
+  async function onImpFile(e:any){
+    const file=e.target.files?.[0]; if(!file) return;
+    setImpRes(null); setImpFileName(file.name);
+    const buf=await file.arrayBuffer();
+    const XLSX=await import('xlsx');
+    const wb=XLSX.read(buf,{type:'array'});
+    const ws=wb.Sheets[wb.SheetNames[0]];
+    const data=XLSX.utils.sheet_to_json(ws,{defval:''}) as any[];
+    setImpRows(data); setImpHeaders(data.length?Object.keys(data[0]):[]);
+  }
+  async function runImport(){
+    setImpBusy(true);
+    try{
+      const r=await api('/api/excel/import',{method:'POST',body:JSON.stringify({target:'isolate',rows:impRows,mapping:{}})});
+      setImpRes(r); await load(); if(view==='card') loadCards();
+      toast(`导入完成：新增/更新 ${r.updated}，跳过 ${r.skipped}，错误 ${r.errors?.length||0}`,'ok');
+    }catch(e:any){ setImpRes({error:e.message}); }
+    finally{ setImpBusy(false); }
+  }
+  async function downloadTemplate(){
+    try{ await downloadFile('/api/excel/template/isolate'); toast('已下载导入模板','ok'); }
+    catch(e:any){ toast(e.message||'下载失败','danger'); }
+  }
   useUsbScan(applyScan, !scan);
 
   return (
@@ -110,6 +136,7 @@ export default function Isolates() {
         <select className="select" style={{width:140}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">国别 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
         <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
         <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配菌株（Excel）" onClick={exportXlsx}><Download size={16}/>导出</button>
+        <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入菌株（按菌株号新增/更新）" onClick={openImport}><Upload size={16}/>导入</button>
         {selected.size>0 && <button className="btn btn-primary btn-sm" title="批量修改所选菌株字段" onClick={openBatch}>批量编辑({selected.size})</button>}
         {view==='card' && <span className="muted" style={{fontSize:'var(--fs-sm)'}}>共 {total} 条{cardRows.length<total?` · 显示前 ${cardRows.length} 条`:''}</span>}
         <button className="btn btn-primary" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
@@ -253,6 +280,46 @@ export default function Isolates() {
           </div>
           <div className="muted" style={{fontSize:'var(--fs-xs)'}}>将把所选 {selected.size} 条菌株的该字段统一改为上面的值。</div>
         </div>
+      </Modal>
+
+      <Modal open={impOpen} onClose={()=>setImpOpen(false)} title="批量导入菌株（Excel）"
+        footer={<><button className="btn btn-ghost" onClick={()=>setImpOpen(false)} disabled={impBusy}>关闭</button><button className="btn btn-primary" disabled={impBusy||!impRows.length} onClick={runImport}>{impBusy?'导入中…':'开始导入'}</button></>}>
+        <p className="muted" style={{marginTop:0}}>按「菌株号」新增或更新：已存在则更新本次提供的字段，不存在则新增；仅覆盖本次非空列，未提供的字段保持不变。</p>
+        <div className="field" style={{marginBottom:'var(--sp-4)'}}>
+          <span className="label">① 选择 Excel 文件（.xlsx）</span>
+          <input type="file" accept=".xlsx,.xls" onChange={onImpFile} style={{marginTop:8}}/>
+          {impRows.length>0 && <div className="muted num" style={{marginTop:8}}>{impFileName} · {impRows.length} 行 · {impHeaders.length} 列</div>}
+        </div>
+        <div className="card card-pad" style={{marginBottom:'var(--sp-4)',display:'flex',gap:12,alignItems:'center',flexWrap:'wrap'}}>
+          <span className="muted" style={{fontSize:'var(--fs-sm)'}}>表头需为「菌株号 / 分离年份 / 国别 / 地区 / 寄主 / 最近活化日期 / 备注」（菌株号必填）</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={downloadTemplate}><Download size={14}/>下载模板</button>
+        </div>
+        {impRows.length>0 && (
+          <div style={{marginBottom:'var(--sp-4)'}}>
+            <div className="label" style={{marginBottom:8}}>② 预览（前 5 行）</div>
+            <div className="card" style={{overflow:'auto'}}>
+              <table className="table"><thead><tr>{impHeaders.map(h=><th key={h}>{h}</th>)}</tr></thead>
+              <tbody>{impRows.slice(0,5).map((r:any,i:number)=><tr key={i}>{impHeaders.map(h=><td key={h} className="mono">{String(r[h]??'')}</td>)}</tr>)}</tbody></table>
+            </div>
+          </div>
+        )}
+        {impRes && (
+          <div className="card card-pad">
+            <div className="label" style={{marginBottom:12}}>③ 导入结果</div>
+            {impRes.error ? <div className="pill danger">{impRes.error}</div> : (
+              <div style={{display:'flex',gap:24}} className="num">
+                <span>新增/更新 <b>{impRes.updated}</b></span>
+                <span>跳过 <b>{impRes.skipped}</b></span>
+                <span>错误 <b>{impRes.errors?.length??0}</b></span>
+              </div>
+            )}
+            {impRes.errors?.length>0 && (
+              <details style={{marginTop:12}}><summary className="muted">查看错误行</summary>
+                <pre className="mono" style={{fontSize:'var(--fs-xs)',whiteSpace:'pre-wrap',marginTop:8}}>{JSON.stringify(impRes.errors.slice(0,20),null,1)}</pre>
+              </details>
+            )}
+          </div>
+        )}
       </Modal>
 
       <ScanDialog open={scan} onClose={()=>setScan(false)} onCode={applyScan} title="扫码定位菌株"/>

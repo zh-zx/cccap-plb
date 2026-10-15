@@ -23,6 +23,15 @@
 
 ---
 
+## [0.9.11] - 2026-10-15
+### 新增 Added: 菌株库 Excel 批量导入(按菌株号新增/更新) + 导入模板下载
+- 后端 `server/src/services/isolate-import.js`：新增 `applyIsolateRow(row, mapping)`，按「菌株号」upsert——已存在则更新、否则新增；**仅覆盖本次提供且非空的字段**，未提供的列保持原值，避免误清空。寄主文本归一（马铃薯→`potato`/番茄→`tomato`/未注明→`unknown`，其余原样）；国别形如「中国CN」取尾部字母（→`CN`），否则原样。复用 `excel-import.js` 的 `importRows` 骨架（原始行留存 `excel_upload` 审计 + 事务内逐行处理）。
+- 后端 `server/src/routes/excel.js`：`POST /api/excel/import` 扩展支持 `target:'isolate'`（缺「菌株号」列返回 400）；新增 `GET /api/excel/template/:target` 模板下载——仅表头的空工作簿，`Content-Disposition: attachment; filename="isolate-import-template.xlsx"`，表头固定为 `菌株号, 分离年份, 国别, 地区, 寄主, 最近活化日期, 备注`（保证按表头名自动映射）。
+- 前端 `client/src/pages/isolate/Isolates.tsx`：菌株台账工具栏「导出」旁新增 **「导入」** 按钮 → 弹窗（镜像 FTA 导入向导）：选择 .xlsx 客户端解析（`import('xlsx')`）→ 显示行数与前 5 行预览；提示表头要求并提供 **「下载模板」**（`downloadFile('/api/excel/template/isolate')`）；「开始导入」提交 `{target:'isolate',rows,mapping:{}}` → 展示 新增/更新、跳过、错误数，成功后自动刷新列表/卡片。
+- 测试 `server/test/isolate-import.test.js`：新增（寄主/国别归一校验）、二次同号改国别→更新且字段保留、缺列 400、模板下载 200 非空、未知模板 404。
+
+---
+
 ## [0.9.10] - 2026-10-15
 ### 变更 Changed: 统一全站动效系统(令牌化时长/曲线；Modal/抽屉/Toast/页面进入/切标签 一致化；尊重 reduced-motion)
 - `client/src/styles/theme.css`：新增单一来源的「动效系统」区块，keyframes 统一为 `fadeIn/fadeUp/slideIn/pop/toastIn/shimmer`，工具类统一为 `.fade-up`(页面进入,`--t-slow`) / `.anim-fade`(轻量交叉淡入,`--t-base`) / `.anim-pop`(模态面板,`--t-base`) / `.anim-slide-right`(抽屉面板,`--t-base`) / `.anim-overlay`(遮罩,`--t-base`) / `.reveal` / `.stagger`；全部时长/曲线取令牌 `--t-fast/--t-base/--t-slow + --ease`，消除 `.18s/.22s/.24s` 等魔法值。
