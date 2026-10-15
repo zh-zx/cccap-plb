@@ -23,6 +23,11 @@
 
 ---
 
+## [0.9.6] - 2026-10-15
+### 新增 Added: 历史数据迁移脚本(飞书 .base → 本系统)
+- 新增 `scripts/migrate-base.mjs`：解析飞书多维表格导出的 `.base`（base64+gzip 快照 → JSON），走 REST API **幂等**导入（自然键去重 + note 迁移标记去重；可 `--dry` 预演），并补 `scripts/README.md`。
+- 已迁移两份历史数据（FTA卡管理.base / 晚疫病菌保存.base）：发卡记录→`fta_batch`、回收记录→`fta_return`、卡片→`fta_card`、样品明细→`fta_sample`；编号→`isolate`、保存/冻存盒→`tube`、活化记录→`subculture_event`、培养箱→`storage_node` 位置树。不修改服务端代码与表结构。
+
 ## [0.9.5] - 2026-10-15
 ### 新增 Added: CHANGELOG 自动化流水（git post-commit 钩子）
 - 新增 `githooks/post-commit` + `scripts/install-git-hooks.sh`：安装后**每次提交自动**把 `时间 | 短哈希 | 提交信息` 追加到 `CHANGELOG.log.md`；人工整理的版本记录仍在本 CHANGELOG.md。
