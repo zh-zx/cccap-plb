@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import {
-  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon,
+  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon, Bell,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import Login from './pages/Login';
@@ -12,6 +12,7 @@ const FtaHub = lazy(() => import('./pages/fta/FtaHub'));
 const IsolateHub = lazy(() => import('./pages/isolate/IsolateHub'));
 const AnalyticsHub = lazy(() => import('./pages/analytics/AnalyticsHub'));
 const PrintHub = lazy(() => import('./pages/print/PrintHub'));
+const Messages = lazy(() => import('./pages/Messages'));
 import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
 import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, loadThemeAccentFromServer } from './theme';
@@ -58,6 +59,7 @@ type NavItem = { href: string; label: string; live?: boolean; adminOnly?: boolea
 const NAV: { section: string; items: NavItem[] }[] = [
   { section: '概览', items: [
     { href: '#/dashboard', label: '工作台', live: true, icon: LayoutDashboard },
+    { href: '#/messages', label: '消息中心', live: true, icon: Bell },
   ]},
   { section: '资源', items: [
     { href: '#/fta', label: 'FTA 卡管理', live: true, icon: Fingerprint },
@@ -74,9 +76,18 @@ const NAV: { section: string; items: NavItem[] }[] = [
 export default function App() {
   const [user, setUser] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [unread, setUnread] = useState(0);
   const [route, setRoute] = useState(location.hash || '#/dashboard');
   useEffect(() => { const h = () => setRoute(location.hash || '#/dashboard'); addEventListener('hashchange', h); return () => removeEventListener('hashchange', h); }, []);
   useEffect(() => { (async () => { if (!getToken()) { setLoading(false); return; } try { const r = await api('/api/auth/me'); setUser(r.user); await loadThemeAccentFromServer(); } catch {} setLoading(false); })(); }, []);
+  // 未读消息数：登录后拉取一次，之后由消息中心页面通过 plb:unread 事件实时刷新
+  useEffect(() => {
+    if (!user) { setUnread(0); return; }
+    (async () => { try { const r = await api('/api/messages'); setUnread(r.unread || 0); } catch {} })();
+    const h = (e: Event) => setUnread((e as CustomEvent<number>).detail);
+    window.addEventListener('plb:unread', h);
+    return () => window.removeEventListener('plb:unread', h);
+  }, [user]);
 
   if (loading) return <div className="skeleton" style={{ height: '100vh', borderRadius: 0 }} />;
   if (!user) return <Login onOk={setUser} />;
@@ -94,7 +105,7 @@ export default function App() {
             {items.map(n => {
               const Icon = n.icon;
               const cls = `navlink${route === n.href ? ' active' : ''}`;
-              const inner = <><span className="nav-ico"><Icon size={18} strokeWidth={1.9} /></span><span>{n.label}</span></>;
+              const inner = <><span className="nav-ico"><Icon size={18} strokeWidth={1.9} /></span><span>{n.label}</span>{n.href === '#/messages' && unread > 0 && <span className="nav-badge">{unread > 99 ? '99+' : unread}</span>}</>;
               return n.live ? (
                 <a key={n.href} href={n.href} className={cls}>{inner}</a>
               ) : (
@@ -115,7 +126,7 @@ export default function App() {
           </div>
         </div>
         <Suspense fallback={<div className="skeleton" style={{ height: 160 }} />}>
-          {route.startsWith('#/print') ? <PrintHub /> : route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard />}
+          {route.startsWith('#/print') ? <PrintHub /> : route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route.startsWith('#/messages') ? <Messages /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
         </Suspense>
       </main>
       <Toaster />
