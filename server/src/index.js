@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import { initDb, backupDb, get, run } from './db/connection.js';
 import { runMigrations } from './db/schema.js';
 import { getSettingBool, getSettingInt } from './db/settings.js';
+import { postDueReminders } from './services/reminders.js';
 import authRoutes from './routes/auth.js';
 import healthRoutes from './routes/health.js';
 import dictRoutes from './routes/dict.js';
@@ -64,6 +65,12 @@ function startAutoBackup() {
   }, 60000);
 }
 
+// 到期提醒自动投递：启动时投递一次，之后每分钟检查（内部按天去重）
+function startDueReminders() {
+  try { postDueReminders(); } catch (e) { console.error('[reminders]', e.message); }
+  setInterval(() => { try { postDueReminders(); } catch {} }, 60000);
+}
+
 export async function buildApp() {
   const fastify = Fastify({ logger: { level: process.env.PLB_LOG_LEVEL || 'info' } });
   fastify.setErrorHandler((err, request, reply) => {
@@ -104,6 +111,7 @@ async function main() {
   runMigrations();
   seedAdmin();
   startAutoBackup();
+  startDueReminders();
   const app = await buildApp();
   await app.listen({ port: PORT, host: '0.0.0.0' });
   console.log(`CCCAP-PLB server: http://localhost:${PORT}  (LAN: http://<ip>:${PORT})`);
