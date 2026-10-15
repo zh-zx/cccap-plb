@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Copy, RefreshCw, HardDriveDownload, Sun, Moon } from 'lucide-react';
+import { Copy, RefreshCw, HardDriveDownload, Sun, Moon, Download, Upload, X } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { api } from '../../api';
+import { api, downloadFile, getToken } from '../../api';
 import { EmptyState, toast } from '../../components/ui';
 import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, setCustomAccent, apply } from '../../theme';
 import type { PresetAccent } from '../../theme';
@@ -214,12 +214,87 @@ function MapConfigBlock() {
   );
 }
 
+type PendingRestore = { stagedAt: string; uploadedBy?: string; size?: number };
+
+/* 从备份恢复：上传 .db → 排入恢复（重启后生效，当前库先自动留底）；可查看/取消待恢复。 */
+function RestoreBlock({ onChanged }: { onChanged: () => void }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [pending, setPending] = useState<PendingRestore | null>(null);
+
+  const loadPending = useCallback(async () => {
+    try { const r = await api<{ pending: PendingRestore | null }>('/api/dbadmin/restore/pending'); setPending(r.pending || null); }
+    catch { /* 读取失败忽略 */ }
+  }, []);
+
+  useEffect(() => { loadPending(); }, [loadPending]);
+
+  async function upload() {
+    if (!file) { toast('请先选择备份文件（.db）', 'danger'); return; }
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      // 注意：用原始 fetch + FormData（api() 会带 JSON Content-Type，不能用于 multipart）
+      const res = await fetch('/api/dbadmin/restore', {
+        method: 'POST',
+        headers: getToken() ? { Authorization: `Bearer ${getToken()}` } : {},
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `上传失败 ${res.status}`);
+      toast(data.note || '已排入恢复，重启服务器后生效', 'ok');
+      setFile(null);
+      await loadPending();
+      onChanged();
+    } catch (e) { toast((e as Error).message || '上传失败', 'danger'); }
+    finally { setUploading(false); }
+  }
+
+  async function cancel() {
+    try { await api('/api/dbadmin/restore/cancel', { method: 'POST' }); toast('已取消待恢复', 'ok'); await loadPending(); }
+    catch (e) { toast((e as Error).message || '取消失败', 'danger'); }
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+      <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
+        上传一份 <span className="mono">.db</span> 备份并排入恢复。为避免运行中覆盖库文件损坏数据，
+        <b>恢复会在服务器下次重启时生效</b>；生效前会先把当前库自动留底到 <span className="mono">backups/pre-restore-*.db</span>。
+      </div>
+
+      {pending && (
+        <div className="card" style={{ padding: 'var(--sp-3) var(--sp-4)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', borderColor: 'var(--warning, var(--border-strong))' }}>
+          <div style={{ display: 'grid', gap: 2 }}>
+            <b style={{ fontSize: 'var(--fs-sm)' }}>已有待恢复的备份（重启后生效）</b>
+            <span className="muted mono" style={{ fontSize: 'var(--fs-sm)' }}>
+              {fmtTime(new Date(pending.stagedAt).getTime())}
+              {pending.uploadedBy ? ` · ${pending.uploadedBy}` : ''}
+              {pending.size ? ` · ${fmtSize(pending.size)}` : ''}
+            </span>
+          </div>
+          <button className="btn btn-ghost btn-sm" onClick={cancel}><X size={14} /> 取消</button>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input type="file" accept=".db" onChange={e => setFile(e.target.files?.[0] || null)}
+          style={{ fontSize: 'var(--fs-sm)' }} />
+        <button className="btn btn-primary btn-sm" disabled={uploading || !file} onClick={upload}>
+          <Upload size={15} /> {uploading ? '上传中…' : '上传并排入恢复'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function Basic() {
   const origin = location.origin;
 
   const [backups, setBackups] = useState<BackupRow[]>([]);
   const [loadingBackups, setLoadingBackups] = useState(true);
   const [backingUp, setBackingUp] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const loadBackups = useCallback(async () => {
     setLoadingBackups(true);
@@ -237,6 +312,18 @@ export default function Basic() {
     finally { setBackingUp(false); }
   }
 
+  async function doExport() {
+    setExporting(true);
+    try { await downloadFile('/api/dbadmin/export'); toast('已开始下载数据库快照', 'ok'); }
+    catch (e) { toast((e as Error).message || '导出失败', 'danger'); }
+    finally { setExporting(false); }
+  }
+
+  async function downloadBackup(file: string) {
+    try { await downloadFile(`/api/dbadmin/backups/${encodeURIComponent(file)}/download`); }
+    catch (e) { toast((e as Error).message || '下载失败', 'danger'); }
+  }
+
   return (
     <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
       {/* 服务器地址 */}
@@ -246,14 +333,15 @@ export default function Basic() {
         <div className="mono" style={{ fontSize: 'var(--fs-lg)' }}>{origin}</div>
       </Section>
 
-      {/* 数据库备份 */}
-      <Section eyebrow="数据" title="数据库备份"
+      {/* 数据库备份 / 导出 / 恢复 */}
+      <Section eyebrow="数据" title="数据库备份与恢复"
         actions={<>
           <button className="btn btn-ghost btn-sm" onClick={loadBackups}><RefreshCw size={14} /> 刷新</button>
+          <button className="btn btn-ghost btn-sm" disabled={exporting} onClick={doExport}><Download size={14} /> {exporting ? '导出中…' : '导出当前数据库'}</button>
           <button className="btn btn-primary btn-sm" disabled={backingUp} onClick={doBackup}><HardDriveDownload size={15} /> {backingUp ? '备份中…' : '立即备份'}</button>
         </>}>
         <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 'var(--sp-4)' }}>
-          点「立即备份」把当前数据库完整快照存到服务器 <span className="mono">server/data/backups/</span>。列表按时间倒序。
+          点「立即备份」把当前数据库完整快照存到服务器 <span className="mono">server/data/backups/</span>；「导出当前数据库」直接下载一份最新快照。列表按时间倒序，可逐份下载。
         </div>
         {loadingBackups ? (
           <div style={{ display: 'grid', gap: 10 }}>
@@ -263,18 +351,25 @@ export default function Basic() {
           <EmptyState title="还没有备份" hint="点右上「立即备份」生成第一份快照" />
         ) : (
           <table className="table">
-            <thead><tr><th>文件名</th><th style={{ textAlign: 'right' }}>大小</th><th style={{ textAlign: 'right' }}>时间</th></tr></thead>
+            <thead><tr><th>文件名</th><th style={{ textAlign: 'right' }}>大小</th><th style={{ textAlign: 'right' }}>时间</th><th style={{ textAlign: 'right' }}>操作</th></tr></thead>
             <tbody>
               {backups.map(b => (
                 <tr key={b.file}>
                   <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{b.file}</td>
                   <td className="num" style={{ textAlign: 'right' }}>{fmtSize(b.size)}</td>
                   <td className="mono" style={{ textAlign: 'right', fontSize: 'var(--fs-sm)' }}>{fmtTime(b.mtime)}</td>
+                  <td style={{ textAlign: 'right' }}>
+                    <button className="btn btn-ghost btn-sm" onClick={() => downloadBackup(b.file)}><Download size={13} /> 下载</button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
+        <div style={{ marginTop: 'var(--sp-5)', paddingTop: 'var(--sp-5)', borderTop: '1px solid var(--border)' }}>
+          <div className="label" style={{ marginBottom: 'var(--sp-3)' }}>从备份恢复</div>
+          <RestoreBlock onChanged={loadBackups} />
+        </div>
       </Section>
 
       {/* 界面主题 */}

@@ -23,6 +23,14 @@
 
 ---
 
+## [0.9.7] - 2026-10-15
+### 新增 Added: 备份导入/导出(下载快照/备份下载 + 上传恢复,重启安全应用并自动留底)
+- 后端新增 `server/src/services/restore.js`：阶段式恢复（`stageRestore` 校验 SQLite 魔数→落盘待恢复标记，不改当前库；`applyPendingRestore` 在启动 `initDb()` 之前执行真正的文件替换——先给当前库留底到 `backups/pre-restore-*.db`，再覆盖库文件、清 `-wal/-shm`、删标记）。库路径与 `connection.js` 一致（honor `PLB_DB_PATH`）。
+- `routes/dbadmin.js` 新增：`GET /api/dbadmin/export`（VACUUM INTO 快照直接下载）、`GET /api/dbadmin/backups/:file/download`（裸文件名校验，拒绝路径穿越）、`POST /api/dbadmin/restore`（multipart 上传排入恢复）、`GET /api/dbadmin/restore/pending`、`POST /api/dbadmin/restore/cancel`（均仅 admin）。
+- `index.js` `main()` 在 `initDb()` 前调用 `applyPendingRestore()` 并打印结果；multipart 上传上限提升至不低于 500MB（恢复整库快照需要）。
+- 前端「系统设置 → 基本」：新增「导出当前数据库」下载快照、备份列表逐份「下载」、以及「从备份恢复」上传区（含待恢复展示与取消），上传走原始 `fetch`+`FormData`。
+- 新增测试 `server/test/restore.test.js`（非 SQLite 400 / 合法头 200+pending / 取消 / 路径穿越拒绝）。
+
 ## [0.9.6] - 2026-10-15
 ### 新增 Added: 历史数据迁移脚本(飞书 .base → 本系统)
 - 新增 `scripts/migrate-base.mjs`：解析飞书多维表格导出的 `.base`（base64+gzip 快照 → JSON），走 REST API **幂等**导入（自然键去重 + note 迁移标记去重；可 `--dry` 预演），并补 `scripts/README.md`。
