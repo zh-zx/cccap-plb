@@ -23,6 +23,12 @@ export default function Samples() {
   const [scan, setScan] = useState(false);
   const [view, setView] = useState<'list' | 'card' | 'map'>('list');
   const [cardRows, setCardRows] = useState<any[]>([]);
+  const [locOpts, setLocOpts] = useState<any[]>([]);
+  const [dnaPath, setDnaPath] = useState('');
+  const [isoQuery, setIsoQuery] = useState('');
+  const [isoMatches, setIsoMatches] = useState<any[]>([]);
+  const [isoBusy, setIsoBusy] = useState(false);
+  const [isoLabel, setIsoLabel] = useState('');
 
   async function load() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); }
   async function loadCards() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: 200, offset: 0 })); setCardRows(r.rows); }
@@ -37,10 +43,45 @@ export default function Samples() {
   function applyScan(code: string) { setFilters((s: any) => ({ ...s, q: code })); setPage(1); setScan(false); }
   useUsbScan(applyScan, !scan && view !== 'map');
 
-  async function open(s: any) { const full = await api(`/api/fta/samples/${s.id}`); setSel(full); setDraft({ ...full, genotype: (JSON.parse(full.genotype_json || '[]')).join(', ') }); }
+  // 位置树扁平化（设备 / 盒 / 孔位，最多 3 层）
+  async function flatLocsDeep() {
+    const roots = (await api('/api/locations?root=1')).rows; const out: any[] = [];
+    for (const r of roots) {
+      out.push({ id: r.id, label: r.name });
+      const kids = (await api('/api/locations?parent=' + r.id)).rows;
+      for (const k of kids) {
+        out.push({ id: k.id, label: `${r.name} / ${k.name}` });
+        const slots = (await api('/api/locations?parent=' + k.id)).rows;
+        for (const s of slots) out.push({ id: s.id, label: `${r.name} / ${k.name} / ${s.name}` });
+      }
+    }
+    return out;
+  }
+  async function open(s: any) {
+    const full = await api(`/api/fta/samples/${s.id}`);
+    setSel(full);
+    setDraft({ ...full, genotype: (JSON.parse(full.genotype_json || '[]')).join(', ') });
+    setIsoQuery(''); setIsoMatches([]); setIsoLabel('');
+    if (full.isolate_id) { try { const r = await api(`/api/isolates/${full.isolate_id}`); setIsoLabel(r.isolate?.isolate_no || ''); } catch { setIsoLabel(''); } }
+    setDnaPath('');
+    if (full.dna_location_node_id) { try { const p = await api(`/api/locations/${full.dna_location_node_id}/path`); setDnaPath(p.path || ''); } catch { setDnaPath(''); } }
+    setLocOpts(await flatLocsDeep());
+  }
+  // 关联菌株搜索（防抖）
+  useEffect(() => {
+    if (!sel) return;
+    const q = isoQuery.trim();
+    if (!q) { setIsoMatches([]); setIsoBusy(false); return; }
+    setIsoBusy(true);
+    const t = setTimeout(async () => {
+      try { const r = await api('/api/isolates' + qs({ q, limit: 50 })); setIsoMatches(r.rows); } catch { setIsoMatches([]); }
+      finally { setIsoBusy(false); }
+    }, 250);
+    return () => clearTimeout(t);
+  }, [isoQuery, sel]);
   const d = (k: string, v: any) => setDraft((s: any) => ({ ...s, [k]: v }));
   async function save() {
-    await api(`/api/fta/samples/${sel.id}`, { method: 'PATCH', body: JSON.stringify({ genotype: draft.genotype, result_status: draft.result_status, extract_status: draft.extract_status, extract_date: draft.extract_date, extract_operator: draft.extract_operator, pcr_status: draft.pcr_status, pcr_date: draft.pcr_date, seq_status: draft.seq_status, seq_date: draft.seq_date, dna_location_node_id: draft.dna_location_node_id }) });
+    await api(`/api/fta/samples/${sel.id}`, { method: 'PATCH', body: JSON.stringify({ genotype: draft.genotype, result_status: draft.result_status, extract_status: draft.extract_status, extract_date: draft.extract_date, extract_operator: draft.extract_operator, pcr_status: draft.pcr_status, pcr_date: draft.pcr_date, seq_status: draft.seq_status, seq_date: draft.seq_date, dna_location_node_id: draft.dna_location_node_id || null, isolate_id: draft.isolate_id || null }) });
     setSel(null); load(); if (view === 'card') loadCards();
   }
   async function create() { await api('/api/fta/samples', { method: 'POST', body: JSON.stringify(add) }); setAddOpen(false); setAdd({ ...emptyAdd }); setPage(1); load(); if (view === 'card') loadCards(); }
@@ -156,7 +197,36 @@ export default function Samples() {
                 {op ? <input className="input" placeholder="操作人" value={draft[op] || ''} onChange={e => d(op, e.target.value)} /> : <span />}
               </div>
             ))}
-            <div className="field"><span className="label">DNA 保存位置（盒-孔，后续接位置选择）</span><input className="input" value={draft.dna_location_node_id || ''} onChange={e => d('dna_location_node_id', e.target.value)} /></div>
+            <div className="field"><span className="label">DNA 保存位置</span>
+              <select className="select" value={draft.dna_location_node_id || ''} onChange={e => d('dna_location_node_id', e.target.value)}>
+                <option value="">— 未指定 / 清除 —</option>
+                {draft.dna_location_node_id && !locOpts.some(o => o.id === draft.dna_location_node_id) && (
+                  <option value={draft.dna_location_node_id}>{dnaPath || `${String(draft.dna_location_node_id).slice(0, 8)}…`}</option>
+                )}
+                {locOpts.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+              </select>
+              {draft.dna_location_node_id && <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>当前：{dnaPath || `${String(draft.dna_location_node_id).slice(0, 8)}…（路径未知）`}</span>}
+            </div>
+            <div className="field"><span className="label">关联菌株（可选）</span>
+              {draft.isolate_id && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                  <span className="pill mono">{isoLabel || `${String(draft.isolate_id).slice(0, 8)}…`}</span>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => { d('isolate_id', ''); setIsoLabel(''); }}>清除</button>
+                </div>
+              )}
+              <input className="input" placeholder="搜索菌株号…" value={isoQuery} onChange={e => setIsoQuery(e.target.value)} />
+              {isoMatches.length > 0 && (
+                <div className="card" style={{ marginTop: 4, maxHeight: 180, overflow: 'auto' }}>
+                  {isoMatches.map((m: any) => (
+                    <div key={m.id} style={{ padding: '6px 10px', cursor: 'pointer', fontSize: 'var(--fs-sm)' }}
+                      onClick={() => { d('isolate_id', m.id); setIsoLabel(m.isolate_no); setIsoQuery(''); setIsoMatches([]); }}>
+                      <span className="mono">{m.isolate_no}</span>{m.country && <span className="muted"> · {m.country}</span>}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {!isoBusy && isoQuery.trim() && isoMatches.length === 0 && <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>无匹配菌株</span>}
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }} className="muted">
               <div>经纬度：<span className="num">{sel.longitude ?? '—'}, {sel.latitude ?? '—'}</span></div>
               <div>邻近城镇：{sel.nearby_town || '—'}</div>

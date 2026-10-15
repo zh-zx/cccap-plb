@@ -22,6 +22,12 @@
 
 ---
 
+## [0.9.4] - 2026-10-15
+### 新增 Added: 样品DNA保存位置改用位置树选择器; 样品↔菌株 可选关联的可视化选择(双向)
+- FTA 样品五阶段抽屉：`DNA 保存位置` 由自由文本改为**位置树选择器**（设备/盒/孔位，最多 3 层，`GET /api/locations?root=1` 逐层展开），选项以路径显示、含「清除」；已存值经 `GET /api/locations/:id/path` 解析显示路径（未知则退化为节点 id 前 8 位）。
+- 样品抽屉新增**「关联菌株（可选）」**：按菌株号搜索（`GET /api/isolates?q=&limit=50`，防抖），选中写入 `isolate_id`（PATCH 已支持）；显示当前关联菌株号（`GET /api/isolates/:id`）与「清除」。
+- 菌株详情抽屉新增**「来源样品（可选）」**：按样品号搜索（`GET /api/fta/samples?q=&limit=50`，防抖），选中即 PATCH `source_sample_id`；显示当前来源样品号与「清除」。
+
 ## [0.9.3] - 2026-10-15
 ### 新增 Added: 地图底图预留配置(服务商/API地址/key，仅admin可写；当前仍用离线图)
 - 服务端新增 `GET/PUT /api/settings/map`（`app_setting` 键 `map.provider/map.api_url/map.api_key/map.extra`）：读取对所有登录用户开放且**绝不回传原始 key**（仅回传 `api_key_set`）；写入仅 admin，`provider` 白名单校验（默认 offline），`api_key` 留空则保持不变、`clear_api_key:true` 可清空；变更写审计。
