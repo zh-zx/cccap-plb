@@ -7,6 +7,7 @@ import { ScanDialog, useUsbScan } from '../../components/Scan';
 const emptyIso: any = { isolate_no:'', isolation_year:'', country:'', region:'', host:'', source_sample_id:'', note:'' };
 const emptySc: any = { operator:'', activation_date:'', result:'成功', medium:'water', return_date:'', note:'', new_tube:{ storage_node_id:'', medium:'water', filled_date:'' } };
 const VIEWS = [['list', '列表'], ['card', '卡片']] as const;
+const SC_KIND_LABEL: Record<string, string> = { plate: '转平板', tube: '转冻存管' };
 
 function DuePill({ due }: { due: any }) {
   if (!due || !due.due_date) return <span className="muted">—</span>;
@@ -208,8 +209,11 @@ export default function Isolates() {
           <table className="table" style={{marginBottom:'var(--sp-5)'}}><thead><tr><th>介质</th><th>装管日期</th><th>状态</th><th>位置</th></tr></thead>
           <tbody>{detail.tubes.map((t:any)=><tr key={t.id}><td>{t.medium}</td><td className="num">{t.filled_date||'—'}</td><td><span className={`pill ${t.status==='在存'?'ok':''}`}>{t.status}</span></td><td className="muted">{t.storage_node_id? t.storage_node_id.slice(0,8):'—'}</td></tr>)}</tbody></table>
           <div className="label" style={{marginBottom:8}}>传代历史（{detail.events.length}）</div>
-          {detail.events.map((e:any)=><div key={e.id} style={{display:'flex',justifyContent:'space-between',padding:'8px 0',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)'}}>
-            <span className="num">{e.activation_date||'—'}</span><span>{e.operator||'—'}</span><StatusPill status={e.result}/></div>)}
+          {detail.events.map((e:any)=><div key={e.id} style={{display:'flex',justifyContent:'space-between',gap:8,alignItems:'center',padding:'8px 0',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)'}}>
+            <span className="num">{e.activation_date||'—'}</span>
+            <span className={`pill ${e.kind==='tube'?'warn':e.kind==='plate'?'ok':''}`}>{SC_KIND_LABEL[e.kind]||'—'}</span>
+            <span className="muted" style={{marginLeft:'auto'}}>{e.operator||'—'}</span>
+            <StatusPill status={e.result}/></div>)}
           {detail.events.length===0 && <div className="muted">尚无传代记录</div>}
         </>)}
       </Drawer>
@@ -217,7 +221,7 @@ export default function Isolates() {
       <Modal open={scOpen} onClose={()=>setScOpen(false)} title="登记传代（活化→转回新管）"
         footer={<><button className="btn btn-ghost" onClick={()=>setScOpen(false)}>取消</button><button className="btn btn-primary" onClick={saveSc}>提交</button></>}>
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'var(--sp-4)'}}>
-          <div className="field"><span className="label">操作人</span><input className="input" value={sc.operator} onChange={cs('operator')}/></div>
+          <div className="field"><span className="label">操作人</span><div className="input" style={{display:'flex',alignItems:'center',background:'var(--surface-2)',color:'var(--text-dim)'}}>当前登录用户（自动记录）</div></div>
           <div className="field"><span className="label">活化日期</span><input className="input" type="date" value={sc.activation_date} onChange={cs('activation_date')}/></div>
           <div className="field"><span className="label">转回冻存管日期</span><input className="input" type="date" value={sc.return_date} onChange={cs('return_date')}/></div>
           <div className="field"><span className="label">活化结果</span><select className="select" value={sc.result} onChange={cs('result')}>{(dict.sr||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>

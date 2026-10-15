@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import {
-  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon, Bell,
+  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon, Bell, QrCode, ClipboardList,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import Login from './pages/Login';
@@ -13,6 +13,8 @@ const IsolateHub = lazy(() => import('./pages/isolate/IsolateHub'));
 const AnalyticsHub = lazy(() => import('./pages/analytics/AnalyticsHub'));
 const PrintHub = lazy(() => import('./pages/print/PrintHub'));
 const Messages = lazy(() => import('./pages/Messages'));
+const ScanRegister = lazy(() => import('./pages/ScanRegister'));
+const OpLog = lazy(() => import('./pages/OpLog'));
 import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
 import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, loadThemeAccentFromServer } from './theme';
@@ -59,6 +61,7 @@ type NavItem = { href: string; label: string; live?: boolean; adminOnly?: boolea
 const NAV: { section: string; items: NavItem[] }[] = [
   { section: '概览', items: [
     { href: '#/dashboard', label: '工作台', live: true, icon: LayoutDashboard },
+    { href: '#/scan', label: '扫码登记', live: true, icon: QrCode },
     { href: '#/messages', label: '消息中心', live: true, icon: Bell },
   ]},
   { section: '资源', items: [
@@ -67,6 +70,7 @@ const NAV: { section: string; items: NavItem[] }[] = [
     { href: '#/dict', label: '字典管理', live: true, icon: BookMarked },
   ]},
   { section: '系统', items: [
+    { href: '#/oplog', label: '操作记录', live: true, icon: ClipboardList },
     { href: '#/print', label: '标签打印', live: true, icon: Printer },
     { href: '#/stats', label: '分析 · 地图', live: true, icon: Map },
     { href: '#/settings', label: '系统设置', live: true, adminOnly: true, icon: SettingsIcon },
@@ -126,7 +130,7 @@ export default function App() {
           </div>
         </div>
         <Suspense fallback={<div className="skeleton" style={{ height: 160 }} />}>
-          {route.startsWith('#/print') ? <PrintHub /> : route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route.startsWith('#/messages') ? <Messages /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
+          {route.startsWith('#/print') ? <PrintHub /> : route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/scan') ? <ScanRegister user={user} /> : route.startsWith('#/oplog') ? <OpLog /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route.startsWith('#/messages') ? <Messages /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
         </Suspense>
       </main>
       <Toaster />

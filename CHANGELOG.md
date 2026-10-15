@@ -23,6 +23,18 @@
 
 ---
 
+## [0.9.9] - 2026-10-15
+### 新增 Added: 操作员扫码登记页(转平板/转冻存管) + 操作人自动归属登录用户 + 操作记录页
+- 操作人归属：`POST /api/isolates/:id/subcultures` 的操作人一律取自 JWT 登录用户（`display_name || username`），**忽略客户端传入的 operator**；新增 `kind`（`plate`=转平板/活化 / `tube`=转冻存管保存，缺省 `plate`）随事件存储。`schema.js` 幂等 `ALTER TABLE subculture_event ADD COLUMN kind TEXT`。
+- 操作记录接口：新增 `GET /api/isolate-events`（登录即可，`limit` 默认 100、`operator` 可选过滤）→ 传代事件联表 `isolate` 取 `isolate_no`，按 `created_at` 倒序，返回 `{id,isolate_no,kind,operator,activation_date,return_date,result,medium,created_at}`。
+- 前端新增「扫码登记」页 `client/src/pages/ScanRegister.tsx`（概览组，`QrCode` 图标，懒加载）：扫码/手动输入 → `GET /api/isolates?q=…&limit=10` 匹配（多条可挑选，展示菌株号/国别/最近活化/到期 pill）；两个大按钮 **转平板（活化）**（`kind:'plate'` + 今天 + 结果「成功」）与 **转冻存管保存**（位置选择 + 日期 → `kind:'tube'` + `medium:'water'` + 新管）；提交后 toast + 清屏继续扫码；页首显示「操作人：<当前登录用户>，自动记录」。
+- 前端新增「操作记录」页 `client/src/pages/OpLog.tsx`（系统组，`ClipboardList` 图标，登录可见）：表格 时间/菌株号/操作(转平板/转冻存管)/操作人/日期，支持按操作人筛选。
+- `Isolates.tsx`：传代登记弹窗「操作人」改为静态「当前登录用户（自动记录）」；详情抽屉「传代历史」每条显示 操作类型标签 + 操作人。
+- `App.tsx`：新增两页懒加载路由（`#/scan`、`#/oplog`）与侧栏导航项。
+- 测试：`server/test/isolate.test.js` 新增「操作归属」用例（伪造 operator 被忽略、operator=登录用户、kind 记录、`/api/isolate-events` 含 isolate_no 与 operator 过滤）。
+
+---
+
 ## [0.9.8] - 2026-10-15
 ### 变更/新增
 - 清理历史迁移残留的传代历史：新增 `scripts/cleanup-migrated.mjs`（Node + `node:sqlite`，honor `PLB_DB_PATH`、`busy_timeout=5000`；先打印命中数再删除）。删除 note 含迁移标记或操作人为飞书「用户xxxxx」的 `subculture_event`（仅删迁移/垃圾行，不触碰真实事件；到期时钟在 `isolate.last_activation_date`，不受影响）。对 live 库执行：1808 → 0 条；菌株详情无事件、`last_activation_date` 不变。
