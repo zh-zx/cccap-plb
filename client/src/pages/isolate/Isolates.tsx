@@ -25,13 +25,27 @@ export default function Isolates() {
   const [locs,setLocs]=useState<any[]>([]);
   const [view,setView]=useState<'list'|'card'>('list');
   const [cardRows,setCardRows]=useState<any[]>([]);
+  const [smpQuery,setSmpQuery]=useState(''); const [smpMatches,setSmpMatches]=useState<any[]>([]);
+  const [smpBusy,setSmpBusy]=useState(false); const [srcLabel,setSrcLabel]=useState('');
 
   async function load(){ const r=await api('/api/isolates'+qs({q,country,limit:size,offset:(page-1)*size})); setRows(r.rows); setTotal(r.total); }
   async function loadCards(){ const r=await api('/api/isolates'+qs({q,country,limit:200,offset:0})); setCardRows(r.rows); }
   useEffect(()=>{load();},[page,q,country]);
   useEffect(()=>{ if(view==='card') loadCards(); },[view,q,country]);
   useEffect(()=>{ (async()=>{ const [c,h,m,sr]=await Promise.all([api('/api/dict?group=country'),api('/api/dict?group=host'),api('/api/dict?group=medium'),api('/api/dict?group=subculture_result')]); setDict({country:c.items,host:h.items,medium:m.items,sr:sr.items}); })(); },[]);
-  async function openIso(iso:any){ const d=await api(`/api/isolates/${iso.id}`); setDetail(d); setSel(iso); }
+  async function openIso(iso:any){ const d=await api(`/api/isolates/${iso.id}`); setDetail(d); setSel(iso); setSmpQuery(''); setSmpMatches([]); setSrcLabel(''); if(d.isolate.source_sample_id){ try{ const s=await api(`/api/fta/samples/${d.isolate.source_sample_id}`); setSrcLabel(s.sample_no||''); }catch{ setSrcLabel(''); } } }
+  async function pickSource(id:string,label:string){ await api(`/api/isolates/${detail.isolate.id}`,{method:'PATCH',body:JSON.stringify({source_sample_id:id||null})}); const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); setSrcLabel(label); setSmpQuery(''); setSmpMatches([]); }
+  useEffect(()=>{
+    if(!sel) return;
+    const q=smpQuery.trim();
+    if(!q){ setSmpMatches([]); setSmpBusy(false); return; }
+    setSmpBusy(true);
+    const t=setTimeout(async()=>{
+      try{ const r=await api('/api/fta/samples'+qs({q,limit:50})); setSmpMatches(r.rows); }catch{ setSmpMatches([]); }
+      finally{ setSmpBusy(false); }
+    },250);
+    return ()=>clearTimeout(t);
+  },[smpQuery,sel]);
   async function flatLocs(){ const roots=(await api('/api/locations?root=1')).rows; const out:any[]=[]; for(const r of roots){ out.push({id:r.id,label:`${r.name}`}); const kids=(await api('/api/locations?parent='+r.id)).rows; for(const k of kids){ out.push({id:k.id,label:`${r.name} / ${k.name}`}); } } setLocs(out); }
   async function openSubculture(){ await flatLocs(); setSc(JSON.parse(JSON.stringify(emptySc))); if(detail?.isolate?.last_activation_date) setSc((s:any)=>({...s, activation_date:new Date().toISOString().slice(0,10)})); setScOpen(true); }
   async function create(){ await api('/api/isolates',{method:'POST',body:JSON.stringify(add)}); setAddOpen(false); setAdd({...emptyIso}); setPage(1); load(); if(view==='card') loadCards(); }
@@ -118,6 +132,26 @@ export default function Isolates() {
             <div><div className="label">当前到期</div><div style={{marginTop:4}}><DuePill due={detail.due}/></div></div>
             <div><div className="label">最近活化</div><div className="num" style={{marginTop:4}}>{detail.isolate.last_activation_date||'—'}</div></div>
             <div><div className="label">分离</div><div className="num" style={{marginTop:4}}>{detail.isolate.isolation_year||'—'} · {detail.isolate.country||'—'}</div></div>
+          </div>
+          <div className="field" style={{marginBottom:'var(--sp-5)'}}>
+            <span className="label">来源样品（可选）</span>
+            {detail.isolate.source_sample_id && (
+              <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:6}}>
+                <span className="pill mono">{srcLabel||`${String(detail.isolate.source_sample_id).slice(0,8)}…`}</span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={()=>pickSource('','')}>清除</button>
+              </div>
+            )}
+            <input className="input" placeholder="搜索样品号…" value={smpQuery} onChange={e=>setSmpQuery(e.target.value)}/>
+            {smpMatches.length>0 && (
+              <div className="card" style={{marginTop:4,maxHeight:180,overflow:'auto'}}>
+                {smpMatches.map((m:any)=>(
+                  <div key={m.id} style={{padding:'6px 10px',cursor:'pointer',fontSize:'var(--fs-sm)'}} onClick={()=>pickSource(m.id,m.sample_no)}>
+                    <span className="mono">{m.sample_no}</span>{m.host && <span className="muted"> · {m.host}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+            {!smpBusy && smpQuery.trim() && smpMatches.length===0 && <span className="muted" style={{fontSize:'var(--fs-xs)',marginTop:4}}>无匹配样品</span>}
           </div>
           <div className="label" style={{marginBottom:8}}>冻存管（{detail.tubes.length}）</div>
           <table className="table" style={{marginBottom:'var(--sp-5)'}}><thead><tr><th>介质</th><th>装管日期</th><th>状态</th><th>位置</th></tr></thead>
