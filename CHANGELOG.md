@@ -1,0 +1,77 @@
+# 更新日志 CHANGELOG
+
+本项目所有版本变更都在此记录（Keep a Changelog 风格，中文）。**约定：每次合入的改动都追加一条。** 版本号按阶段推进。
+
+格式：`新增 Added / 变更 Changed / 修复 Fixed / 待办 TODO`。
+
+---
+
+## 如何运行
+- 后端：`cd server && npm install && node src/index.js`（默认端口 7801；env `PLB_PORT`、`PLB_DB_PATH`）。首次自动建库并生成管理员 `admin/admin123`（请尽快改密）。
+- 前端：`cd client && npm install && npm run dev`（务必在 client 目录内启动，否则 /api 代理失效）。默认 5173。
+- 打印代理（装在接打印机的电脑）：`cd print-agent && npm install`，之后双击 `start-agent.bat` 或 `npm start`；配置见 `print-agent/agent.json`（参考 `agent.example.json`），BarTender/ZPL 用法见「系统设置 → 帮助说明」。
+- 测试：`cd server && npm test`。AI 接入：MCP(stdio `npx cccap-plb-mcp`)、`/mcp`(HTTP)、REST(`/api/ai/*`)、CLI(`plb`)，令牌在「系统设置 → AI 接入」发放。
+
+---
+
+## [Unreleased]
+### 待办 TODO
+- 地图**按国家填色(choropleth)**（在离线世界图上按国别样品数着色，需 code→国家名映射）。
+- 在线地图瓦片（Leaflet：OSM/CARTO 免 key + 天地图/HERE 免费 key，需客户端联网）。
+- 整体观感精修（需实机/截图核对）。
+- BarTender / 系统驱动打印的**真机联调**（用户环境）。
+
+---
+
+## [0.8.0] - 2026-10-14
+### 新增 Added
+- 变更记录文件 `CHANGELOG.md`（本文件）与"每次改动追加"的约定。
+### 修复 Fixed
+- 中文打印机名"乱码"经浏览器核实为**正常**（此前是 curl→python 在 Windows GBK 代码页下的显示假象，非产品 bug）。
+
+## [0.7.3] - 2026-10-14
+### 新增 Added
+- 打印代理改为**托盘常驻**：关窗口只最小化、不退出；单实例锁；断线自动重连 + 25s 心跳；`agent.json` 配置；`start-agent.bat` 一键启动 + 开机自启说明。
+- BarTender 渠道支持**任意数量模板**：`agent.json` `bartender.templates:[{name,btw,printer}]`；打印中心选 BarTender 后下拉挑具体模板；服务端下发**全字段 CSV** 供各 .btw 取用所需列。
+- 打印队列/状态面板：状态(待派发/已排队/完成/错误/已取消)、**逐行取消**、代理上线自动**补发**积压任务。
+### 修复 Fixed
+- 撤回会导致服务启动崩溃的全局 JSON 解析器；改为前端 `api()` 仅在带 body 时设 Content-Type（根治无 body 的 POST「取消/已读」400）。
+- 新增 `buildApp` 启动自检测试（防止"测试全绿但服务起不来"）。
+
+## [0.7.2] - 2026-10-14
+### 新增 Added
+- 系统设置新增**用户管理**（增/改角色/启用禁用/改密/删，仅 admin，强制保留至少一名管理员）。
+- 「帮助说明」标签页：集中打印/代理/BarTender+ZPL 配置、AI 接入、扫码、备份、角色、FAQ。
+- 样品/菌株列表**按筛选导出 xlsx**。
+- FTA 样品页**列表/卡片/地图三视图**；菌株台账**列表/卡片**视图。
+### 变更 Changed
+- echarts/xlsx/html5-qrcode 改**路由懒加载**：主包 2065KB → 169KB。
+- 标签设计器重构为**可视化 WYSIWYG 拖拽**（画布/拖动/缩放/属性面板/真机预览）。
+- 伪基因型（Failed/存疑/chk）匹配大小写不敏感；Excel 导入错误返回改 400。
+
+## [0.7.0] 阶段5 打印引擎
+### 新增 Added
+- 标签模板表/CRUD（admin+editor 可设计、全员共享）+ 预设。
+- 标签渲染：HTML(bwip-js 多码制 Code128/QR/DataMatrix/EAN/UPC…) 与 ZPL；真实数据预览。
+- 多代理注册/打印机列表/按模板渲染与传输路由；print-agent(Electron)。
+
+## [0.6.0] 阶段4 AI 接入
+### 新增 Added
+- 作用域令牌(仅 admin 管理)；REST AI 网关 `/api/ai/tools`+`/api/ai/invoke`（按角色：viewer 只读 / editor 录入·打印 / admin 迁移·导入）；`/mcp` HTTP(JSON-RPC)；`plb` CLI；MCP Server(stdio)；SKILL.md；设置页 AI 接入面板。所有 AI 调用进审计。
+
+## [0.5.0] 阶段3 分析与地图
+### 新增 Added
+- 统计接口(分桶/网格/多值基因型 json_each)；ECharts 主题图表 + KPI；离线世界地图 GPS 打点(按基因型着色、图例、缩放国家比例↔逐点)。
+
+## [0.4.0] 阶段2 晚疫病菌
+### 新增 Added
+- isolate/tube/subculture 表；位置树 storage_node CRUD；按菌株+介质周期的到期计算；传代产新管重置时钟；菌株台账/到期/位置可视化网格/标签打印。
+
+## [0.3.0] 阶段1 FTA 卡
+### 新增 Added
+- fta_batch/fta_return/fta_card/fta_sample 表；批次/回收/卡片/样品 CRUD、分页检索、DNA 五阶段(非实时补录)、按样品号结果导入(多值基因型合并、伪值→结果状态)。
+
+## [0.1.0 / 0.2.0] 阶段0 脚手架 + 设计系统基座
+### 新增 Added
+- Node+Fastify+node:sqlite(WAL)+JWT 后端；审计/字典/备份/上传/导入骨架/打印通道；React+Vite+TS 前端；设计系统(自托管 Inter/JetBrains Mono/Fraunces、亮暗+多 accent、纸纹、toast、组件)。
+- 测试与 `index.js` 解耦；修复测试库路径隔离、`node --test` Windows 兼容。
