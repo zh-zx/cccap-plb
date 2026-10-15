@@ -11,6 +11,7 @@
 - 前端：`cd client && npm install && npm run dev`（务必在 client 目录内启动，否则 /api 代理失效）。默认 5173。
 - 打印代理（装在接打印机的电脑）：`cd print-agent && npm install`，之后双击 `start-agent.bat` 或 `npm start`；配置见 `print-agent/agent.json`（参考 `agent.example.json`），BarTender/ZPL 用法见「系统设置 → 帮助说明」。
 - 测试：`cd server && npm test`。AI 接入：MCP(stdio `npx cccap-plb-mcp`)、`/mcp`(HTTP)、REST(`/api/ai/*`)、CLI(`plb`)，令牌在「系统设置 → AI 接入」发放。
+- 自动变更流水：`sh scripts/install-git-hooks.sh` 安装 git 钩子后，每次提交自动追加一行到 `CHANGELOG.log.md`；人工整理的版本记录仍在本文件。
 
 ---
 
@@ -21,6 +22,10 @@
 - BarTender / 系统驱动打印的**真机联调**（用户环境）。
 
 ---
+
+## [0.9.5] - 2026-10-15
+### 新增 Added: CHANGELOG 自动化流水（git post-commit 钩子）
+- 新增 `githooks/post-commit` + `scripts/install-git-hooks.sh`：安装后**每次提交自动**把 `时间 | 短哈希 | 提交信息` 追加到 `CHANGELOG.log.md`；人工整理的版本记录仍在本 CHANGELOG.md。
 
 ## [0.9.4] - 2026-10-15
 ### 新增 Added: 样品DNA保存位置改用位置树选择器; 样品↔菌株 可选关联的可视化选择(双向)

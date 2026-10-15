@@ -1,0 +1,8 @@
+#!/bin/sh
+# CCCAP-PLB 自动化变更日志 —— 每次提交后，自动追加一行到 CHANGELOG.log.md（机器可读流水）。
+# 说明：这是"自动记录"的流水；人类可读的版本记录仍在 CHANGELOG.md（按约定人工整理）。
+LOG="$(git rev-parse --show-toplevel)/CHANGELOG.log.md"
+d=$(date +'%Y-%m-%d %H:%M')
+h=$(git rev-parse --short HEAD)
+s=$(git log -1 --pretty=%s)
+printf -- '- %s | %s | %s\n' "$d" "$h" "$s" >> "$LOG"
