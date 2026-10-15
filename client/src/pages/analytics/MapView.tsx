@@ -8,10 +8,50 @@ type Th = ReturnType<typeof useChartTheme>;
 type Gen = { g: string; c: number };
 type CountryRow = { country: string; total: number; mix: number; lat: number; lng: number; genotypes: Gen[] };
 type PointRow = { lng: number; lat: number; country?: string | null; host?: string | null; result?: string | null; genotypes?: string[]; count?: number };
-type ViewSel = 'auto' | 'country' | 'point';
-type EffMode = 'country' | 'point';
+type ViewSel = 'auto' | 'country' | 'point' | 'choropleth';
+type EffMode = 'country' | 'point' | 'choropleth';
+type CountryCount = { k: string; c: number };
 
 const MAP_NAME = 'world';
+
+// 国别字典 code（server/src/db/schema.js 种子）→ public/world.json 的 feature 名。
+// 名字逐个读自 world.json 的 properties.name，勿凭记忆修改。易错项：
+//   韩国 = "Korea"（"Dem. Rep. Korea" 才是朝鲜）· 老挝 = "Lao PDR" · 格鲁吉亚 = "Georgia"
+// 注意：本离线底图无独立台湾（TW）要素（台湾岛并入 China 的 MultiPolygon），TW 故意不映射，
+// 避免把台湾样品数错误并入中国；未知 code 原样透传，ECharts 匹配不到就忽略（不崩）。
+const GEO_NAME: Record<string, string> = {
+  CN: 'China', JP: 'Japan', KR: 'Korea', KP: 'Dem. Rep. Korea', VN: 'Vietnam',
+  BD: 'Bangladesh', PK: 'Pakistan', KZ: 'Kazakhstan', KG: 'Kyrgyzstan', PH: 'Philippines',
+  NP: 'Nepal', BT: 'Bhutan', LA: 'Lao PDR', TH: 'Thailand', IDN: 'Indonesia',
+  GEO: 'Georgia', IND: 'India', UZ: 'Uzbekistan', MY: 'Malaysia', IR: 'Iran',
+  IQ: 'Iraq', KE: 'Kenya',
+};
+
+// ---- 颜色工具：给 visualMap 造 accent 连续色阶（亮/暗主题方向相反：低=淡，高=深/更亮）----
+function hexToRgb(hex: string): [number, number, number] | null {
+  const s = hex.trim();
+  const m6 = /^#?([0-9a-f]{6})$/i.exec(s);
+  if (m6) { const n = parseInt(m6[1], 16); return [n >> 16 & 255, n >> 8 & 255, n & 255]; }
+  const m3 = /^#?([0-9a-f]{3})$/i.exec(s);
+  if (m3) { const t = m3[1]; return [parseInt(t[0] + t[0], 16), parseInt(t[1] + t[1], 16), parseInt(t[2] + t[2], 16)]; }
+  return null;
+}
+function mixHex(a: string, b: string, t: number): string {
+  const A = hexToRgb(a), B = hexToRgb(b);
+  if (!A || !B) return a;
+  const c = [0, 1, 2].map(i => Math.round(A[i] + (B[i] - A[i]) * t));
+  return '#' + c.map(v => v.toString(16).padStart(2, '0')).join('');
+}
+function accentRamp(th: Th): string[] {
+  const pole = th.dark ? '#000000' : '#FFFFFF';    // 低端：淡出到白(亮主题) / 沉入黑(暗主题)
+  const high = th.dark ? '#FFFFFF' : '#000000';   // 高端：继续加深(亮主题) / 提亮(暗主题)
+  return [
+    mixHex(th.accent, pole, 0.78),
+    mixHex(th.accent, pole, 0.45),
+    th.accent,
+    mixHex(th.accent, high, 0.35),
+  ];
+}
 const MONO = "'JetBrains Mono', ui-monospace, monospace";
 const MIXED = '混合';      // 样品携带 >1 基因型
 const UNTESTED = '未测';   // 无基因型记录（服务端国家构成里也叫这个）
@@ -61,6 +101,7 @@ export default function MapView() {
   const [bucket, setBucket] = useState('');            // '' = 原始点位（仅点位模式生效）
   const [countries, setCountries] = useState<CountryRow[] | null>(null);
   const [points, setPoints] = useState<PointRow[] | null>(null);
+  const [byCountry, setByCountry] = useState<CountryCount[] | null>(null);   // 填色模式：/api/stats/map 的 by_country
   const [gridMode, setGridMode] = useState(false);
   const [pLoading, setPLoading] = useState(false);
   const [dictOrder, setDictOrder] = useState<string[]>([]);
@@ -68,6 +109,8 @@ export default function MapView() {
   const calibRef = useRef<number | null>(null);
 
   const mode: EffMode = viewSel === 'auto' ? autoMode : viewSel;
+  const viewRef = useRef<ViewSel>(viewSel);
+  viewRef.current = viewSel;   // georoam 回调里读最新视图，避免闭包过期
 
   // ---- 底图 + 实例 ----
   useEffect(() => {
@@ -102,6 +145,8 @@ export default function MapView() {
   // 再用 ECharts 同步写回 model 的 geo.zoom 校准（读不到就保留累加器；双击/触控等路径不带 zoom 时也能纠正）。
   function onGeoRoam(p: any) {
     if (syncingRef.current) return;
+    // 填色模式由 map series 自身的 roam 处理；geo 已隐藏，别让它的事件污染缩放累加器
+    if (viewRef.current === 'choropleth') return;
     if (p && typeof p.zoom === 'number' && p.zoom > 0) zoomRef.current = clampZoom(zoomRef.current * p.zoom);
     const z = zoomRef.current;
     setAutoMode(prev => nextMode(prev, z));
@@ -141,7 +186,7 @@ export default function MapView() {
   function pickView(v: ViewSel) {
     setViewSel(v);
     if (v === 'point') { setAutoMode('point'); syncZoom(Math.max(zoomRef.current, ZOOM_TO_POINTS)); }
-    else if (v === 'country') { setAutoMode('country'); syncZoom(1); }
+    else if (v === 'country' || v === 'choropleth') { setAutoMode('country'); syncZoom(1); }   // 填色=看全局，退回落差以保底图与色阶同尺度
     else setAutoMode(zoomRef.current >= ZOOM_TO_POINTS ? 'point' : 'country');
   }
 
@@ -151,6 +196,13 @@ export default function MapView() {
     if (!ready) return;
     api('/api/stats/map?group=country').then(d => setCountries(d.countries || [])).catch(e => setErr(e?.message || '加载失败'));
   }, [ready]);
+  // 填色模式的按国计数（by_country: [{k:code,c:count}]）；成功后常驻，失败可重试
+  useEffect(() => {
+    if (!ready || mode !== 'choropleth' || byCountry) return;
+    let alive = true;
+    api('/api/stats/map').then(d => { if (alive) setByCountry(d.by_country || []); }).catch(e => { if (alive) setErr(e?.message || '加载失败'); });
+    return () => { alive = false; };
+  }, [ready, mode, byCountry]);
   useEffect(() => {
     if (!ready || mode !== 'point') return;
     const hit = cacheRef.current[bucket];
@@ -206,7 +258,7 @@ export default function MapView() {
   }
 
   // ---- 渲染 ----
-  useEffect(() => { if (ready) render(); }, [th, mode, dim, gridMode, present, countries, points, ready]);
+  useEffect(() => { if (ready) render(); }, [th, mode, dim, gridMode, present, countries, points, byCountry, ready]);
 
   function swatch(key: string): CSSProperties {
     if (key === MIXED) return { ...swBase, background: MIXED_STRIPE };
@@ -230,7 +282,36 @@ export default function MapView() {
     };
 
     let series: any;
-    if (mode === 'country') {
+    let visualMap: any = [];
+    if (mode === 'choropleth') {
+      // 离线 choropleth：countryCode → world.json feature 名；未收录 code 原样透传（匹配不到即忽略）
+      const rows = byCountry || [];
+      const maxC = Math.max(2, ...rows.map(r => r.c));
+      const sumC = rows.reduce((s, r) => s + r.c, 0) || 1;
+      series = {
+        type: 'map', map: MAP_NAME, roam: true, zlevel: 2, selectedMode: false,
+        itemStyle: { areaColor: th.dark ? '#161A15' : '#ECEAE0', borderColor: th.border, borderWidth: 0.8 },
+        emphasis: {
+          itemStyle: { areaColor: mixHex(th.accent, '#FFFFFF', 0.22), borderColor: th.accent, borderWidth: 1.4 },
+          label: { show: false },
+        },
+        data: rows.map(r => ({ name: GEO_NAME[r.k] || r.k, value: r.c })),
+      };
+      visualMap = [{
+        type: 'continuous', seriesIndex: 0, min: 1, max: maxC,
+        left: 16, bottom: 18, itemWidth: 12, itemHeight: 110,
+        text: ['多', '少'], calculable: false,
+        textStyle: { color: th.dim, fontFamily: MONO, fontSize: 11 },
+        inRange: { color: accentRamp(th) },
+      }];
+      tt.formatter = (p: any) => {
+        const c = Number(p.value);
+        const line = Number.isFinite(c)
+          ? `<div><b>${c}</b> 个样品 <span style="color:${th.dim}">· 占已定位样品 ${Math.round(c / sumC * 100)}%</span></div>`
+          : `<div style="color:${th.dim}">暂无样品</div>`;
+        return `<div style="min-width:150px">${head}<div style="font-size:13px;font-weight:700;margin-bottom:4px">${p.name}</div>${line}</div>`;
+      };
+    } else if (mode === 'country') {
       const data = (countries || []).map(c => {
         const top = c.genotypes[0]?.g || UNTESTED;
         return { name: c.country, value: [c.lng, c.lat], row: c, itemStyle: top === UNTESTED ? genotypeStyle(UNTESTED) : { color: colorOf(top), opacity: 0.9 } };
@@ -276,11 +357,13 @@ export default function MapView() {
       geo: {
         // 刻意不传 zoom/center：合并式 setOption 只覆盖给出的键，漫游(缩放/平移)状态得以保留
         map: MAP_NAME, name: MAP_NAME, roam: true,
+        show: mode !== 'choropleth',   // 填色模式底图由 map series 自绘（避免两层世界叠加）
         itemStyle: { areaColor: th.dark ? '#161A15' : '#ECEAE0', borderColor: th.border },
         emphasis: { disabled: true },
       },
+      visualMap,
       series: [series],
-    }, { replaceMerge: ['series'] });
+    }, { replaceMerge: ['series', 'visualMap'] });
   }
 
   const legendKeys = present.codes.slice(0, LEGEND_CAP);
@@ -309,11 +392,11 @@ export default function MapView() {
     <div>
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 'var(--sp-4)', flexWrap: 'wrap' }}>
         <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-pill)', overflow: 'hidden', background: 'var(--surface)' }}>
-          {(['auto', 'country', 'point'] as ViewSel[]).map(v => {
+          {(['auto', 'country', 'point', 'choropleth'] as ViewSel[]).map(v => {
             const on = viewSel === v;
-            const derived = v === 'auto' && on ? `自动 · ${mode === 'point' ? '点位' : '国家'}（${zoomLabel.toFixed(1)}×）` : v === 'country' ? '国家' : v === 'point' ? '点位' : '自动';
+            const derived = v === 'auto' && on ? `自动 · ${mode === 'point' ? '点位' : '国家'}（${zoomLabel.toFixed(1)}×）` : v === 'country' ? '国家' : v === 'point' ? '点位' : v === 'choropleth' ? '按国家填色' : '自动';
             return (
-              <button key={v} onClick={() => pickView(v)} title="视图模式：国家=按国别基因型比例气泡；点位=逐样品基因型着色；自动=随缩放切换"
+              <button key={v} onClick={() => pickView(v)} title="视图模式：国家=按国别基因型比例气泡；点位=逐样品基因型着色；按国家填色=按国别样品数给离线世界图着色(choropleth)；自动=随缩放切换"
                 style={{ font: 'inherit', fontSize: 'var(--fs-sm)', cursor: 'pointer', padding: '5px 14px', borderRadius: 0, border: 'none', background: on ? 'var(--accent)' : 'transparent', color: on ? 'var(--accent-contrast)' : 'var(--text-dim)' }}>
                 {derived}
               </button>
@@ -329,7 +412,9 @@ export default function MapView() {
         <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
           {pLoading ? '点位加载中…' : mode === 'country'
             ? `国家模式 · ${nCountries} 国 / ${nSamples} 样品（缩放 ≥ ${ZOOM_TO_POINTS}× 自动转点位）`
-            : `点位模式 · ${(points || []).length} 个点位 · 缩放 ${zoomLabel.toFixed(1)}×`}
+            : mode === 'choropleth'
+              ? `填色模式 · ${byCountry ? `${byCountry.length} 国 / ${byCountry.reduce((s, r) => s + r.c, 0)} 样品（按国别计数）` : '数据加载中…'}`
+              : `点位模式 · ${(points || []).length} 个点位 · 缩放 ${zoomLabel.toFixed(1)}×`}
         </div>
       </div>
 
@@ -338,8 +423,8 @@ export default function MapView() {
       <div className="card card-pad" style={{ position: 'relative', overflow: 'hidden' }}>
         <div ref={el} style={{ width: '100%', height: '62vh', minHeight: 420 }} />
         {!ready && <div className="skeleton" style={{ height: '62vh' }} />}
-        {/* 角图例：仅列出当前数据里出现的基因型 */}
-        {LEG_ROWS.length > 0 && (
+        {/* 角图例：仅列出当前数据里出现的基因型；填色模式改用 visualMap，不显示 */}
+        {mode !== 'choropleth' && LEG_ROWS.length > 0 && (
           <div className="card" style={{ position: 'absolute', left: 14, bottom: 14, maxWidth: 230, maxHeight: '46%', overflow: 'auto', padding: '10px 12px', boxShadow: 'var(--shadow-2)', background: 'var(--surface)' }}>
             <div className="label" style={{ marginBottom: 6 }}>
               {dim === 'result' && mode === 'point' ? '结果图例' : `基因型图例${present.codes.length > LEGEND_CAP ? `（${present.codes.length}）` : ''}`}

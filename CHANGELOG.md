@@ -16,12 +16,16 @@
 
 ## [Unreleased]
 ### 待办 TODO
-- 地图**按国家填色(choropleth)**（在离线世界图上按国别样品数着色，需 code→国家名映射）。
 - 在线地图瓦片（Leaflet：OSM/CARTO 免 key + 天地图/HERE 免费 key，需客户端联网）。
 - 整体观感精修（需实机/截图核对）。
 - BarTender / 系统驱动打印的**真机联调**（用户环境）。
 
 ---
+
+## [0.9.0] - 2026-10-15
+### 新增 Added: 地图"按国家填色"模式（离线 choropleth，按国别样品数着色 + visualMap 图例）
+- 地图视图切换新增「按国家填色」：`world.json` 离线底图上按国别样品数连续色阶着色（accent 色阶 + visualMap 图例 + 悬浮计数）。
+- code→feature 名映射按 world.json 实测（韩国=Korea、老挝=Lao PDR、格鲁吉亚=Georgia 等）；未知 code 忽略不崩。
 
 ## [0.8.0] - 2026-10-14
 ### 新增 Added
