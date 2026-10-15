@@ -46,6 +46,36 @@ test('菌株台账+建管+传代(产新管/更时钟)+到期计算', async () =>
   assert.ok(Array.isArray(dueList.rows));
 });
 
+test('操作归属：operator 取自登录用户(忽略客户端)；kind 记录；操作记录列表', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const isoRoutes = (await import('../src/routes/isolates.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(isoRoutes); });
+  const tok = await makeUserAndToken(app, { username: 'op1', role: 'editor' });
+  const H = { authorization: `Bearer ${tok}`, 'content-type': 'application/json' };
+  const iso = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'OP-01', country: 'CN' } })).json();
+  // 客户端伪造 operator 应被忽略；kind='tube' 应落库
+  const sc = await app.inject({ method: 'POST', url: `/api/isolates/${iso.id}/subcultures`, headers: H, payload: { operator: '伪造操作人', kind: 'tube', return_date: '2025-03-01', medium: 'water' } });
+  assert.equal(sc.statusCode, 200);
+  const ev = (await app.inject({ url: `/api/isolates/${iso.id}`, headers: H })).json().events[0];
+  assert.equal(ev.operator, 'op1');   // = display_name（helper 中 = username）
+  assert.equal(ev.kind, 'tube');
+  // kind 缺省 → 'plate'
+  await app.inject({ method: 'POST', url: `/api/isolates/${iso.id}/subcultures`, headers: H, payload: { activation_date: '2025-04-01', result: '成功' } });
+  const ev2 = (await app.inject({ url: `/api/isolates/${iso.id}`, headers: H })).json().events[0];
+  assert.equal(ev2.kind, 'plate');
+  // 操作记录列表：含 isolate_no
+  const list = (await app.inject({ url: '/api/isolate-events', headers: H })).json();
+  assert.equal(list.rows.length, 2);
+  assert.equal(list.rows[0].isolate_no, 'OP-01');
+  assert.equal(list.rows[0].operator, 'op1');
+  assert.ok(['plate', 'tube'].includes(list.rows[0].kind));
+  // operator 过滤
+  const f = (await app.inject({ url: '/api/isolate-events?operator=op1', headers: H })).json();
+  assert.equal(f.rows.length, 2);
+  const f0 = (await app.inject({ url: '/api/isolate-events?operator=nobody', headers: H })).json();
+  assert.equal(f0.rows.length, 0);
+});
+
 test('菌株批量编辑：白名单字段按 id 批量更新；viewer 403', async () => {
   const authRoutes = (await import('../src/routes/auth.js')).default;
   const isoRoutes = (await import('../src/routes/isolates.js')).default;

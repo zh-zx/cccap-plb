@@ -121,6 +121,10 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_tube_isolate ON tube(isolate_id);
     CREATE INDEX IF NOT EXISTS idx_sc_isolate ON subculture_event(isolate_id);
   `);
+  // subculture_event 扩展列（幂等）：kind = 操作类型 'plate'(转平板/活化) | 'tube'(转冻存管保存)
+  for (const [col, ddl] of [['kind', 'TEXT']]) {
+    try { db.exec(`ALTER TABLE subculture_event ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ }
+  }
   // label_template 扩展列（幂等）
   for (const [col, ddl] of [
     ['shape', "TEXT DEFAULT 'rect'"], ['dpi', 'INTEGER DEFAULT 203'], ['output_kind', "TEXT DEFAULT 'html'"],

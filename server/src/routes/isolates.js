@@ -74,14 +74,27 @@ export default async function isolatesRoutes(fastify) {
   fastify.post('/api/isolates/:id/subcultures', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const d = req.body; const iid = req.params.id; const eid = uuid(); let tubeId = null;
     const clock = d.return_date || d.activation_date;
+    // 操作人一律归属登录用户（忽略客户端传入的 operator）
+    const operator = req.user.display_name || req.user.username;
+    const kind = d.kind === 'tube' ? 'tube' : 'plate';
     tx(() => {
       if (d.new_tube) { tubeId = uuid(); run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
         [tubeId, iid, d.new_tube.storage_node_id || null, d.new_tube.medium || d.medium || 'water', d.new_tube.filled_date || clock || null, '在存']); }
-      run('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,result,return_date,new_tube_id,medium,note,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)',
-        [eid, iid, d.operator || null, d.activation_date || null, d.result || null, d.return_date || null, tubeId, d.medium || null, d.note || null, req.user.id]);
+      run('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,result,return_date,new_tube_id,medium,note,created_by,kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+        [eid, iid, operator, d.activation_date || null, d.result || null, d.return_date || null, tubeId, d.medium || null, d.note || null, req.user.id, kind]);
       run('UPDATE isolate SET last_activation_date=? WHERE id=?', [clock, iid]);
     });
-    writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req, after: { isolate_id: iid, activation_date: d.activation_date, result: d.result } });
+    writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req, after: { isolate_id: iid, kind, activation_date: d.activation_date, result: d.result } });
     return { id: eid, tubeId };
+  });
+  // 操作记录：最近传代事件（转平板/转冻存管），联表取菌株号，供「操作记录」页与管理员核查
+  fastify.get('/api/isolate-events', { preHandler: [authMiddleware] }, async (req) => {
+    const { limit = 100, operator } = req.query;
+    const conds = [], params = [];
+    if (operator) { conds.push('e.operator LIKE ?'); params.push(like(operator)); }
+    const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+    const rows = all(`SELECT e.id, i.isolate_no AS isolate_no, e.kind, e.operator, e.activation_date, e.return_date, e.result, e.medium, e.created_at
+      FROM subculture_event e LEFT JOIN isolate i ON i.id = e.isolate_id ${where} ORDER BY e.created_at DESC LIMIT ?`, [...params, +limit]);
+    return { rows };
   });
 }
