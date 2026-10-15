@@ -14,16 +14,17 @@ const AnalyticsHub = lazy(() => import('./pages/analytics/AnalyticsHub'));
 const PrintHub = lazy(() => import('./pages/print/PrintHub'));
 import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
-import { ACCENTS, getMode, getAccent, setMode, setAccent } from './theme';
-import type { Accent } from './theme';
+import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, loadThemeAccentFromServer } from './theme';
+import type { PresetAccent } from './theme';
 
-const ACCENT_HEX: Record<Accent, string> = {
+const ACCENT_HEX: Record<PresetAccent, string> = {
   moss: '#2F7A3A', ocean: '#1F6F78', amber: '#B5651D', plum: '#6B2E5E', graphite: '#3A3F44',
 };
 
 function ThemeControls() {
   const [mode, setM] = useState(getMode());
   const [accent, setA] = useState(getAccent());
+  const customHex = getCustomAccent();
   const Dark = mode === 'dark';
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -36,6 +37,14 @@ function ThemeControls() {
               border: accent === a.id ? '2px solid var(--text)' : '2px solid transparent',
               boxShadow: '0 0 0 1px var(--border-strong) inset' }} />
         ))}
+        {customHex && (
+          <button title="自定义" aria-label="自定义"
+            onClick={() => { setAccent('custom'); setA('custom'); }}
+            style={{ width: 16, height: 16, borderRadius: '50%', cursor: 'pointer', padding: 0,
+              background: customHex,
+              border: accent === 'custom' ? '2px solid var(--text)' : '2px solid transparent',
+              boxShadow: '0 0 0 1px var(--border-strong) inset' }} />
+        )}
       </div>
       <button className="btn btn-ghost btn-sm"
         onClick={() => { const m = Dark ? 'light' : 'dark'; setMode(m); setM(m); }}>
@@ -67,7 +76,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [route, setRoute] = useState(location.hash || '#/dashboard');
   useEffect(() => { const h = () => setRoute(location.hash || '#/dashboard'); addEventListener('hashchange', h); return () => removeEventListener('hashchange', h); }, []);
-  useEffect(() => { (async () => { if (!getToken()) { setLoading(false); return; } try { const r = await api('/api/auth/me'); setUser(r.user); } catch {} setLoading(false); })(); }, []);
+  useEffect(() => { (async () => { if (!getToken()) { setLoading(false); return; } try { const r = await api('/api/auth/me'); setUser(r.user); await loadThemeAccentFromServer(); } catch {} setLoading(false); })(); }, []);
 
   if (loading) return <div className="skeleton" style={{ height: '100vh', borderRadius: 0 }} />;
   if (!user) return <Login onOk={setUser} />;

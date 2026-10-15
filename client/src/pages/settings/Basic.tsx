@@ -3,11 +3,11 @@ import { Copy, RefreshCw, HardDriveDownload, Sun, Moon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { api } from '../../api';
 import { EmptyState, toast } from '../../components/ui';
-import { ACCENTS, getMode, getAccent, setMode, setAccent } from '../../theme';
-import type { Accent } from '../../theme';
+import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, setCustomAccent, apply } from '../../theme';
+import type { PresetAccent } from '../../theme';
 import { copyText } from './shared';
 
-const ACCENT_HEX: Record<Accent, string> = {
+const ACCENT_HEX: Record<PresetAccent, string> = {
   moss: '#2F7A3A', ocean: '#1F6F78', amber: '#B5651D', plum: '#6B2E5E', graphite: '#3A3F44',
 };
 
@@ -48,6 +48,7 @@ function Section({ eyebrow, title, actions, children }: { eyebrow: string; title
 function ThemeRow() {
   const [mode, setM] = useState(getMode());
   const [accent, setA] = useState(getAccent());
+  const customHex = getCustomAccent();
   const dark = mode === 'dark';
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
@@ -60,11 +61,59 @@ function ThemeRow() {
               border: accent === a.id ? '2px solid var(--text)' : '2px solid transparent',
               boxShadow: '0 0 0 1px var(--border-strong) inset' }} />
         ))}
+        {customHex && (
+          <button title="自定义" aria-label="自定义"
+            onClick={() => { setAccent('custom'); setA('custom'); }}
+            style={{ width: 22, height: 22, borderRadius: '50%', cursor: 'pointer', padding: 0,
+              background: customHex,
+              border: accent === 'custom' ? '2px solid var(--text)' : '2px solid transparent',
+              boxShadow: '0 0 0 1px var(--border-strong) inset' }} />
+        )}
       </div>
       <button className="btn btn-ghost btn-sm" onClick={() => { const m = dark ? 'light' : 'dark'; setMode(m); setM(m); }}>
         {dark ? <Moon size={15} /> : <Sun size={15} />} {dark ? '暗色' : '亮色'}
       </button>
       <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>改了立刻生效，仅保存在这台设备。</span>
+    </div>
+  );
+}
+
+/* 自定义主色（服务端共享，仅管理员可改；保存后所有人色板出现第 6 档「自定义」） */
+function CustomAccentBlock() {
+  const [hex, setHex] = useState(getCustomAccent() || '#2F7A3A');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await api('/api/settings/theme');
+        setCustomAccent(r.custom_accent || '');
+        apply();
+        if (r.custom_accent) setHex(r.custom_accent);
+      } catch { /* 读取失败保留本地值 */ }
+    })();
+  }, []);
+
+  async function save(value: string) {
+    setSaving(true);
+    try {
+      await api('/api/settings/theme', { method: 'PUT', body: JSON.stringify({ custom_accent: value }) });
+      setCustomAccent(value);
+      apply();
+      toast(value ? '已保存自定义主色' : '已清除自定义主色', 'ok');
+    } catch (e) { toast((e as Error).message || '保存失败', 'danger'); }
+    finally { setSaving(false); }
+  }
+
+  const safeHex = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#2F7A3A';
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
+      <input type="color" value={safeHex} onChange={e => setHex(e.target.value)} aria-label="自定义主色"
+        style={{ width: 46, height: 30, padding: 2, border: '1px solid var(--border-strong)', borderRadius: 7, background: 'var(--surface)', cursor: 'pointer' }} />
+      <span className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{safeHex}</span>
+      <button className="btn btn-primary btn-sm" disabled={saving} onClick={() => save(safeHex)}>{saving ? '保存中…' : '保存'}</button>
+      <button className="btn btn-ghost btn-sm" disabled={saving} onClick={() => save('')}>清除</button>
+      <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>保存后，所有人可在右上角色板选用「自定义」。</span>
     </div>
   );
 }
@@ -135,6 +184,14 @@ export default function Basic() {
       {/* 界面主题 */}
       <Section eyebrow="外观" title="界面主题">
         <ThemeRow />
+      </Section>
+
+      {/* 自定义主色（服务端共享） */}
+      <Section eyebrow="外观" title="自定义主色">
+        <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7, marginBottom: 'var(--sp-4)' }}>
+          管理员设置一个全站共享的主色（服务端保存，全员可用）；亮/暗色会自动派生深浅变体。
+        </div>
+        <CustomAccentBlock />
       </Section>
 
       {/* 打印令牌（后端设置，此处仅说明） */}
