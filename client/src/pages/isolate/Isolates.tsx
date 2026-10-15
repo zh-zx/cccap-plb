@@ -28,6 +28,8 @@ export default function Isolates() {
   const [smpQuery,setSmpQuery]=useState(''); const [smpMatches,setSmpMatches]=useState<any[]>([]);
   const [smpBusy,setSmpBusy]=useState(false); const [srcLabel,setSrcLabel]=useState('');
   const [editMode,setEditMode]=useState(false); const [editForm,setEditForm]=useState<any>({}); const [editSaving,setEditSaving]=useState(false);
+  const [selected,setSelected]=useState<Set<string>>(new Set());
+  const [batchOpen,setBatchOpen]=useState(false); const [batchField,setBatchField]=useState('country'); const [batchValue,setBatchValue]=useState(''); const [batchSaving,setBatchSaving]=useState(false);
 
   async function load(){ const r=await api('/api/isolates'+qs({q,country,limit:size,offset:(page-1)*size})); setRows(r.rows); setTotal(r.total); }
   async function loadCards(){ const r=await api('/api/isolates'+qs({q,country,limit:200,offset:0})); setCardRows(r.rows); }
@@ -47,6 +49,21 @@ export default function Isolates() {
       await load(); if(view==='card') loadCards(); toast('已保存','ok');
     }catch(e:any){ toast(e.message||'保存失败','danger'); }
     finally{ setEditSaving(false); }
+  }
+  // ── 批量选择 + 批量编辑 ──
+  const pageIds = rows.map((r:any)=>r.id);
+  const allSel = pageIds.length>0 && pageIds.every((id:string)=>selected.has(id));
+  function toggleSel(id:string){ setSelected(s=>{ const n=new Set(s); n.has(id)?n.delete(id):n.add(id); return n; }); }
+  function toggleAll(){ setSelected(s=>{ const n=new Set(s); if(pageIds.every((id:string)=>n.has(id))) pageIds.forEach((id:string)=>n.delete(id)); else pageIds.forEach((id:string)=>n.add(id)); return n; }); }
+  function openBatch(){ setBatchField('country'); setBatchValue(''); setBatchOpen(true); }
+  async function saveBatch(){
+    setBatchSaving(true);
+    try{
+      const r=await api('/api/isolates/batch',{method:'POST',body:JSON.stringify({ ids:[...selected], patch:{ [batchField]:batchValue } })});
+      toast(`已更新 ${r.updated} 条`,'ok'); setBatchOpen(false); setSelected(new Set());
+      await load(); if(view==='card') loadCards();
+    }catch(e:any){ toast(e.message||'批量更新失败','danger'); }
+    finally{ setBatchSaving(false); }
   }
   async function pickSource(id:string,label:string){ await api(`/api/isolates/${detail.isolate.id}`,{method:'PATCH',body:JSON.stringify({source_sample_id:id||null})}); const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); setSrcLabel(label); setSmpQuery(''); setSmpMatches([]); }
   useEffect(()=>{
@@ -92,20 +109,22 @@ export default function Isolates() {
         <select className="select" style={{width:140}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">国别 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
         <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
         <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配菌株（Excel）" onClick={exportXlsx}><Download size={16}/>导出</button>
+        {selected.size>0 && <button className="btn btn-primary btn-sm" title="批量修改所选菌株字段" onClick={openBatch}>批量编辑({selected.size})</button>}
         {view==='card' && <span className="muted" style={{fontSize:'var(--fs-sm)'}}>共 {total} 条{cardRows.length<total?` · 显示前 ${cardRows.length} 条`:''}</span>}
         <button className="btn btn-primary" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
       </div>
       {view==='list' && <>
       <div className="card" style={{overflow:'auto'}}>
-        <table className="table"><thead><tr><th>菌株号</th><th>分离年</th><th>国别</th><th>地区</th><th>寄主</th><th>最近活化</th><th>到期</th></tr></thead>
+        <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th>分离年</th><th>国别</th><th>地区</th><th>寄主</th><th>最近活化</th><th>到期</th></tr></thead>
         <tbody>{rows.map(iso=>(
           <tr key={iso.id} style={{cursor:'pointer'}} onClick={()=>openIso(iso)}>
+            <td onClick={e=>e.stopPropagation()}><input type="checkbox" checked={selected.has(iso.id)} onChange={()=>toggleSel(iso.id)}/></td>
             <td className="mono" style={{fontWeight:600}}>{iso.isolate_no}</td>
             <td className="num">{iso.isolation_year||'—'}</td><td className="mono">{iso.country||'—'}</td>
             <td>{iso.region||'—'}</td><td>{iso.host||'—'}</td><td className="num">{iso.last_activation_date||'—'}</td>
             <td><span className="muted" style={{fontSize:'var(--fs-xs)'}}>打开详情查看到期</span></td>
           </tr> ))}
-        {rows.length===0 && <tr><td colSpan={7}><EmptyState title="还没有菌株" hint="点“+ 新菌株”录入，或等待历史导入"/></td></tr>}</tbody></table>
+        {rows.length===0 && <tr><td colSpan={8}><EmptyState title="还没有菌株" hint="点“+ 新菌株”录入，或等待历史导入"/></td></tr>}</tbody></table>
       </div>
       <Pagination page={page} size={size} total={total} onPage={setPage}/>
       </>}
@@ -205,6 +224,30 @@ export default function Isolates() {
           <div className="field"><span className="label">介质</span><select className="select" value={sc.medium} onChange={cs('medium')}>{(dict.medium||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
           <div className="field"><span className="label">新管位置</span><select className="select" value={sc.new_tube.storage_node_id} onChange={e=>setSc((s:any)=>({...s,new_tube:{...s.new_tube,storage_node_id:e.target.value}}))}><option value="">选择位置…</option>{locs.map(l=><option key={l.id} value={l.id}>{l.label}</option>)}</select></div>
           <div style={{gridColumn:'1/-1'}} className="field"><span className="label">备注</span><input className="input" value={sc.note} onChange={cs('note')}/></div>
+        </div>
+      </Modal>
+
+      <Modal open={batchOpen} onClose={()=>setBatchOpen(false)} title={`批量编辑（${selected.size} 条）`}
+        footer={<><button className="btn btn-ghost" onClick={()=>setBatchOpen(false)} disabled={batchSaving}>取消</button><button className="btn btn-primary" onClick={saveBatch} disabled={batchSaving}>{batchSaving?'保存中…':'保存'}</button></>}>
+        <div style={{display:'grid',gap:'var(--sp-4)'}}>
+          <div className="field"><span className="label">字段</span>
+            <select className="select" value={batchField} onChange={e=>{setBatchField(e.target.value); setBatchValue('');}}>
+              <option value="country">国别</option>
+              <option value="host">寄主</option>
+              <option value="region">地区</option>
+              <option value="isolation_year">分离年份</option>
+            </select>
+          </div>
+          <div className="field"><span className="label">值</span>
+            {batchField==='country' ? (
+              <select className="select" value={batchValue} onChange={e=>setBatchValue(e.target.value)}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select>
+            ) : batchField==='host' ? (
+              <select className="select" value={batchValue} onChange={e=>setBatchValue(e.target.value)}><option value="">选择…</option>{(dict.host||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+            ) : (
+              <input className="input" value={batchValue} onChange={e=>setBatchValue(e.target.value)} placeholder={batchField==='isolation_year'?'如 2023':'地区名称'}/>
+            )}
+          </div>
+          <div className="muted" style={{fontSize:'var(--fs-xs)'}}>将把所选 {selected.size} 条菌株的该字段统一改为上面的值。</div>
         </div>
       </Modal>
 

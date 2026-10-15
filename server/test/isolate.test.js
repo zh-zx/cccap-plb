@@ -46,6 +46,26 @@ test('菌株台账+建管+传代(产新管/更时钟)+到期计算', async () =>
   assert.ok(Array.isArray(dueList.rows));
 });
 
+test('菌株批量编辑：白名单字段按 id 批量更新；viewer 403', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const isoRoutes = (await import('../src/routes/isolates.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(isoRoutes); });
+  const tok = await makeUserAndToken(app);
+  const H = { authorization: `Bearer ${tok}`, 'content-type': 'application/json' };
+  const a = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'B-01', country: 'CN' } })).json();
+  const b = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'B-02', country: 'CN' } })).json();
+  const r = (await app.inject({ method: 'POST', url: '/api/isolates/batch', headers: H, payload: { ids: [a.id, b.id], patch: { country: 'JP', note: 'ignored' } } })).json();
+  assert.equal(r.updated, 2);
+  const ga = (await app.inject({ url: `/api/isolates/${a.id}`, headers: H })).json();
+  const gb = (await app.inject({ url: `/api/isolates/${b.id}`, headers: H })).json();
+  assert.equal(ga.isolate.country, 'JP'); assert.equal(gb.isolate.country, 'JP');
+  assert.equal(ga.isolate.note, null);   // note 不在白名单，未被修改
+  // 只读角色 → 403
+  const vtok = await makeUserAndToken(app, { username: 'viewer1', role: 'viewer' });
+  const rv = await app.inject({ method: 'POST', url: '/api/isolates/batch', headers: { authorization: `Bearer ${vtok}`, 'content-type': 'application/json' }, payload: { ids: [a.id], patch: { country: 'US' } } });
+  assert.equal(rv.statusCode, 403);
+});
+
 test('位置网格：box→cells 带占用与逾期；device→tiles', async () => {
   const authRoutes = (await import('../src/routes/auth.js')).default;
   const locRoutes = (await import('../src/routes/locations.js')).default;

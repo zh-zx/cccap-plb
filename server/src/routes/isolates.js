@@ -45,6 +45,21 @@ export default async function isolatesRoutes(fastify) {
     if (cols.length) run(`UPDATE isolate SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
     return { isolate: get('SELECT * FROM isolate WHERE id=?', [req.params.id]) };
   });
+  // 批量编辑：仅白名单字段，同一事务内按 id 逐条更新
+  fastify.post('/api/isolates/batch', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(x => typeof x === 'string' && x) : [];
+    const patch = req.body?.patch || {};
+    const fields = ['isolation_year','country','region','host'].filter(k => k in patch);
+    if (!ids.length || !fields.length) return { updated: 0 };
+    const setSql = `UPDATE isolate SET ${fields.map(f => `${f}=?`).join(',')} WHERE id=?`;
+    let updated = 0;
+    tx(({ run: tRun }) => {
+      for (const id of ids) updated += tRun(setSql, [...fields.map(f => patch[f] ?? null), id]).changes;
+    });
+    writeAudit({ table: 'isolate', recordId: ids.join(','), action: 'BATCH_UPDATE', req,
+      after: { ids, patch: Object.fromEntries(fields.map(f => [f, patch[f] ?? null])) } });
+    return { updated };
+  });
   fastify.post('/api/isolates/:id/tubes', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const d = req.body; const id = uuid();
     run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status,note) VALUES (?,?,?,?,?,?,?)',

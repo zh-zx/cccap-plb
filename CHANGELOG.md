@@ -23,6 +23,14 @@
 
 ---
 
+## [0.9.8] - 2026-10-15
+### 变更/新增
+- 清理历史迁移残留的传代历史：新增 `scripts/cleanup-migrated.mjs`（Node + `node:sqlite`，honor `PLB_DB_PATH`、`busy_timeout=5000`；先打印命中数再删除）。删除 note 含迁移标记或操作人为飞书「用户xxxxx」的 `subculture_event`（仅删迁移/垃圾行，不触碰真实事件；到期时钟在 `isolate.last_activation_date`，不受影响）。对 live 库执行：1808 → 0 条；菌株详情无事件、`last_activation_date` 不变。
+- 菌株可编辑：`client/src/pages/isolate/Isolates.tsx` 详情抽屉新增「编辑」（分离年份/国别/地区/寄主/备注）→ `PATCH /api/isolates/:id` → toast + 刷新详情与列表；含 编辑/保存/取消 状态。
+- 菌株批量编辑：后端新增 `POST /api/isolates/batch`（body `{ids,patch}`，仅白名单字段 isolation_year/country/region/host，单事务逐条更新 + 审计，返回 `{updated}`；viewer 403），补 `server/test/isolate.test.js` 用例；前端列表新增 行/全选 复选框 + 「批量编辑(N)」→ 字段选择 + 取值 → 批量提交 → toast + 刷新 + 清空选择。
+
+---
+
 ## [0.9.7] - 2026-10-15
 ### 新增 Added: 备份导入/导出(下载快照/备份下载 + 上传恢复,重启安全应用并自动留底)
 - 后端新增 `server/src/services/restore.js`：阶段式恢复（`stageRestore` 校验 SQLite 魔数→落盘待恢复标记，不改当前库；`applyPendingRestore` 在启动 `initDb()` 之前执行真正的文件替换——先给当前库留底到 `backups/pre-restore-*.db`，再覆盖库文件、清 `-wal/-shm`、删标记）。库路径与 `connection.js` 一致（honor `PLB_DB_PATH`）。
