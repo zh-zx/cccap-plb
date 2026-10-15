@@ -113,7 +113,7 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
 .btn{ display:inline-flex; align-items:center; justify-content:center; gap:8px;
   font-family:var(--font-ui); font-size:var(--fs-md); font-weight:600; border-radius:var(--radius-sm);
   padding:9px 16px; border:1px solid transparent; cursor:pointer; background:transparent; color:var(--text);
-  white-space:nowrap; transition:transform var(--t-fast) var(--ease), background var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease), border-color var(--t-base) var(--ease), color var(--t-base) var(--ease); }
+  white-space:nowrap; transition:transform var(--t-base) var(--ease), background var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease), border-color var(--t-base) var(--ease), color var(--t-base) var(--ease); }
 .btn:active{ transform:translateY(1px); }
 .btn:disabled{ opacity:.5; cursor:not-allowed; transform:none; }
 .btn-primary{ background:var(--accent); color:var(--accent-contrast); box-shadow:var(--shadow-1); }
@@ -195,21 +195,44 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
 .skeleton{ background:linear-gradient(90deg,var(--ash-200) 25%,var(--ash-100) 37%,var(--ash-200) 63%);
   background-size:400% 100%; animation:shimmer 1.4s var(--ease) infinite; border-radius:var(--radius-sm); }
 [data-theme="dark"] .skeleton{ background:linear-gradient(90deg,#1B2019 25%,#2B3022 37%,#1B2019 63%); background-size:400% 100%; }
+/* =========================================================================
+   动效系统 — 单一来源 (canonical motion set)
+   所有 keyframes / 工具类仅在此定义；组件不再写内联 animation。
+   时长/曲线统一取令牌：--t-fast:120ms / --t-base:200ms / --t-slow:320ms / --ease
+   ========================================================================= */
 @keyframes shimmer{ 0%{background-position:100% 0} 100%{background-position:-100% 0} }
-
-/* ---- 动效：淡入 + 交错揭示 ---- */
+@keyframes fadeIn{ from{opacity:0} to{opacity:1} }
 @keyframes fadeUp{ from{opacity:0; transform:translateY(8px)} to{opacity:1; transform:none} }
+@keyframes slideIn{ from{opacity:.4; transform:translateX(24px)} to{opacity:1; transform:none} }
+@keyframes pop{ from{opacity:0; transform:scale(.98)} to{opacity:1; transform:none} }
+@keyframes toastIn{ from{opacity:0; transform:translateY(12px) scale(.98)} to{opacity:1; transform:none} }
+
+/* 页面 / 区块进入：小 8px 上浮 */
 .fade-up{ animation:fadeUp var(--t-slow) var(--ease) both; }
-.reveal{ animation:fadeUp .5s var(--ease) both; animation-delay:calc(var(--i,0) * 40ms); }
-@media (prefers-reduced-motion: reduce){ *{ animation-duration:.01ms !important; transition-duration:.01ms !important; animation-delay:0ms !important; } }
+/* 轻量交叉淡入 (切标签等，无位移) */
+.anim-fade{ animation:fadeIn var(--t-base) var(--ease) both; }
+/* 模态面板：淡入 + 微缩放 .98→1 */
+.anim-pop{ animation:pop var(--t-base) var(--ease) both; }
+/* 抽屉面板：自右滑入 */
+.anim-slide-right{ animation:slideIn var(--t-base) var(--ease) both; }
+/* 遮罩：纯淡入 */
+.anim-overlay{ animation:fadeIn var(--t-base) var(--ease) both; }
+/* 交错揭示：容器 .stagger，子项按 --i 递增延迟 */
+.reveal{ animation:fadeUp var(--t-slow) var(--ease) both; animation-delay:calc(var(--i,0) * 40ms); }
+.stagger>*{ animation-delay:calc(var(--i,0) * 50ms); }
+
+/* 尊重系统 reduced-motion：中和全部动效 */
+@media (prefers-reduced-motion: reduce){
+  *{ animation-duration:.01ms !important; animation-delay:0ms !important; transition-duration:.01ms !important; }
+  .fade-up,.anim-fade,.anim-pop,.anim-slide-right,.anim-overlay,.reveal,.stagger>*{ animation:none !important; }
+}
 
 /* ---- Toast ---- */
 .toaster{ position:fixed; right:20px; bottom:20px; display:flex; flex-direction:column; gap:10px; z-index:80; }
-@keyframes toastIn{ from{opacity:0; transform:translateY(12px) scale(.98)} to{opacity:1; transform:none} }
 .toast{ min-width:220px; max-width:360px; display:flex; align-items:center; gap:10px;
   background:var(--surface); color:var(--text); border:1px solid var(--border); border-left:3px solid var(--accent);
   border-radius:var(--radius-sm); box-shadow:var(--shadow-2); padding:12px 14px; font-size:var(--fs-sm);
-  animation:toastIn .22s var(--ease) both; }
+  animation:toastIn var(--t-base) var(--ease) both; }
 .toast.ok{ border-left-color:var(--ok); }
 .toast.warn{ border-left-color:var(--warn); }
 .toast.danger{ border-left-color:var(--danger); }
@@ -249,9 +272,6 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   .login-hero .hero-brand{ font-size:clamp(48px,16vw,72px); }
   .login-form-side{ display:grid; place-items:center; }
 }
-
-/* ---- 抽屉滑入 ---- */
-@keyframes slideIn{ from{ transform:translateX(24px); opacity:.4 } to{ transform:none; opacity:1 } }
 
 /* 位置可视化 */
 .loc-tiles{ display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:var(--sp-4); }

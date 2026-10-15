@@ -210,7 +210,7 @@ export default function Designer() {
   };
 
   return (
-    <div className="fade-up" style={{ display: 'grid', gridTemplateColumns: '260px minmax(0,1fr) 300px', gap: 'var(--sp-5)', alignItems: 'start' }}>
+    <div style={{ display: 'grid', gridTemplateColumns: '260px minmax(0,1fr) 300px', gap: 'var(--sp-5)', alignItems: 'start' }}>
       {/* 左：模板库 */}
       <div className="card" style={{ display: 'flex', flexDirection: 'column', maxHeight: 'calc(100vh - 140px)' }}>
         <div style={{ padding: 'var(--sp-4) var(--sp-4)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderBottom: '1px solid var(--border)' }}>

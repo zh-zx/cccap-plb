@@ -11,9 +11,11 @@ export default function IsolateHub() {
       <div style={{ display:'flex', gap:8, margin:'var(--sp-4) 0 var(--sp-5)' }}>
         {TABS.map(([id,l]) => <button key={id} className={`btn ${tab===id?'btn-primary':'btn-ghost'}`} onClick={()=>setTab(id)}>{l}</button>)}
       </div>
-      {tab==='isolates' && <Isolates/>}
-      {tab==='due' && <Due/>}
-      {tab==='locations' && <Locations/>}
+      <div key={tab} className="anim-fade">
+        {tab==='isolates' && <Isolates/>}
+        {tab==='due' && <Due/>}
+        {tab==='locations' && <Locations/>}
+      </div>
     </div>
   );
 }

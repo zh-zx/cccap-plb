@@ -8,6 +8,6 @@ export default function PrintHub() {
       <button className={`btn ${tab==='center'?'btn-primary':'btn-ghost'}`} onClick={()=>setTab('center')}>打印中心</button>
       <button className={`btn ${tab==='design'?'btn-primary':'btn-ghost'}`} onClick={()=>setTab('design')}>模板设计</button>
     </div>
-    {tab==='center' ? <PrintCenter/> : <Designer/>}
+    <div key={tab} className="anim-fade">{tab==='center' ? <PrintCenter/> : <Designer/>}</div>
   </div>);
 }

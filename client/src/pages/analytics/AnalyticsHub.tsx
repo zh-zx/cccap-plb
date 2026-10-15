@@ -8,6 +8,6 @@ export default function AnalyticsHub() {
       <button className={`btn ${tab === 'charts' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('charts')}>统计</button>
       <button className={`btn ${tab === 'map' ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab('map')}>地图</button>
     </div>
-    {tab === 'charts' ? <Charts /> : <MapView />}
+    <div key={tab} className="anim-fade">{tab === 'charts' ? <Charts /> : <MapView />}</div>
   </div>);
 }

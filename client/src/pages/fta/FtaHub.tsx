@@ -14,9 +14,11 @@ export default function FtaHub() {
           <button key={id} className={`btn ${tab === id ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
-      {tab === 'batches' && <Batches />}
-      {tab === 'samples' && <Samples />}
-      {tab === 'import' && <Import />}
+      <div key={tab} className="anim-fade">
+        {tab === 'batches' && <Batches />}
+        {tab === 'samples' && <Samples />}
+        {tab === 'import' && <Import />}
+      </div>
     </div>
   );
 }

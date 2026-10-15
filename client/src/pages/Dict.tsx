@@ -25,7 +25,7 @@ export default function Dict() {
   async function del(id: string) { await api(`/api/dict/${id}`, { method: 'DELETE' }); load(); }
 
   return (
-    <div>
+    <div className="fade-up">
       <h1 className="page-title">字典管理</h1>
       <p className="muted" style={{ margin: '6px 0 var(--sp-5)' }}>维护下拉取值（国别/省份/基因型/介质…）。增删需 editor 及以上权限。</p>
 

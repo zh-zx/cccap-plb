@@ -23,6 +23,16 @@
 
 ---
 
+## [0.9.10] - 2026-10-15
+### 变更 Changed: 统一全站动效系统(令牌化时长/曲线；Modal/抽屉/Toast/页面进入/切标签 一致化；尊重 reduced-motion)
+- `client/src/styles/theme.css`：新增单一来源的「动效系统」区块，keyframes 统一为 `fadeIn/fadeUp/slideIn/pop/toastIn/shimmer`，工具类统一为 `.fade-up`(页面进入,`--t-slow`) / `.anim-fade`(轻量交叉淡入,`--t-base`) / `.anim-pop`(模态面板,`--t-base`) / `.anim-slide-right`(抽屉面板,`--t-base`) / `.anim-overlay`(遮罩,`--t-base`) / `.reveal` / `.stagger`；全部时长/曲线取令牌 `--t-fast/--t-base/--t-slow + --ease`，消除 `.18s/.22s/.24s` 等魔法值。
+- `client/src/components/ui.tsx`：`Modal` 遮罩/面板改用 `.anim-overlay`/`.anim-pop`、`Drawer` 改用 `.anim-overlay`/`.anim-slide-right`，删除内联 `animation:'fadeUp .18s'`/`'slideIn .24s'`；`.toast` 统一 `toastIn var(--t-base)`。
+- 页面进入一致化：`pages/Dict.tsx` 补 `.fade-up`；移除 `pages/print/Designer.tsx` 的重复 `.fade-up`（其宿主 PrintHub 已带）。
+- 切标签一致化：FtaHub/IsolateHub/AnalyticsHub/PrintHub/Settings 的切换内容包 `key={tab}` + `.anim-fade`，切标签由「瞬间」变为轻量交叉淡入。
+- `@media (prefers-reduced-motion: reduce)` 扩展覆盖全部新类（`animation:none` + 时长归零）；`.btn` 过渡统一到 `--t-base`。
+
+---
+
 ## [0.9.9] - 2026-10-15
 ### 新增 Added: 操作员扫码登记页(转平板/转冻存管) + 操作人自动归属登录用户 + 操作记录页
 - 操作人归属：`POST /api/isolates/:id/subcultures` 的操作人一律取自 JWT 登录用户（`display_name || username`），**忽略客户端传入的 operator**；新增 `kind`（`plate`=转平板/活化 / `tube`=转冻存管保存，缺省 `plate`）随事件存储。`schema.js` 幂等 `ALTER TABLE subculture_event ADD COLUMN kind TEXT`。

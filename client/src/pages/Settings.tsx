@@ -17,10 +17,12 @@ export default function Settings() {
           <button key={id} className={`btn ${tab === id ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab(id)}>{label}</button>
         ))}
       </div>
-      {tab === 'users' && <Users />}
-      {tab === 'ai' && <AiAccess />}
-      {tab === 'basic' && <Basic />}
-      {tab === 'help' && <Help />}
+      <div key={tab} className="anim-fade">
+        {tab === 'users' && <Users />}
+        {tab === 'ai' && <AiAccess />}
+        {tab === 'basic' && <Basic />}
+        {tab === 'help' && <Help />}
+      </div>
     </div>
   );
 }
