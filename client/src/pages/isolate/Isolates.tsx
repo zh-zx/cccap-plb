@@ -27,13 +27,27 @@ export default function Isolates() {
   const [cardRows,setCardRows]=useState<any[]>([]);
   const [smpQuery,setSmpQuery]=useState(''); const [smpMatches,setSmpMatches]=useState<any[]>([]);
   const [smpBusy,setSmpBusy]=useState(false); const [srcLabel,setSrcLabel]=useState('');
+  const [editMode,setEditMode]=useState(false); const [editForm,setEditForm]=useState<any>({}); const [editSaving,setEditSaving]=useState(false);
 
   async function load(){ const r=await api('/api/isolates'+qs({q,country,limit:size,offset:(page-1)*size})); setRows(r.rows); setTotal(r.total); }
   async function loadCards(){ const r=await api('/api/isolates'+qs({q,country,limit:200,offset:0})); setCardRows(r.rows); }
   useEffect(()=>{load();},[page,q,country]);
   useEffect(()=>{ if(view==='card') loadCards(); },[view,q,country]);
   useEffect(()=>{ (async()=>{ const [c,h,m,sr]=await Promise.all([api('/api/dict?group=country'),api('/api/dict?group=host'),api('/api/dict?group=medium'),api('/api/dict?group=subculture_result')]); setDict({country:c.items,host:h.items,medium:m.items,sr:sr.items}); })(); },[]);
-  async function openIso(iso:any){ const d=await api(`/api/isolates/${iso.id}`); setDetail(d); setSel(iso); setSmpQuery(''); setSmpMatches([]); setSrcLabel(''); if(d.isolate.source_sample_id){ try{ const s=await api(`/api/fta/samples/${d.isolate.source_sample_id}`); setSrcLabel(s.sample_no||''); }catch{ setSrcLabel(''); } } }
+  async function openIso(iso:any){ const d=await api(`/api/isolates/${iso.id}`); setDetail(d); setSel(iso); setEditMode(false); setSmpQuery(''); setSmpMatches([]); setSrcLabel(''); if(d.isolate.source_sample_id){ try{ const s=await api(`/api/fta/samples/${d.isolate.source_sample_id}`); setSrcLabel(s.sample_no||''); }catch{ setSrcLabel(''); } } }
+  // ── 菌株可编辑（分离年份/国别/地区/寄主/备注）──
+  function startEdit(){ const i=detail.isolate; setEditForm({ isolation_year:i.isolation_year||'', country:i.country||'', region:i.region||'', host:i.host||'', note:i.note||'' }); setEditMode(true); }
+  function cancelEdit(){ setEditMode(false); }
+  const ei=(k:string)=>(e:any)=>setEditForm((s:any)=>({...s,[k]:e.target.value}));
+  async function saveEdit(){
+    setEditSaving(true);
+    try{
+      await api(`/api/isolates/${detail.isolate.id}`,{method:'PATCH',body:JSON.stringify(editForm)});
+      const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); setEditMode(false);
+      await load(); if(view==='card') loadCards(); toast('已保存','ok');
+    }catch(e:any){ toast(e.message||'保存失败','danger'); }
+    finally{ setEditSaving(false); }
+  }
   async function pickSource(id:string,label:string){ await api(`/api/isolates/${detail.isolate.id}`,{method:'PATCH',body:JSON.stringify({source_sample_id:id||null})}); const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); setSrcLabel(label); setSmpQuery(''); setSmpMatches([]); }
   useEffect(()=>{
     if(!sel) return;
@@ -128,11 +142,29 @@ export default function Isolates() {
       <Drawer open={!!sel} onClose={()=>setSel(null)} title={`菌株 ${sel?.isolate_no||''}`}
         footer={<><button className="btn btn-ghost" onClick={()=>setSel(null)}>关闭</button><button className="btn btn-ghost" onClick={printIso}>打印标签</button><button className="btn btn-primary" onClick={openSubculture}>登记传代</button></>}>
         {detail && (<>
+          {editMode ? (
+            <div className="card card-pad" style={{marginBottom:'var(--sp-4)'}}>
+              <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'var(--sp-4)'}}>
+                <div className="field"><span className="label">分离年份</span><input className="input" value={editForm.isolation_year} onChange={ei('isolation_year')}/></div>
+                <div className="field"><span className="label">国别</span><select className="select" value={editForm.country} onChange={ei('country')}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
+                <div className="field"><span className="label">地区</span><input className="input" value={editForm.region} onChange={ei('region')}/></div>
+                <div className="field"><span className="label">寄主</span><select className="select" value={editForm.host} onChange={ei('host')}><option value="">选择…</option>{(dict.host||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+                <div style={{gridColumn:'1/-1'}} className="field"><span className="label">备注</span><input className="input" value={editForm.note} onChange={ei('note')}/></div>
+              </div>
+              <div style={{display:'flex',gap:8,justifyContent:'flex-end',marginTop:'var(--sp-3)'}}>
+                <button className="btn btn-ghost" onClick={cancelEdit} disabled={editSaving}>取消</button>
+                <button className="btn btn-primary" onClick={saveEdit} disabled={editSaving}>{editSaving?'保存中…':'保存'}</button>
+              </div>
+            </div>
+          ) : (
           <div className="card card-pad" style={{marginBottom:'var(--sp-4)',display:'flex',gap:24,alignItems:'center'}}>
             <div><div className="label">当前到期</div><div style={{marginTop:4}}><DuePill due={detail.due}/></div></div>
             <div><div className="label">最近活化</div><div className="num" style={{marginTop:4}}>{detail.isolate.last_activation_date||'—'}</div></div>
             <div><div className="label">分离</div><div className="num" style={{marginTop:4}}>{detail.isolate.isolation_year||'—'} · {detail.isolate.country||'—'}</div></div>
+            <div><div className="label">地区 / 寄主</div><div style={{marginTop:4}}>{detail.isolate.region||'—'} · {detail.isolate.host||'—'}</div></div>
+            <button className="btn btn-ghost btn-sm" style={{marginLeft:'auto'}} onClick={startEdit}>编辑</button>
           </div>
+          )}
           <div className="field" style={{marginBottom:'var(--sp-5)'}}>
             <span className="label">来源样品（可选）</span>
             {detail.isolate.source_sample_id && (
