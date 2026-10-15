@@ -118,6 +118,102 @@ function CustomAccentBlock() {
   );
 }
 
+const MAP_PROVIDERS: Array<[string, string]> = [
+  ['offline', '离线世界图（offline，默认）'],
+  ['osm', 'OSM'],
+  ['carto', 'CARTO'],
+  ['tianditu', '天地图'],
+  ['here', 'HERE'],
+  ['google', 'Google'],
+  ['baidu', '百度'],
+  ['gaode', '高德'],
+  ['other', '其他'],
+];
+
+type MapCfg = { provider: string; api_url: string; api_key_set: boolean; extra: string };
+
+/* 地图底图预留配置（服务端保存，仅管理员可写；当前仍使用离线世界图，待接入在线瓦片后生效） */
+function MapConfigBlock() {
+  const [provider, setProvider] = useState('offline');
+  const [apiUrl, setApiUrl] = useState('');
+  const [apiKey, setApiKey] = useState('');
+  const [clearKey, setClearKey] = useState(false);
+  const [extra, setExtra] = useState('');
+  const [keySet, setKeySet] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api<MapCfg>('/api/settings/map');
+      setProvider(r.provider || 'offline');
+      setApiUrl(r.api_url || '');
+      setExtra(r.extra || '');
+      setKeySet(!!r.api_key_set);
+    } catch { /* 读取失败保留默认值 */ }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function save() {
+    setSaving(true);
+    try {
+      await api('/api/settings/map', {
+        method: 'PUT',
+        body: JSON.stringify({
+          provider, api_url: apiUrl, api_key: apiKey, extra,
+          ...(clearKey ? { clear_api_key: true } : {}),
+        }),
+      });
+      toast('已保存地图底图配置', 'ok');
+      setApiKey(''); setClearKey(false);
+      await load();
+    } catch (e) { toast((e as Error).message || '保存失败', 'danger'); }
+    finally { setSaving(false); }
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 'var(--sp-4)', maxWidth: 640 }}>
+      <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
+        当前系统仍使用<b>离线世界图</b>；此处仅保存在线底图的服务商 / key / API 地址，待接入后生效。
+        <b>key 与 API 地址是两回事</b>：key 是身份凭据，API 地址是瓦片 / 服务端点。
+      </div>
+      <div className="field">
+        <span className="label">底图服务商（provider）</span>
+        <select className="select" value={provider} onChange={e => setProvider(e.target.value)}>
+          {MAP_PROVIDERS.map(([id, zh]) => <option key={id} value={id}>{zh}</option>)}
+        </select>
+      </div>
+      <div className="field">
+        <span className="label">API 地址（瓦片 / 服务端点）</span>
+        <input className="input mono" value={apiUrl} onChange={e => setApiUrl(e.target.value)}
+          placeholder="如 https://tile.example/{z}/{x}/{y}.png 或服务商端点" autoComplete="off" />
+      </div>
+      <div className="field">
+        <span className="label">API key（身份凭据）</span>
+        <input className="input mono" type="password" value={apiKey} onChange={e => setApiKey(e.target.value)}
+          placeholder="留空则不修改" autoComplete="new-password" />
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 'var(--fs-sm)' }}>
+          <input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} /> 清除已保存的 key
+        </label>
+        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+          当前状态：<b>{keySet ? '已配置 key' : '未配置 key'}</b>（出于安全，系统不会回显 key 内容）
+        </span>
+      </div>
+      <div className="field">
+        <span className="label">备注</span>
+        <textarea className="input" rows={3} value={extra} onChange={e => setExtra(e.target.value)}
+          placeholder="如：免费额度 / 申请进度 / 子域名 {s} 取值等" />
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button className="btn btn-primary btn-sm" disabled={saving} onClick={save}>
+          {saving ? '保存中…' : '保存底图配置'}
+        </button>
+        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>仅管理员可保存；普通用户只读。</span>
+      </div>
+    </div>
+  );
+}
+
 export default function Basic() {
   const origin = location.origin;
 
@@ -192,6 +288,11 @@ export default function Basic() {
           管理员设置一个全站共享的主色（服务端保存，全员可用）；亮/暗色会自动派生深浅变体。
         </div>
         <CustomAccentBlock />
+      </Section>
+
+      {/* 地图底图（预留配置） */}
+      <Section eyebrow="地图" title="地图底图（预留配置）">
+        <MapConfigBlock />
       </Section>
 
       {/* 打印令牌（后端设置，此处仅说明） */}

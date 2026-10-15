@@ -22,6 +22,11 @@
 
 ---
 
+## [0.9.3] - 2026-10-15
+### 新增 Added: 地图底图预留配置(服务商/API地址/key，仅admin可写；当前仍用离线图)
+- 服务端新增 `GET/PUT /api/settings/map`（`app_setting` 键 `map.provider/map.api_url/map.api_key/map.extra`）：读取对所有登录用户开放且**绝不回传原始 key**（仅回传 `api_key_set`）；写入仅 admin，`provider` 白名单校验（默认 offline），`api_key` 留空则保持不变、`clear_api_key:true` 可清空；变更写审计。
+- 系统设置 → 基本设置新增「地图底图（预留配置）」区块：provider 下拉（离线世界图/OSM/CARTO/天地图/HERE/Google/百度/高德/其他）、API 地址、key（留空不改 + 清除勾选）、备注、保存；并说明**当前仍使用离线世界图，key 是身份凭据、API 地址是瓦片/服务端点，两回事**，待接入在线瓦片后生效。
+
 ## [0.9.2] - 2026-10-15
 ### 新增 Added: 工作台仪表盘(真实KPI/到期提醒/快捷入口/最新消息) + 消息中心页面 + 菌株到期自动投递(每日去重)
 - 工作台仪表盘（替换占位页）：真实 KPI（FTA 样品/菌株/逾期传代/临期）、到期传代提醒列表（Top 6 + 查看全部）、快捷入口、最新消息。
