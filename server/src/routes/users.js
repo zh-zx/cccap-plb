@@ -7,7 +7,7 @@ import { writeAudit } from '../lib/audit.js';
 
 // v2.19 用户管理：仅 admin。list 永不返回 password_hash；任何操作都不得使系统
 // 失去最后一名启用状态的管理员（防自锁）。
-const ROLES = ['admin', 'editor', 'viewer'];
+const ROLES = ['admin', 'editor', 'operator', 'viewer'];
 const STATUSES = ['active', 'disabled'];
 const COLS = 'id,username,role,display_name,status,last_login_at,created_at';
 

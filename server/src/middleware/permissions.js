@@ -6,3 +6,4 @@ export function requireRole(...roles) {
 }
 export const adminOnly = requireRole('admin');
 export const canEdit = requireRole('admin', 'editor');
+export const canOperate = requireRole('admin', 'editor', 'operator');

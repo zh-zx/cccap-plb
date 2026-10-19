@@ -121,10 +121,31 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_tube_isolate ON tube(isolate_id);
     CREATE INDEX IF NOT EXISTS idx_sc_isolate ON subculture_event(isolate_id);
   `);
+  // 阶段N（操作员工作流）：工作记录 / 巡检 / 阈值规则
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS work_record (
+      id TEXT PRIMARY KEY, user_id TEXT, operator TEXT, op_date TEXT, op_type TEXT,
+      count INTEGER DEFAULT 0, isolate_ids_json TEXT, note TEXT, created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS inspection (
+      id TEXT PRIMARY KEY, user_id TEXT, operator TEXT, inspect_date TEXT, category TEXT,
+      isolate_id TEXT, isolate_no TEXT, issue TEXT, note TEXT, status TEXT DEFAULT 'open',
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS threshold_rule (
+      id TEXT PRIMARY KEY, key TEXT UNIQUE, label_zh TEXT, days INTEGER, ref TEXT,
+      enabled INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_inspection_isolate ON inspection(isolate_id);
+    CREATE INDEX IF NOT EXISTS idx_inspection_status ON inspection(status);
+    CREATE INDEX IF NOT EXISTS idx_work_record_date ON work_record(op_date);
+  `);
   // subculture_event 扩展列（幂等）：kind = 操作类型 'plate'(转平板/活化) | 'tube'(转冻存管保存)
   for (const [col, ddl] of [['kind', 'TEXT']]) {
     try { db.exec(`ALTER TABLE subculture_event ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ }
   }
+  // subculture_event 关联工作记录（幂等）
+  try { db.exec('ALTER TABLE subculture_event ADD COLUMN work_record_id TEXT'); } catch (e) { /* 已存在 */ }
   // label_template 扩展列（幂等）
   for (const [col, ddl] of [
     ['shape', "TEXT DEFAULT 'rect'"], ['dpi', 'INTEGER DEFAULT 203'], ['output_kind', "TEXT DEFAULT 'html'"],
@@ -141,6 +162,8 @@ export function runMigrations() {
   seedSettings();
   seedDict();
   seedStatus();
+  seedExtras();
+  seedThresholdRules();
   run("INSERT INTO app_setting (key,value) VALUES ('version','1.0.0') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
 }
 
@@ -203,4 +226,28 @@ function seedStatus() {
   ['未结果','成功','Failed','存疑'].forEach((s, i) => ins('result_status', s, s, i));
   ['成功','未成功'].forEach((s,i)=>ins('subculture_result', s, s, i));
   ['在存','耗完','移出'].forEach((s,i)=>ins('tube_status', s, s, i));
+}
+
+// 阶段N（操作员工作流）字典：独立于 seedDict 的 count-guard，始终 INSERT OR IGNORE，保证存量库补齐
+function seedExtras() {
+  const ins = (g, code, zh, order = 0) =>
+    run('INSERT OR IGNORE INTO code_value (id, group_code, code, title_zh, title_en, sort_order) VALUES (?,?,?,?,?,?)',
+      [crypto.randomUUID(), g, code, zh, '', order]);
+  [['activate','活化'],['plate','转板(转培养皿)'],['tube','转冻存管'],['discard','淘汰/丢弃'],['medium','转接培养基']]
+    .forEach(([code, zh], i) => ins('op_type', code, zh, i));
+  [['contaminated','污染'],['nogrowth','未生长'],['abnormal','形态/生长异常'],['suspect','疑似染菌'],['other','其他']]
+    .forEach(([code, zh], i) => ins('inspect_issue', code, zh, i));
+}
+
+// 阈值规则：仅当表为空时插入（不覆盖用户已有规则）
+function seedThresholdRules() {
+  const c = get('SELECT COUNT(*) c FROM threshold_rule');
+  if (c && c.c > 0) return;
+  const ins = (key, label_zh, days, ref) =>
+    run('INSERT INTO threshold_rule (id, key, label_zh, days, ref) VALUES (?,?,?,?,?)',
+      [crypto.randomUUID(), key, label_zh, days, ref]);
+  ins('tube.water', '水介质冻存管', 365, '');
+  ins('plate.check', '转板后检查', 30, '');
+  ins('activate.to_tube', '活化后转管', 14, '');
+  ins('tube.ln2', '液氮管', 1825, '');
 }
