@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { CalendarClock } from 'lucide-react';
 import { api } from '../../api';
 import { EmptyState } from '../../components/ui';
 export default function Due() {
@@ -8,7 +9,7 @@ export default function Due() {
     <div>
       <p className="muted" style={{ marginTop: 0 }}>逾期或 30 天内到期的菌株（到期 = 最近活化 + 介质周期，水=12 月）。</p>
       <div className="card" style={{ overflow: 'auto' }}>
-        <table className="table"><thead><tr><th>菌株号</th><th>国别</th><th>最近活化</th><th>到期日</th><th>状态</th></tr></thead>
+        <table className="table"><thead><tr><th>菌株号</th><th>国别</th><th className="num">最近活化</th><th className="num">到期日</th><th>状态</th></tr></thead>
           <tbody>{rows.map(r => (
             <tr key={r.id}>
               <td className="mono" style={{ fontWeight: 600 }}>{r.isolate_no}</td>
@@ -18,7 +19,7 @@ export default function Due() {
               <td><span className={`pill ${r.overdue ? 'danger' : 'warn'}`}>{r.overdue ? `逾期 ${-r.days_left} 天` : `${r.days_left} 天后`}</span></td>
             </tr>
           ))}
-          {rows.length === 0 && <tr><td colSpan={5}><EmptyState title="暂无到期菌株" hint="没有逾期或 30 天内临期的菌株" /></td></tr>}</tbody>
+          {rows.length === 0 && <tr><td colSpan={5}><EmptyState icon={<CalendarClock size={20} />} title="暂无到期菌株" hint="没有逾期或 30 天内临期的菌株" /></td></tr>}</tbody>
         </table>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Download, ScanLine, Upload } from 'lucide-react';
+import { Download, FlaskConical, ScanLine, Upload } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
 import { StatusPill, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -124,7 +124,7 @@ export default function Samples() {
       {view === 'list' && <>
         <div className="card" style={{ overflow: 'auto' }}>
           <table className="table">
-            <thead><tr><th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th>采集</th><th>基因型</th><th>结果</th></tr></thead>
+            <thead><tr><th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>基因型</th><th>结果</th></tr></thead>
             <tbody>
               {rows.map(s => (
                 <tr key={s.id} style={{ cursor: 'pointer' }} onClick={() => open(s)}>
@@ -138,7 +138,7 @@ export default function Samples() {
                   <td><StatusPill status={s.result_status} /></td>
                 </tr>
               ))}
-              {rows.length === 0 && <tr><td colSpan={8}><EmptyState title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
+              {rows.length === 0 && <tr><td colSpan={8}><EmptyState icon={<FlaskConical size={20} />} title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
             </tbody>
           </table>
         </div>
@@ -168,7 +168,7 @@ export default function Samples() {
               )}
             </div>
           ))}
-          {cardRows.length === 0 && <div className="card card-pad"><EmptyState title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></div>}
+          {cardRows.length === 0 && <div className="card card-pad"><EmptyState icon={<FlaskConical size={20} />} title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></div>}
         </div>
       )}
 

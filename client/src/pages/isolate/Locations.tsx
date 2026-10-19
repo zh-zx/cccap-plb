@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
-import { Drawer, Modal, EmptyState, toast, PageHeader } from '../../components/ui';
-import { ArrowLeft, Plus } from 'lucide-react';
+import { Drawer, Modal, EmptyState, toast, SubHeader } from '../../components/ui';
+import { ArrowLeft, Boxes, Plus } from 'lucide-react';
 
 type Cell = { slotId: string; name: string; code?: string; occupancy: any };
 function layoutCells(cells: Cell[], rows?: number | null, cols?: number | null) {
@@ -41,7 +41,7 @@ export default function Locations() {
 
   return (
     <div>
-      <PageHeader eyebrow="晚疫病菌库" title="冻存管与位置" actions={
+      <SubHeader title="冻存管与位置" hint="设备 → 冻存盒 → 孔位；颜色即到期状态，点有菌的孔位查看菌株。" actions={
         <div style={{ display: 'flex', gap: 8 }}>
           {trail.length > 0 && <button className="btn btn-ghost btn-sm" onClick={up}><ArrowLeft size={16} />上级</button>}
           <button className="btn btn-primary btn-sm" onClick={() => { setNf({ kind: childKind || (data?.view === 'cells' ? 'slot' : 'box'), name: '', rows: '', cols: '' }); setAddOpen(true); }}><Plus size={16} />新建{childKind ? (childKind === 'box' ? '盒' : childKind === 'slot' ? '孔位' : '设备') : '设备'}</button>
@@ -49,7 +49,7 @@ export default function Locations() {
 
       <div className="muted" style={{ marginBottom: 'var(--sp-4)' }}>{trail.length ? trail.map(t => t.name).join(' / ') : '根目录 · 设备'}</div>
 
-      {!data ? <div className="skeleton" style={{ height: 200 }} /> : data.view === 'tiles' ? (
+      {!data ? <div className="skeleton skeleton-card" style={{ height: 200 }} /> : data.view === 'tiles' ? (
         data.tiles && data.tiles.length > 0 ? (
           <div className="loc-tiles">
             {data.tiles.map((t: any) => {
@@ -67,7 +67,7 @@ export default function Locations() {
               );
             })}
           </div>
-        ) : <div className="card"><EmptyState title="这里还没有下级" hint="点右上“新建”添加" /></div>
+        ) : <div className="card"><EmptyState icon={<Boxes size={20} />} title="这里还没有下级" hint="点右上“新建”添加" /></div>
       ) : (
         <>
           <div className="legend">

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, ScanLine, Upload } from 'lucide-react';
+import { Download, Microscope, ScanLine, Upload } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
 import { Modal, Drawer, EmptyState, Pagination, StatusPill, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -143,7 +143,7 @@ export default function Isolates() {
       </div>
       {view==='list' && <>
       <div className="card" style={{overflow:'auto'}}>
-        <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th>分离年</th><th>国别</th><th>地区</th><th>寄主</th><th>最近活化</th><th>到期</th></tr></thead>
+        <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th className="num">分离年</th><th>国别</th><th>地区</th><th>寄主</th><th className="num">最近活化</th><th>到期</th></tr></thead>
         <tbody>{rows.map(iso=>(
           <tr key={iso.id} style={{cursor:'pointer'}} onClick={()=>openIso(iso)}>
             <td onClick={e=>e.stopPropagation()}><input type="checkbox" checked={selected.has(iso.id)} onChange={()=>toggleSel(iso.id)}/></td>
@@ -152,7 +152,7 @@ export default function Isolates() {
             <td>{iso.region||'—'}</td><td>{iso.host||'—'}</td><td className="num">{iso.last_activation_date||'—'}</td>
             <td><span className="muted" style={{fontSize:'var(--fs-xs)'}}>打开详情查看到期</span></td>
           </tr> ))}
-        {rows.length===0 && <tr><td colSpan={8}><EmptyState title="还没有菌株" hint="点“+ 新菌株”录入，或等待历史导入"/></td></tr>}</tbody></table>
+        {rows.length===0 && <tr><td colSpan={8}><EmptyState icon={<Microscope size={20}/>} title="还没有菌株" hint="点“+ 新菌株”录入，或从 Excel 批量导入"/></td></tr>}</tbody></table>
       </div>
       <Pagination page={page} size={size} total={total} onPage={setPage}/>
       </>}
@@ -169,7 +169,7 @@ export default function Isolates() {
               </div>
             </div>
           ))}
-          {cardRows.length===0 && <div className="card card-pad"><EmptyState title="没有匹配的菌株" hint="调整筛选，或点“+ 新菌株”录入"/></div>}
+          {cardRows.length===0 && <div className="card card-pad"><EmptyState icon={<Microscope size={20}/>} title="没有匹配的菌株" hint="调整筛选，或点“+ 新菌株”录入"/></div>}
         </div>
       )}
 

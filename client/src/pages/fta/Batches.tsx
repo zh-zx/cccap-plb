@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Upload } from 'lucide-react';
+import { Fingerprint, Upload } from 'lucide-react';
 import { api, qs } from '../../api';
 import { Modal, EmptyState, Pagination } from '../../components/ui';
 import ImportModal from '../../components/ImportModal';
@@ -45,7 +45,7 @@ export default function Batches() {
 
       <div className="card" style={{ overflow: 'auto' }}>
         <table className="table">
-          <thead><tr><th>编号段</th><th>发卡日期</th><th>类型</th><th>数量</th><th>已回收</th><th>领用人</th><th>国别</th><th>快递单号</th><th></th></tr></thead>
+          <thead><tr><th>编号段</th><th className="num">发卡日期</th><th>类型</th><th className="num">数量</th><th className="num">已回收</th><th>领用人</th><th>国别</th><th>快递单号</th><th className="ta-r"></th></tr></thead>
           <tbody>
             {rows.map(b => (
               <tr key={b.id}>
@@ -57,10 +57,10 @@ export default function Batches() {
                 <td>{b.recipient}</td>
                 <td className="mono">{b.country}</td>
                 <td className="mono">{b.tracking_no || '—'}</td>
-                <td style={{ textAlign: 'right' }}><button className="btn btn-ghost btn-sm" onClick={() => { setRetFor(b); setRet({ return_date: '', sender: b.recipient || '', quantity: '', country: b.country || '', courier: '', tracking_no: '', note: '' }); }}>登记回收</button></td>
+                <td className="ta-r"><button className="btn btn-ghost btn-sm" onClick={() => { setRetFor(b); setRet({ return_date: '', sender: b.recipient || '', quantity: '', country: b.country || '', courier: '', tracking_no: '', note: '' }); }}>登记回收</button></td>
               </tr>
             ))}
-            {rows.length === 0 && <tr><td colSpan={9}><EmptyState title="还没有发卡批次" hint="点“+ 新建批次”录入" /></td></tr>}
+            {rows.length === 0 && <tr><td colSpan={9}><EmptyState icon={<Fingerprint size={20} />} title="还没有发卡批次" hint="点“+ 新建批次”录入，或从 Excel 批量导入" /></td></tr>}
           </tbody>
         </table>
       </div>

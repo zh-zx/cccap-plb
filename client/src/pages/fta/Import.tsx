@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { ChangeEvent } from 'react';
+import { FileSpreadsheet } from 'lucide-react';
 import { api } from '../../api';
 import { EmptyState } from '../../components/ui';
 
@@ -85,7 +86,7 @@ export default function Import() {
         </div>
       )}
 
-      {!rows.length && !res && <EmptyState title="尚未选择文件" hint="导出的表需含一列唯一“样品编号”" />}
+      {!rows.length && !res && <EmptyState icon={<FileSpreadsheet size={20} />} title="尚未选择文件" hint="导出的表需含一列唯一“样品编号”" />}
     </div>
   );
 }
