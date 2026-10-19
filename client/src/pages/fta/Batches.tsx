@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
+import { Upload } from 'lucide-react';
 import { api, qs } from '../../api';
 import { Modal, EmptyState, Pagination } from '../../components/ui';
+import ImportModal from '../../components/ImportModal';
 
 const emptyForm: any = { send_date: '', send_year: '', card_type: '', quantity: '', card_no_start: '', card_no_end: '', recipient: '', country: '', contact: '', address: '', courier: '', tracking_no: '', note: '' };
 
@@ -11,6 +13,7 @@ export default function Batches() {
   const [q, setQ] = useState('');
   const [dict, setDict] = useState<any>({});
   const [open, setOpen] = useState(false);
+  const [impOpen, setImpOpen] = useState(false);
   const [form, setForm] = useState<any>({ ...emptyForm });
   const [retFor, setRetFor] = useState<any>(null);
   const [ret, setRet] = useState<any>({ return_date: '', sender: '', quantity: '', country: '', courier: '', tracking_no: '', note: '' });
@@ -35,6 +38,7 @@ export default function Batches() {
         <span className="muted">共 {total} 批 · 发卡后常跨年部分回收，未用卡可留用</span>
         <div style={{ display: 'flex', gap: 8 }}>
           <input className="input" style={{ width: 240 }} placeholder="搜索 领用人 / 编号段 / 国别" value={q} onChange={e => { setPage(1); setQ(e.target.value); }} />
+          <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入发卡批次（按批次号新增/更新）" onClick={() => setImpOpen(true)}><Upload size={16} />导入</button>
           <button className="btn btn-primary" onClick={() => setOpen(true)}>+ 新建批次</button>
         </div>
       </div>
@@ -92,6 +96,8 @@ export default function Batches() {
           <div className="field"><span className="label">备注</span><input className="input" value={ret.note} onChange={e => setRet((s: any) => ({ ...s, note: e.target.value }))} /></div>
         </div>
       </Modal>
+
+      <ImportModal open={impOpen} onClose={() => setImpOpen(false)} target="fta_batch" title="批量导入发卡批次（Excel）" onDone={() => { setPage(1); load(); }} />
     </div>
   );
 }

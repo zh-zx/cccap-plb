@@ -15,6 +15,17 @@
 
 ---
 
+## [1.1.0] - 2026-10-19
+### 新增 Added: FTA 发卡批次/样品信息 Excel 导入(含模板) + 打印数据源支持 FTA 样品
+- 后端 `server/src/services/fta-import-excel.js`：新增 `applyBatchRow`（按「批次号」upsert `fta_batch`）与 `applySampleRow`（按「样品编号」upsert `fta_sample`）。仅覆盖本次提供且非空的字段，未提供的列保持原值，避免误清空。卡片类型中文名归一（4样品标准卡→`std4` / 2样品迷你卡或裁切卡→`mini2`，其余原样）；国别形如「中国CN」取尾部字母；样品「卡片编号」查 `fta_card` 回填 `card_id`；「基因型」经 `normalizeSample` 处理多值/伪值（Failed/存疑/chk）→ `genotype_json` + `result_status`。复用 `excel-import.js` 的 `importRows` 骨架（原始行留存审计 + 事务逐行处理）。
+- 后端 `server/src/routes/excel.js`：`POST /api/excel/import` 扩展支持 `target:'fta_batch'` / `'fta_sample'`（缺关键列返回 400）；`GET /api/excel/template/:target` 增加两目标表头模板（`fta_batch` 14 列、`fta_sample` 18 列）。
+- 后端 `server/src/services/label-render.js`：`previewItems(kind, idsCsv)` 新增 `kind:'fta_sample'`——按 id（或最近 3 条）取 `fta_sample`，返回 `sample_no/country/province/host/variety/sampler/collect_year/genotype(文本)/result_status/latitude/longitude`，补 `code=样品号` 与 `card_no`（联 `fta_card`）。`routes/print.js`、`routes/labels.js` 原样透传 kind，无需改动。
+- 前端 `client/src/components/ImportModal.tsx`：新增通用 Excel 导入弹窗（选 .xlsx → 客户端解析预览前 5 行 → 下载模板 → 导入并显示 新增/更新·跳过·错误数）。`pages/fta/Batches.tsx` 新增「导入」（target `fta_batch`），`pages/fta/Samples.tsx` 工具栏新增「导入」（target `fta_sample`），导入后刷新列表。
+- 前端 `client/src/pages/print/PrintCenter.tsx`：顶部新增「数据源」选择——菌株·培养物(culture) / 菌株·寄主接种(host) / FTA 样品(fta_sample)。选 FTA 样品时记录列表改从 `GET /api/fta/samples?limit=200` 加载（显示 样品号/国别/基因型/结果），预览与打印均以 `kind:'fta_sample'` 提交。
+- 测试 `server/test/fta-import-excel.test.js`：批次 upsert（改领用人→更新、未提供字段不变、不重复插入）、样品基因型 `EU_13_A2, Failed` → `result_status=Failed` + `genotype_json=["EU_13_A2"]`、缺关键列 400、两目标模板 200 非空、`previewItems('fta_sample', id)` 字段校验、`POST /api/print kind=fta_sample` 入队 200。
+
+---
+
 ## [1.0.0] - 2026-10-15
 ### 版本 Added: 1.0.0 首个完整版本
 - 核心功能完备：阶段 0–6（脚手架+设计系统 / FTA 卡 / 晚疫病菌 / 分析与地图 / AI 接入 / 打印引擎）全部落地，并完成收尾 A–F（地图按国家填色、主题自定义、工作台仪表盘+消息中心、地图底图预留、历史数据迁移、备份导入导出、菌株批量编辑/导入）。
@@ -29,8 +40,6 @@
 - 在线地图瓦片（Leaflet：OSM/CARTO 免 key + 天地图/HERE 免费 key，需客户端联网）。
 - 整体观感精修（需实机/截图核对）。
 - BarTender / 系统驱动打印的**真机联调**（用户环境）。
-- FTA 批次样品导入。
-- 打印数据源含 FTA 样品。
 
 ---
 

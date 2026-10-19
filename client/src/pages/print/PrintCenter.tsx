@@ -36,8 +36,9 @@ function StatusPill({ status, error }: { status: string; error?: string | null }
 }
 
 export default function PrintCenter() {
-  const [kind, setKind] = useState<'culture' | 'host'>('culture');
+  const [kind, setKind] = useState<'culture' | 'host' | 'fta_sample'>('culture');
   const [isolates, setIsolates] = useState<Iso[]>([]);
+  const [samples, setSamples] = useState<any[]>([]);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateId, setTemplateId] = useState('');
@@ -79,11 +80,22 @@ export default function PrintCenter() {
     return () => { clearInterval(iv); clearInterval(ivJobs); };
   }, []);
 
-  const filtered = useMemo(() => {
+  // FTA 样品数据源：切到该数据源时加载（最近 200 条）
+  useEffect(() => {
+    if (kind !== 'fta_sample') return;
+    (async () => { try { const r = await api('/api/fta/samples?limit=200'); setSamples(r.rows || []); } catch { /* 忽略加载错误 */ } })();
+  }, [kind]);
+  // 切换数据源时清空已选（菌株 id 与样品 id 不混用）
+  useEffect(() => { setSel(new Set()); }, [kind]);
+
+  const genoText = (j?: string) => { try { const a = JSON.parse(j || '[]'); return Array.isArray(a) && a.length ? a.join(', ') : '—'; } catch { return '—'; } };
+
+  const filtered = useMemo<any[]>(() => {
     const kw = q.trim().toLowerCase();
-    if (!kw) return isolates;
-    return isolates.filter(x => [x.isolate_no, x.country, x.host].some(v => String(v || '').toLowerCase().includes(kw)));
-  }, [isolates, q]);
+    const base: any[] = kind === 'fta_sample' ? samples : isolates;
+    if (!kw) return base;
+    return base.filter((x: any) => [x.sample_no, x.isolate_no, x.country, x.host].some(v => String(v || '').toLowerCase().includes(kw)));
+  }, [kind, isolates, samples, q]);
 
   const selectedAgent = agents.find(a => a.agentId === agentId);
   const printers: Printer[] = selectedAgent ? (selectedAgent.printers || []) : agents.flatMap(a => a.printers || []);
@@ -196,18 +208,22 @@ export default function PrintCenter() {
       {/* 左：记录选择 */}
       <div className="card" style={{ display: 'flex', flexDirection: 'column', maxHeight: '72vh' }}>
         <div style={{ padding: 'var(--sp-4) var(--sp-4) var(--sp-2)', display: 'flex', gap: 8, alignItems: 'center', borderBottom: '1px solid var(--border)' }}>
-          <input className="input" placeholder="搜索 菌株号/国别/寄主" value={q} onChange={e => setQ(e.target.value)} />
+          <input className="input" placeholder="搜索 编号/国别/寄主" value={q} onChange={e => setQ(e.target.value)} />
           <button className="btn btn-ghost btn-sm" onClick={toggleAll}>{allVisibleSelected ? '取消全选' : '全选'}</button>
         </div>
         <div style={{ overflow: 'auto', flex: 1 }}>
-          {filtered.map(iso => (
-            <label key={iso.id} className="row" style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '9px 16px', borderBottom: '1px solid var(--border)', cursor: 'pointer' }}>
-              <input type="checkbox" checked={sel.has(iso.id)} onChange={() => toggle(iso.id)} />
-              <span className="mono" style={{ fontWeight: 600 }}>{iso.isolate_no}</span>
-              <span className="muted" style={{ fontSize: 'var(--fs-sm)', marginLeft: 'auto' }}>{iso.country || '—'}{iso.isolation_year ? ` · ${iso.isolation_year}` : ''}</span>
+          {filtered.map((rec: any) => (
+            <label key={rec.id} className="row" style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '9px 16px', borderBottom: '1px solid var(--border)', cursor: 'pointer' }}>
+              <input type="checkbox" checked={sel.has(rec.id)} onChange={() => toggle(rec.id)} />
+              <span className="mono" style={{ fontWeight: 600 }}>{kind === 'fta_sample' ? rec.sample_no : rec.isolate_no}</span>
+              <span className="muted" style={{ fontSize: 'var(--fs-sm)', marginLeft: 'auto' }}>
+                {kind === 'fta_sample'
+                  ? `${rec.country || '—'} · ${genoText(rec.genotype_json)} · ${rec.result_status || '—'}`
+                  : `${rec.country || '—'}${rec.isolation_year ? ` · ${rec.isolation_year}` : ''}`}
+              </span>
             </label>
           ))}
-          {filtered.length === 0 && <EmptyState title="没有匹配记录" hint="调整搜索词或先录入菌株" />}
+          {filtered.length === 0 && <EmptyState title="没有匹配记录" hint={kind === 'fta_sample' ? '调整搜索词或先在样品库录入/回收样品' : '调整搜索词或先录入菌株'} />}
         </div>
         <div className="muted" style={{ padding: '10px 16px', fontSize: 'var(--fs-sm)', borderTop: '1px solid var(--border)' }}>
           已选 {ids.length} / 共 {filtered.length} 条
@@ -219,10 +235,11 @@ export default function PrintCenter() {
         <div className="card card-pad" style={{ display: 'grid', gap: 'var(--sp-4)' }}>
           <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
             <div className="field" style={{ flex: '1 1 180px' }}>
-              <span className="label">标签类型</span>
-              <select className="select" value={kind} onChange={e => setKind(e.target.value as 'culture' | 'host')}>
-                <option value="culture">培养物 (culture)</option>
-                <option value="host">寄主接种 (host)</option>
+              <span className="label">数据源</span>
+              <select className="select" value={kind} onChange={e => setKind(e.target.value as 'culture' | 'host' | 'fta_sample')}>
+                <option value="culture">菌株·培养物 (culture)</option>
+                <option value="host">菌株·寄主接种 (host)</option>
+                <option value="fta_sample">FTA 样品 (fta_sample)</option>
               </select>
             </div>
             <div className="field" style={{ flex: '2 1 240px' }}>

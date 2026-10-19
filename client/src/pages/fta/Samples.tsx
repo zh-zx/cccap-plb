@@ -1,8 +1,9 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { Download, ScanLine } from 'lucide-react';
+import { Download, ScanLine, Upload } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
 import { StatusPill, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
+import ImportModal from '../../components/ImportModal';
 
 // 懒加载：echarts 只在地图视图按需加载（与 App 路由懒加载拆分策略一致）
 const MapView = lazy(() => import('../analytics/MapView'));
@@ -19,6 +20,7 @@ export default function Samples() {
   const [sel, setSel] = useState<any>(null);
   const [draft, setDraft] = useState<any>({});
   const [addOpen, setAddOpen] = useState(false);
+  const [impOpen, setImpOpen] = useState(false);
   const [add, setAdd] = useState<any>({ ...emptyAdd });
   const [scan, setScan] = useState(false);
   const [view, setView] = useState<'list' | 'card' | 'map'>('list');
@@ -113,6 +115,7 @@ export default function Samples() {
           <select className="select" style={{ width: 130 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
           <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
           <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配样品（Excel）" onClick={exportXlsx}><Download size={16} />导出</button>
+          <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入样品（按样品编号新增/更新）" onClick={() => setImpOpen(true)}><Upload size={16} />导入</button>
           {view === 'card' && <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>共 {total} 条{cardRows.length < total ? ` · 显示前 ${cardRows.length} 条` : ''}</span>}
           <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
         </>)}
@@ -250,6 +253,8 @@ export default function Samples() {
           <div className="field"><span className="label">结果状态</span><select className="select" value={add.result_status} onChange={e => setAdd((s: any) => ({ ...s, result_status: e.target.value }))}>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
         </div>
       </Modal>
+
+      <ImportModal open={impOpen} onClose={() => setImpOpen(false)} target="fta_sample" title="批量导入样品（Excel）" onDone={() => { setPage(1); load(); if (view === 'card') loadCards(); }} />
 
       <ScanDialog open={scan} onClose={() => setScan(false)} onCode={applyScan} />
     </div>
