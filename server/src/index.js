@@ -33,6 +33,7 @@ import labelRoutes from './routes/labels.js';
 import usersRoutes from './routes/users.js';
 import themeRoutes from './routes/theme.js';
 import mapCfgRoutes from './routes/mapcfg.js';
+import generalSettingsRoutes from './routes/general-settings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.PLB_PORT || '7801');
@@ -107,6 +108,7 @@ export async function buildApp() {
   await fastify.register(usersRoutes);
   await fastify.register(themeRoutes);
   await fastify.register(mapCfgRoutes);
+  await fastify.register(generalSettingsRoutes);
   return fastify;
 }
 
