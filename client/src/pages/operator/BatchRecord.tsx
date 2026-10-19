@@ -1,0 +1,294 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ScanLine, Search, X, ClipboardList, Sprout, ArrowRightLeft, Snowflake, FlaskConical, Trash2,
+} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import { api } from '../../api';
+import { PageHeader, SectionCard, EmptyState, SkeletonLines, toast } from '../../components/ui';
+import { ScanDialog, useUsbScan } from '../../components/Scan';
+import {
+  useDict, useIsolateSearch, IsoSearchResults, dictLabel,
+  type IsoRow, type DictItem,
+} from './shared';
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+// 地址栏 ?type=activate|plate|tube|… → 预选操作类型
+function hashOpType() {
+  const i = location.hash.indexOf('?');
+  if (i < 0) return '';
+  return (new URLSearchParams(location.hash.slice(i + 1)).get('type') || '').trim();
+}
+
+const OP_ICON: Record<string, LucideIcon> = {
+  activate: Sprout, plate: ArrowRightLeft, tube: Snowflake, discard: Trash2, medium: FlaskConical,
+};
+
+type BoxOption = { id: string; label: string };
+type WorkRecord = { id: string; op_date: string; op_type: string; count: number; operator: string };
+
+export default function BatchRecord() {
+  const opTypes = useDict('op_type');
+  const media = useDict('medium');
+  const { q, setQ, results, searching, search, clearResults, scanOpen, setScanOpen } = useIsolateSearch();
+  const [opType, setOpType] = useState(() => hashOpType() || 'activate');
+  const [date, setDate] = useState(today());
+  const [medium, setMedium] = useState('');
+  const [boxId, setBoxId] = useState('');
+  const [note, setNote] = useState('');
+  const [boxes, setBoxes] = useState<BoxOption[]>([]);
+  const [selected, setSelected] = useState<IsoRow[]>([]);
+  const selectedRef = useRef<IsoRow[]>([]);
+  const [submitting, setSubmitting] = useState(false);
+  const [recent, setRecent] = useState<WorkRecord[]>([]);
+  const [recentLoading, setRecentLoading] = useState(true);
+  const lastScan = useRef({ code: '', at: 0 });
+
+  // 字典加载后校正预选值（防止地址栏带入无效 code）
+  useEffect(() => {
+    if (opTypes.length && !opTypes.some((i: DictItem) => i.code === opType)) setOpType(opTypes[0].code);
+  }, [opTypes]);
+
+  // 页面停留期间地址栏 ?type= 变化时同步操作类型
+  useEffect(() => {
+    const h = () => { const t = hashOpType(); if (t) setOpType(t); };
+    window.addEventListener('hashchange', h);
+    return () => window.removeEventListener('hashchange', h);
+  }, []);
+
+  // 转冻存管时才需要“目标冻存盒”：设备 → 子盒 拉平
+  useEffect(() => {
+    if (opType !== 'tube' || boxes.length) return;
+    (async () => {
+      try {
+        const roots = (await api<{ rows: any[] }>('/api/locations?root=1')).rows || [];
+        const out: BoxOption[] = [];
+        for (const r of roots) {
+          const kids = (await api<{ rows: any[] }>('/api/locations?parent=' + r.id)).rows || [];
+          for (const k of kids) out.push({ id: k.id, label: `${r.name} / ${k.name}` });
+        }
+        setBoxes(out);
+      } catch { /* 位置加载失败时仍可提交，只是不放管 */ }
+    })();
+  }, [opType, boxes.length]);
+
+  async function loadRecent() {
+    try {
+      const r = await api<{ rows: WorkRecord[] }>('/api/work-records?limit=20');
+      setRecent(r.rows || []);
+    } catch { /* 空态 */ } finally { setRecentLoading(false); }
+  }
+  useEffect(() => { void loadRecent(); }, []);
+
+  function add(r: IsoRow, notify = false) {
+    // 用 ref 同步去重：连续扫码时在同一渲染帧内也能正确累加
+    if (selectedRef.current.some(x => x.id === r.id)) {
+      toast(`${r.isolate_no} 已在列表中`, 'info');
+      clearResults();
+      return;
+    }
+    const next = [...selectedRef.current, r];
+    selectedRef.current = next;
+    setSelected(next);
+    if (notify) toast(`已添加 ${r.isolate_no}`, 'ok');
+    clearResults();
+  }
+
+  function remove(id: string) {
+    const next = selectedRef.current.filter(x => x.id !== id);
+    selectedRef.current = next;
+    setSelected(next);
+  }
+
+  async function onScan(raw: string) {
+    const code = (raw || '').trim();
+    if (!code) return;
+    const now = Date.now();
+    // 摄像头会连续回调同一码：2.5 秒内忽略重复
+    if (lastScan.current.code === code && now - lastScan.current.at < 2500) return;
+    lastScan.current = { code, at: now };
+    const rows = await search(code);
+    if (rows.length === 1) add(rows[0], true);           // 扫码命中唯一 → 直接入列，可继续扫下一支
+    else if (rows.length === 0) toast(`未找到匹配菌株：${code}`, 'danger');
+    else { setQ(code); setScanOpen(false); }             // 多条 → 关掉扫码，从结果中点选
+  }
+  useUsbScan(onScan, !scanOpen);
+
+  function submitSearch() {
+    if (!q.trim()) return;
+    void search(q).then(rows => {
+      if (rows.length === 1) add(rows[0]);
+      else if (rows.length === 0) toast(`未找到匹配菌株：${q.trim()}`, 'danger');
+    });
+  }
+
+  async function submit() {
+    if (!selected.length) { toast('请先添加菌株', 'warn'); return; }
+    setSubmitting(true);
+    try {
+      const r = await api<{ id: string; count: number; tubesPlaced: number }>('/api/work-records', {
+        method: 'POST',
+        body: JSON.stringify({
+          op_type: opType,
+          op_date: date,
+          isolate_ids: selected.map(x => x.id),
+          note: note.trim() || undefined,
+          medium: medium || undefined,
+          box_id: opType === 'tube' && boxId ? boxId : undefined,
+        }),
+      });
+      const placed = r.tubesPlaced ?? 0;
+      const short = opType === 'tube' && !!boxId && placed < r.count;
+      toast(`已记录 ${r.count} 株（放管 ${placed}）`, short ? 'warn' : 'ok');
+      selectedRef.current = [];
+      setSelected([]); setNote('');
+      clearResults();
+      void loadRecent();
+    } catch (e: any) {
+      toast(e.message || '提交失败', 'danger');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const OpIcon = OP_ICON[opType] || FlaskConical;
+
+  return (
+    <div className="fade-up">
+      <PageHeader
+        eyebrow="操作员 · 晚疫病菌"
+        title="批量补录"
+        subtitle="做完实验后一次记录：选操作、连续扫码或搜索加多株，提交即可生成工作记录与每株履历。"
+        actions={<a className="btn btn-ghost btn-sm" href="#/operator">← 返回工作台</a>}
+      />
+
+      <SectionCard
+        eyebrow="本次操作"
+        title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><OpIcon size={18} />{dictLabel(opTypes, opType)}</span>}
+        actions={<span className={`pill${selected.length ? ' ok' : ''}`}>已选 {selected.length} 株</span>}
+      >
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--sp-4)' }}>
+          <div className="field">
+            <span className="label">操作类型</span>
+            <select className="select" value={opType} onChange={e => setOpType(e.target.value)}>
+              {opTypes.map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <span className="label">操作日期</span>
+            <input className="input" type="date" value={date} onChange={e => setDate(e.target.value)} />
+          </div>
+          <div className="field">
+            <span className="label">介质（可选）</span>
+            <select className="select" value={medium} onChange={e => setMedium(e.target.value)}>
+              <option value="">不记录</option>
+              {media.map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
+            </select>
+          </div>
+          {opType === 'tube' && (
+            <div className="field">
+              <span className="label">目标冻存盒（可选）</span>
+              <select className="select" value={boxId} onChange={e => setBoxId(e.target.value)}>
+                <option value="">不放管，仅记录</option>
+                {boxes.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
+              </select>
+            </div>
+          )}
+        </div>
+        {opType === 'tube' && boxId && (
+          <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginTop: 'var(--sp-3)' }}>
+            将按盒内空格顺序自动放管；孔位不足时仅放入可用的空格。
+          </div>
+        )}
+
+        <div style={{ borderTop: '1px solid var(--border)', margin: 'var(--sp-5) 0' }} />
+
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <button className="btn btn-primary" onClick={() => setScanOpen(true)}>
+            <ScanLine size={18} /> 扫码添加
+          </button>
+          <div className="field" style={{ flex: '1 1 260px', maxWidth: 420 }}>
+            <span className="label">搜索菌株号</span>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="input mono" value={q} placeholder="输入菌株号 / 条码，回车添加"
+                onChange={e => setQ(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') submitSearch(); }}
+              />
+              <button className="btn btn-ghost" onClick={submitSearch} disabled={!q.trim() || searching}>
+                <Search size={16} /> 搜索
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 8 }}>
+          支持扫码枪 / 摄像头连续扫码；重复菌株自动去重。
+        </div>
+
+        <IsoSearchResults rows={results} searching={searching} onPick={r => add(r)} />
+
+        {selected.length > 0 ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 'var(--sp-4)' }}>
+            {selected.map(r => (
+              <span key={r.id} className="pill ok" style={{ padding: '7px 11px', fontSize: 'var(--fs-sm)', gap: 8 }}>
+                <span className="mono">{r.isolate_no}</span>
+                <button type="button" aria-label={`移除 ${r.isolate_no}`} title="移除"
+                  onClick={() => remove(r.id)}
+                  style={{ display: 'inline-flex', border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0, opacity: .7 }}>
+                  <X size={13} />
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : (
+          <div className="muted" style={{ marginTop: 'var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
+            尚未添加菌株 — 扫码或搜索后点击结果加入本批。
+          </div>
+        )}
+
+        <div className="field" style={{ marginTop: 'var(--sp-4)' }}>
+          <span className="label">备注（可选）</span>
+          <input className="input" value={note} onChange={e => setNote(e.target.value)} placeholder="如同一批操作的分组、异常说明…" />
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginTop: 'var(--sp-5)', flexWrap: 'wrap' }}>
+          <span className="muted num" style={{ fontSize: 'var(--fs-sm)' }}>
+            {dictLabel(opTypes, opType)} · {date} · 共 {selected.length} 株{opType === 'tube' && boxId ? '（提交时自动放管）' : ''}
+          </span>
+          <button className="btn btn-primary" disabled={!selected.length || submitting} onClick={submit}>
+            {submitting ? '提交中…' : `提交补录（${selected.length} 株）`}
+          </button>
+        </div>
+      </SectionCard>
+
+      <div style={{ marginTop: 'var(--sp-5)' }}>
+        <SectionCard eyebrow="记录" title="近期工作记录" bleed
+          actions={<button className="btn btn-ghost btn-sm" onClick={() => { setRecentLoading(true); void loadRecent(); }}>刷新</button>}>
+          {recentLoading ? (
+            <div style={{ padding: 'var(--sp-5)' }}><SkeletonLines rows={4} /></div>
+          ) : recent.length === 0 ? (
+            <EmptyState icon={<ClipboardList size={20} />} title="暂无工作记录" hint="提交本页补录后，记录会显示在这里" />
+          ) : (
+            <div style={{ overflow: 'auto' }}>
+              <table className="table">
+                <thead><tr><th>日期</th><th>操作</th><th className="num">株数</th><th>操作人</th></tr></thead>
+                <tbody>
+                  {recent.map(r => (
+                    <tr key={r.id}>
+                      <td className="num">{r.op_date}</td>
+                      <td>{dictLabel(opTypes, r.op_type)}</td>
+                      <td className="num">{r.count}</td>
+                      <td>{r.operator || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </SectionCard>
+      </div>
+
+      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码添加菌株（可连续扫）" />
+    </div>
+  );
+}
