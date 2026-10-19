@@ -15,6 +15,18 @@
 
 ---
 
+## [1.3.0] - 2026-10-19
+### 新增 Added: 操作员极简入口 + 批量补录(一次多株) + 巡检异常上报/解决 + 存储总览(基础)
+- 操作员入口 `client/src/pages/operator/OperatorHome.tsx`：登录后极简工作台，两张大卡片「FTA 卡」（→ `#/fta`，只读为主）与「晚疫病菌」（展开功能磁贴：活化 / 转板 / 转冻存管 / 巡检 / 存储查看）；页头显示当前操作员与「今天已完成 N 次补录」。
+- 批量补录 `client/src/pages/operator/BatchRecord.tsx`：读地址栏 `?type=activate|plate|tube` 预选操作类型（亦可在下拉中改选，取自字典 `op_type`）；填操作日期、可选介质（`medium`）、转冻存管时可选「目标冻存盒」（`/api/locations` 设备→子盒拉平）；扫码（ScanDialog / 扫码枪）或搜索（`/api/isolates?q=`）把菌株加入去重 chips（一次多株）；提交 `POST /api/work-records` → toast「已记录 N 株（放管 M）」→ 清空选择并刷新「近期工作记录」（日期/操作/株数/操作人）。
+- 巡检异常 `client/src/pages/operator/Inspection.tsx`：选检查类别（活化/转板/冻存管）+ 扫码/搜索单选菌株 + 问题下拉（`inspect_issue`）+ 可选备注 → `POST /api/inspections`；下方「未解决异常」表（菌株号/类别/问题/操作人/时间）每行「标记解决」→ `PATCH /api/inspections/:id/resolve`（无 body）后刷新。
+- 存储总览 `client/src/pages/operator/StorageOverview.tsx`：`GET /api/storage/overview` 按设备渲染卡片，每盒显示占用/总孔位进度、在存菌数与异常数（>0 红色高亮）；底部占位说明 3D 等距视图将于 N-F2 上线。
+- 共用 `client/src/pages/operator/shared.tsx`：`useDict`（字典下拉）、`useIsolateSearch`（输入防抖 + 扫码检索）、`IsoSearchResults` 结果列表，供批量补录与巡检复用。
+- 角色感知导航 `client/src/App.tsx`：`operator` 仅显示「工作台 / 消息中心」极简导航（FTA 经工作台入口进入），空 hash 默认落到 `#/operator`；admin/editor 维持原有全功能导航；新增 4 条懒加载路由（`#/operator`、`#/operator/record`、`#/operator/inspection`、`#/operator/storage`，admin 亦可访问）。FTA 模块未改动，操作员在其中的越权写操作由后端返回 403。
+- 纯前端改动，无后端变更；`npm run build` 与 `tsc --noEmit` 均通过。
+
+---
+
 ## [1.2.0] - 2026-10-19
 ### 变更 Changed: 前端设计统一精修(页面头部/卡片/表格/空态与骨架/导航与顶栏/字阶节奏/暗色对齐)
 - 设计基座 `client/src/styles/theme.css`：新增 `.section-title`/`.subhead`（次级区块头）、`.section-card`（小 eyebrow + 标题 + 右侧动作 + 发丝分隔 + 卡体，含 `--bleed` 整宽表格变体）、`.tabs`/`.tab`（分段标签）、`.skeleton-line`/`.skeleton-card`（形状匹配骨架）、`.empty-state`/`.empty-ico`（圆形图标空态）、`.topbar`/`.user-chip`/`.user-avatar`/`.nav-meta`、`.page-sub`（页头副标题）与 `.table .num`（数值列右对齐）/`.ta-r` 工具类。全部走既有令牌，无硬编码颜色。
