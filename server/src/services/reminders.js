@@ -18,5 +18,33 @@ export function postDueReminders() {
         `最近活化 ${r.last_activation_date}，到期 ${d.due_date}（${d.overdue ? '逾期' + Math.abs(d.days_left) + '天' : d.days_left + '天后'}）`, 'isolate', r.id]);
     n++;
   }
+
+  // 阶段N（操作员工作流）：阈值规则驱动的操作提醒。
+  // 转板后超 N 天未检查 / 活化后超 N 天未转管：以最近一条对应 kind 的传代事件为起点。
+  const RULES = [
+    { key: 'plate.check', kind: 'plate', label: '转板后', suffix: '未检查' },
+    { key: 'activate.to_tube', kind: 'activate', label: '活化后', suffix: '未转管' },
+  ];
+  const today = new Date().toISOString().slice(0, 10);
+  for (const rule of RULES) {
+    const cfg = get('SELECT days FROM threshold_rule WHERE key=? AND enabled=1', [rule.key]);
+    if (!cfg || !(cfg.days > 0)) continue;
+    for (const iso of all('SELECT id, isolate_no FROM isolate')) {
+      const ev = get(
+        'SELECT activation_date FROM subculture_event WHERE isolate_id=? AND kind=? AND activation_date IS NOT NULL ' +
+        'ORDER BY activation_date DESC, created_at DESC LIMIT 1', [iso.id, rule.kind]);
+      if (!ev?.activation_date) continue;
+      const daysSince = Math.floor((new Date(today) - new Date(ev.activation_date)) / 86400000);
+      if (!(daysSince > cfg.days)) continue;
+      const title = `${rule.label}超 ${cfg.days} 天${rule.suffix}：${iso.isolate_no}`;
+      // 去重：同一菌株、同一标题（含阈值 X）24h 内只投一次；标题区分不同 kind 的提醒
+      const dup = get("SELECT id FROM sys_message WHERE type='due' AND ref_table='isolate' AND ref_id=? AND title=? AND created_at > datetime('now','-1 day')", [iso.id, title]);
+      if (dup) continue;
+      run('INSERT INTO sys_message (id,user_id,role,type,title,body,ref_table,ref_id) VALUES (?,?,?,?,?,?,?,?)',
+        [crypto.randomUUID(), null, null, 'due', title,
+          `${rule.label} ${ev.activation_date}，已 ${daysSince} 天（阈值 ${cfg.days} 天）`, 'isolate', iso.id]);
+      n++;
+    }
+  }
   return n;
 }

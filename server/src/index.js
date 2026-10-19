@@ -34,6 +34,10 @@ import usersRoutes from './routes/users.js';
 import themeRoutes from './routes/theme.js';
 import mapCfgRoutes from './routes/mapcfg.js';
 import generalSettingsRoutes from './routes/general-settings.js';
+import workRecordsRoutes from './routes/work-records.js';
+import inspectionsRoutes from './routes/inspections.js';
+import thresholdsRoutes from './routes/thresholds.js';
+import storageRoutes from './routes/storage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = parseInt(process.env.PLB_PORT || '7801');
@@ -109,6 +113,10 @@ export async function buildApp() {
   await fastify.register(themeRoutes);
   await fastify.register(mapCfgRoutes);
   await fastify.register(generalSettingsRoutes);
+  await fastify.register(workRecordsRoutes);
+  await fastify.register(inspectionsRoutes);
+  await fastify.register(thresholdsRoutes);
+  await fastify.register(storageRoutes);
   return fastify;
 }
 
