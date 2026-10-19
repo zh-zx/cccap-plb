@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { PageHeader } from '../components/ui';
+import { PageHeader, Tabs } from '../components/ui';
 import Users from './settings/Users';
 import AiAccess from './settings/AiAccess';
 import Basic from './settings/Basic';
@@ -11,12 +11,8 @@ export default function Settings() {
   const [tab, setTab] = useState('users');
   return (
     <div className="fade-up">
-      <PageHeader eyebrow="系统 · 管理员" title="系统设置" />
-      <div style={{ display: 'flex', gap: 8, margin: 'var(--sp-4) 0 var(--sp-5)' }}>
-        {TABS.map(([id, label]) => (
-          <button key={id} className={`btn ${tab === id ? 'btn-primary' : 'btn-ghost'}`} onClick={() => setTab(id)}>{label}</button>
-        ))}
-      </div>
+      <PageHeader eyebrow="系统 · 管理员" title="系统设置" subtitle="用户与权限、AI 接入、系统参数与数据库备份——仅管理员可进入。" />
+      <Tabs tabs={TABS} value={tab} onChange={setTab} />
       <div key={tab} className="anim-fade">
         {tab === 'users' && <Users />}
         {tab === 'ai' && <AiAccess />}

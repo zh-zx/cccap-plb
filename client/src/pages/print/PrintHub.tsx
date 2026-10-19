@@ -1,13 +1,16 @@
 import { useState } from 'react';
+import { PageHeader, Tabs } from '../../components/ui';
 import PrintCenter from './PrintCenter';
 import Designer from './Designer';
+
+const TABS: [string, string][] = [['center', '打印中心'], ['design', '模板设计']];
 export default function PrintHub() {
   const [tab, setTab] = useState('center');
-  return (<div className="fade-up"><h1 className="page-title">标签打印</h1>
-    <div style={{ display:'flex', gap:8, margin:'var(--sp-4) 0 var(--sp-5)' }}>
-      <button className={`btn ${tab==='center'?'btn-primary':'btn-ghost'}`} onClick={()=>setTab('center')}>打印中心</button>
-      <button className={`btn ${tab==='design'?'btn-primary':'btn-ghost'}`} onClick={()=>setTab('design')}>模板设计</button>
+  return (
+    <div className="fade-up">
+      <PageHeader eyebrow="系统" title="标签打印" subtitle="经打印代理输出菌株与样品标签，支持系统驱动、BarTender 与 ZPL 三种渠道。" />
+      <Tabs tabs={TABS} value={tab} onChange={setTab} />
+      <div key={tab} className="anim-fade">{tab === 'center' ? <PrintCenter /> : <Designer />}</div>
     </div>
-    <div key={tab} className="anim-fade">{tab==='center' ? <PrintCenter/> : <Designer/>}</div>
-  </div>);
+  );
 }

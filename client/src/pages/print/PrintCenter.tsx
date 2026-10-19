@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { Printer } from 'lucide-react';
 import { api } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
 
@@ -223,7 +224,7 @@ export default function PrintCenter() {
               </span>
             </label>
           ))}
-          {filtered.length === 0 && <EmptyState title="没有匹配记录" hint={kind === 'fta_sample' ? '调整搜索词或先在样品库录入/回收样品' : '调整搜索词或先录入菌株'} />}
+          {filtered.length === 0 && <EmptyState icon={<Printer size={20} />} title="没有匹配记录" hint={kind === 'fta_sample' ? '调整搜索词或先在样品库录入/回收样品' : '调整搜索词或先录入菌株'} />}
         </div>
         <div className="muted" style={{ padding: '10px 16px', fontSize: 'var(--fs-sm)', borderTop: '1px solid var(--border)' }}>
           已选 {ids.length} / 共 {filtered.length} 条
@@ -358,7 +359,7 @@ export default function PrintCenter() {
           ) : (
             <div style={{ overflowX: 'auto' }}>
               <table className="table">
-                <thead><tr><th>时间</th><th>模板</th><th>数量</th><th>目标</th><th>方式</th><th>状态</th><th>操作</th></tr></thead>
+                <thead><tr><th className="num">时间</th><th>模板</th><th className="num">数量</th><th>目标</th><th>方式</th><th>状态</th><th className="ta-r">操作</th></tr></thead>
                 <tbody>
                   {queue.map(j => (
                     <tr key={j.id}>

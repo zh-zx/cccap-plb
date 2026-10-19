@@ -1,18 +1,11 @@
 import type { ReactNode } from 'react';
+import { SectionCard } from '../../components/ui';
 
 /* 帮助说明页：把全平台的操作常识集中在这里，让用户自助解决。
-   观感与另外三个标签一致：eyebrow(.label) + 卡头标题 + 卡体内容。 */
+   观感与另外三个标签一致：eyebrow + 标题 + 发丝分隔 + 卡体（共享 SectionCard）。 */
 
 function Section({ id, eyebrow, title, children }: { id: string; eyebrow: string; title: string; children: ReactNode }) {
-  return (
-    <div id={id} className="card" style={{ overflow: 'hidden', scrollMarginTop: 12 }}>
-      <div style={{ padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
-        <div className="label" style={{ marginBottom: 3 }}>{eyebrow}</div>
-        <b style={{ fontSize: 'var(--fs-lg)' }}>{title}</b>
-      </div>
-      <div style={{ padding: 'var(--sp-5)', lineHeight: 1.75 }}>{children}</div>
-    </div>
-  );
+  return <SectionCard id={id} eyebrow={eyebrow} title={title}><div style={{ lineHeight: 1.75 }}>{children}</div></SectionCard>;
 }
 
 /* 代码 / 配置块（与 AI 接入页同一观感） */

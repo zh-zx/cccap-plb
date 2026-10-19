@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, CSSProperties, PointerEvent as RPointerEvent } from 'react';
+import { LayoutTemplate } from 'lucide-react';
 import { api } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
 
@@ -232,7 +233,7 @@ export default function Designer() {
               </div>
             </div>
           ))}
-          {templates.length === 0 && <EmptyState title="还没有模板" hint="点“+ 新建”开始设计" />}
+          {templates.length === 0 && <EmptyState icon={<LayoutTemplate size={20} />} title="还没有模板" hint="点“+ 新建”开始设计" />}
         </div>
       </div>
 

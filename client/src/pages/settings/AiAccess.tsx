@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Copy, Plus, KeyRound, RefreshCw, Zap } from 'lucide-react';
+import { Copy, Plus, KeyRound, RefreshCw, ScrollText, Zap } from 'lucide-react';
 import { api } from '../../api';
-import { Modal, EmptyState, toast } from '../../components/ui';
+import { Modal, EmptyState, SubHeader, SectionCard, SkeletonLines, toast } from '../../components/ui';
 import { ROLE_WORD, ROLE_DESC, ROLE_ORDER, copyText } from './shared';
 
 const STATUS_TONE: Record<string, string> = { active: 'ok', disabled: 'warn', revoked: 'danger' };
@@ -144,32 +144,23 @@ export default function AiAccess() {
   const conn = plain ? buildConnect(origin, plain) : null;
 
   return (
-    <div>
+    <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
       {/* 顶部：说明 + 发一把钥匙 */}
-      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 'var(--sp-5)' }}>
-        <p className="muted" style={{ margin: 0, maxWidth: '68ch' }}>
-          这页只管三件事：<b>给谁用 AI</b>、<b>怎么接入</b>、<b>AI 干了啥</b>。术语都藏在背后——你只需发一把「钥匙」（令牌），
-          对方拿它接入，权限就按你选的那一档来，越权的一律被服务端挡下。
-        </p>
-        <button className="btn btn-primary btn-sm" onClick={openIssue} style={{ flex: '0 0 auto' }}><Plus size={16} /> 发一把钥匙</button>
-      </div>
+      <SubHeader title="钥匙与接入" hint="这页只管三件事：给谁用 AI、怎么接入、AI 干了啥。术语都藏在背后——你只需发一把「钥匙」（令牌），对方拿它接入，权限就按你选的那一档来，越权的一律被服务端挡下。" actions={
+        <button className="btn btn-primary btn-sm" onClick={openIssue}><Plus size={16} /> 发一把钥匙</button>
+      } />
 
       {/* 区块① 谁能用 AI */}
-      <div className="card" style={{ overflow: 'hidden', marginBottom: 'var(--sp-5)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
-          <b style={{ fontSize: 'var(--fs-lg)' }}>谁能用 AI（钥匙 / 令牌）</b>
-          <button className="btn btn-ghost btn-sm" onClick={loadTokens}><RefreshCw size={14} /> 刷新</button>
-        </div>
+      <SectionCard eyebrow="钥匙" title="谁能用 AI（钥匙 / 令牌）" bleed
+        actions={<button className="btn btn-ghost btn-sm" onClick={loadTokens}><RefreshCw size={14} /> 刷新</button>}>
         {loadingTokens ? (
-          <div style={{ padding: 'var(--sp-5)', display: 'grid', gap: 10 }}>
-            {Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton" style={{ height: 22 }} />)}
-          </div>
+          <div style={{ padding: 'var(--sp-5)' }}><SkeletonLines rows={4} /></div>
         ) : tokens.length === 0 ? (
-          <EmptyState title="还没有发过钥匙" hint="点右上「+ 发一把钥匙」给某个人开通 AI 接入" />
+          <EmptyState icon={<KeyRound size={20} />} title="还没有发过钥匙" hint="点右上「+ 发一把钥匙」给某个人开通 AI 接入" />
         ) : (
           <table className="table">
             <thead><tr>
-              <th>给谁</th><th>权限</th><th>状态</th><th>最近用</th><th style={{ textAlign: 'right' }}>次数</th><th style={{ textAlign: 'right' }}>操作</th>
+              <th>给谁</th><th>权限</th><th>状态</th><th>最近用</th><th className="num">次数</th><th className="ta-r">操作</th>
             </tr></thead>
             <tbody>
               {tokens.map(t => (
@@ -181,8 +172,8 @@ export default function AiAccess() {
                   </td>
                   <td><span className={`pill ${STATUS_TONE[t.status] || ''}`}>{STATUS_ZH[t.status] || t.status}</span></td>
                   <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{t.last_used_at || <span className="muted">从未</span>}</td>
-                  <td className="num" style={{ textAlign: 'right' }}>{t.use_count ?? 0}</td>
-                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                  <td className="num">{t.use_count ?? 0}</td>
+                  <td className="ta-r" style={{ whiteSpace: 'nowrap' }}>
                     <button className="btn btn-ghost btn-sm" onClick={copyMethods} title="复制四种接入方法">复制接入法</button>
                     {t.status === 'active' && <button className="btn btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => act(t.id, 'disable')}>禁用</button>}
                     {t.status === 'disabled' && <button className="btn btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => act(t.id, 'enable')}>启用</button>}
@@ -193,12 +184,11 @@ export default function AiAccess() {
             </tbody>
           </table>
         )}
-      </div>
+      </SectionCard>
 
       {/* 测试连接 */}
-      <div className="card card-pad" style={{ marginBottom: 'var(--sp-5)' }}>
-        <b style={{ fontSize: 'var(--fs-lg)' }}>测试连接</b>
-        <p className="muted" style={{ margin: '6px 0 var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
+      <SectionCard eyebrow="自检" title="测试连接">
+        <p className="muted" style={{ margin: '0 0 var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
           粘贴一把钥匙，检查它能不能连通、返回什么角色。排查「AI 说连不上」时先用这里自测。
         </p>
         <div style={{ display: 'flex', gap: 'var(--sp-3)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
@@ -215,23 +205,18 @@ export default function AiAccess() {
             <span className={`pill ${testRes.phase === 'ok' ? 'ok' : 'danger'}`}>{testRes.phase === 'ok' ? '✅ ' + testRes.msg : '⚠️ ' + testRes.msg}</span>
           </div>
         )}
-      </div>
+      </SectionCard>
 
       {/* 区块③ AI 干了什么（审计） */}
-      <div className="card" style={{ overflow: 'hidden' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
-          <b style={{ fontSize: 'var(--fs-lg)' }}>AI 干了什么（最近调用）</b>
-          <button className="btn btn-ghost btn-sm" onClick={loadAudit}><RefreshCw size={14} /> 刷新</button>
-        </div>
+      <SectionCard eyebrow="审计" title="AI 干了什么（最近调用）" bleed
+        actions={<button className="btn btn-ghost btn-sm" onClick={loadAudit}><RefreshCw size={14} /> 刷新</button>}>
         {loadingAudit ? (
-          <div style={{ padding: 'var(--sp-5)', display: 'grid', gap: 10 }}>
-            {Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton" style={{ height: 22 }} />)}
-          </div>
+          <div style={{ padding: 'var(--sp-5)' }}><SkeletonLines rows={4} /></div>
         ) : audit.length === 0 ? (
-          <EmptyState title="还没有 AI 调用记录" hint="发钥匙并让 AI 接入调用后，这里会逐条留痕" />
+          <EmptyState icon={<ScrollText size={20} />} title="还没有 AI 调用记录" hint="发钥匙并让 AI 接入调用后，这里会逐条留痕" />
         ) : (
           <table className="table">
-            <thead><tr><th style={{ width: 170 }}>时间</th><th>令牌名</th><th>工具</th><th style={{ textAlign: 'right' }}>结果</th></tr></thead>
+            <thead><tr><th style={{ width: 170 }}>时间</th><th>令牌名</th><th>工具</th><th className="ta-r">结果</th></tr></thead>
             <tbody>
               {audit.map(r => {
                 const a = safeJson(r.after_json);
@@ -241,7 +226,7 @@ export default function AiAccess() {
                     <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{r.timestamp || '—'}</td>
                     <td>{a?.name || r.username || <span className="muted">—</span>}</td>
                     <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{a?.tool || '—'}</td>
-                    <td style={{ textAlign: 'right' }}>
+                    <td className="ta-r">
                       <span className={`pill ${ok ? 'ok' : 'danger'}`}>{ok ? '成功' : '拒绝'}</span>
                     </td>
                   </tr>
@@ -250,7 +235,7 @@ export default function AiAccess() {
             </tbody>
           </table>
         )}
-      </div>
+      </SectionCard>
 
       {/* 发钥匙 Modal */}
       <Modal open={issueOpen} onClose={closeIssue} wide

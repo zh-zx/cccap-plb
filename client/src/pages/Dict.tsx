@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
+import { BookMarked } from 'lucide-react';
 import { api } from '../api';
+import { PageHeader, EmptyState, SkeletonLines } from '../components/ui';
 
 const GROUP_ZH: Record<string, string> = {
   country: '国别', province: '国内省份', card_type: '卡片类型', courier: '快递公司',
@@ -26,8 +28,7 @@ export default function Dict() {
 
   return (
     <div className="fade-up">
-      <h1 className="page-title">字典管理</h1>
-      <p className="muted" style={{ margin: '6px 0 var(--sp-5)' }}>维护下拉取值（国别/省份/基因型/介质…）。增删需 editor 及以上权限。</p>
+      <PageHeader eyebrow="资源" title="字典管理" subtitle="维护下拉取值（国别 / 省份 / 基因型 / 介质…）。增删需 editor 及以上权限。" />
 
       <div className="card card-pad" style={{ marginBottom: 'var(--sp-4)', display: 'flex', gap: 'var(--sp-3)', alignItems: 'flex-end', flexWrap: 'wrap' }}>
         <div className="field" style={{ minWidth: 180 }}>
@@ -43,21 +44,19 @@ export default function Dict() {
 
       <div className="card" style={{ overflow: 'hidden' }}>
         {loading ? (
-          <div style={{ padding: 'var(--sp-5)', display: 'grid', gap: 10 }}>
-            {Array.from({ length: 6 }).map((_, i) => <div key={i} className="skeleton" style={{ height: 22 }} />)}
-          </div>
+          <div style={{ padding: 'var(--sp-5)' }}><SkeletonLines rows={6} /></div>
         ) : (
           <table className="table">
-            <thead><tr><th style={{ width: 160 }}>代码</th><th>中文名</th><th style={{ width: 90, textAlign: 'right' }}>操作</th></tr></thead>
+            <thead><tr><th style={{ width: 160 }}>代码</th><th>中文名</th><th className="ta-r" style={{ width: 90 }}>操作</th></tr></thead>
             <tbody>
               {items.map(i => (
                 <tr key={i.id}>
                   <td className="mono">{i.code}</td>
                   <td>{i.title_zh}</td>
-                  <td style={{ textAlign: 'right' }}><button className="btn btn-ghost btn-sm" onClick={() => del(i.id)}>删除</button></td>
+                  <td className="ta-r"><button className="btn btn-ghost btn-sm" onClick={() => del(i.id)}>删除</button></td>
                 </tr>
               ))}
-              {items.length === 0 && <tr><td colSpan={3} className="muted" style={{ padding: 'var(--sp-5)' }}>该分组暂无数据</td></tr>}
+              {items.length === 0 && <tr><td colSpan={3}><EmptyState icon={<BookMarked size={20} />} title="该分组暂无数据" hint="在上方填写代码与中文名后点「新增」" /></td></tr>}
             </tbody>
           </table>
         )}

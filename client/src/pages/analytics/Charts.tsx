@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
+import { BarChart3 } from 'lucide-react';
 import { api } from '../../api';
-import { StatCard } from '../../components/ui';
+import { StatCard, SectionCard, EmptyState } from '../../components/ui';
 import { Chart, useChartTheme } from '../../components/chart';
 
 type Bucket = { k: string; c: number };
@@ -146,29 +147,25 @@ export default function Charts() {
     })();
   }, []);
 
-  if (err) return <div className="card card-pad"><span className="muted">{err}</span></div>;
+  if (err) return <div className="card"><EmptyState icon={<BarChart3 size={20} />} title="加载失败" hint={err} /></div>;
 
   if (!s) {
     return (
       <div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: 'var(--sp-4)', marginBottom: 'var(--sp-5)' }}>
-          {[0, 1, 2, 3].map(i => <div key={i} className="skeleton" style={{ height: 104, borderRadius: 'var(--radius)' }} />)}
+          {[0, 1, 2, 3].map(i => <div key={i} className="skeleton skeleton-card" style={{ height: 104 }} />)}
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(330px,1fr))', gap: 'var(--sp-4)' }}>
-          {[0, 1, 2, 3, 4].map(i => <div key={i} className="skeleton" style={{ height: 360, borderRadius: 'var(--radius)' }} />)}
+          {[0, 1, 2, 3, 4].map(i => <div key={i} className="skeleton skeleton-card" style={{ height: 360 }} />)}
         </div>
       </div>
     );
   }
 
   const card = (title: string, node: ReactNode, hint?: string) => (
-    <div className="card card-pad">
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginBottom: 10 }}>
-        <div className="label">{title}</div>
-        {hint && <div className="muted num" style={{ fontSize: 'var(--fs-xs)' }}>{hint}</div>}
-      </div>
+    <SectionCard eyebrow="统计" title={title} actions={hint && <span className="muted num" style={{ fontSize: 'var(--fs-xs)' }}>{hint}</span>}>
       {node}
-    </div>
+    </SectionCard>
   );
   const empty = <div className="muted" style={{ fontSize: 'var(--fs-sm)', padding: '60px 0', textAlign: 'center' }}>暂无数据</div>;
 

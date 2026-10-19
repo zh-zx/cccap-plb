@@ -15,6 +15,20 @@
 
 ---
 
+## [1.2.0] - 2026-10-19
+### 变更 Changed: 前端设计统一精修(页面头部/卡片/表格/空态与骨架/导航与顶栏/字阶节奏/暗色对齐)
+- 设计基座 `client/src/styles/theme.css`：新增 `.section-title`/`.subhead`（次级区块头）、`.section-card`（小 eyebrow + 标题 + 右侧动作 + 发丝分隔 + 卡体，含 `--bleed` 整宽表格变体）、`.tabs`/`.tab`（分段标签）、`.skeleton-line`/`.skeleton-card`（形状匹配骨架）、`.empty-state`/`.empty-ico`（圆形图标空态）、`.topbar`/`.user-chip`/`.user-avatar`/`.nav-meta`、`.page-sub`（页头副标题）与 `.table .num`（数值列右对齐）/`.ta-r` 工具类。全部走既有令牌，无硬编码颜色。
+- 组件 `client/src/components/ui.tsx`：`PageHeader` 增 `subtitle`；`EmptyState` 增可选 lucide `icon`（柔和圆形 + 标题 + 说明）；新增 `SectionCard`、`SubHeader`、`Tabs`、`SkeletonLines` 原语，供全站统一复用。
+- 页面头部统一：`FtaHub`/`IsolateHub`/`AnalyticsHub`/`PrintHub`/`Settings` 由裸 `<h1 className="page-title">` + 按钮行改为 `PageHeader`（eyebrow + Fraunces 标题 + 副标题）+ `Tabs`；`ScanRegister`/`OpLog`/`Dict` 由裸标题 + 行内说明改为 `PageHeader`；`Locations` 改用 `SubHeader`（hub 子内容不再出现第二个大标题）。每页仅保留一个大标题。
+- 卡片系统：`Settings/Basic`、`Settings/Help` 的本地 `Section` 收敛为共享 `SectionCard`；`Dashboard` 三张卡片组、`Charts` 图表卡改用 `SectionCard`（统一 eyebrow/标题/右侧动作/发丝分隔）。
+- 表格统一：`Batches`/`Samples`/`Isolates`/`Due`/`OpLog`/`PrintCenter`/`Users`/`AiAccess`/`Basic`/`Dict` 的数值/日期列表头与单元格统一加 `.num`（右对齐 + 等宽 tabular），操作列改用 `.ta-r`，去除行内 `textAlign` 与临时宽度。
+- 空态与骨架：全站 `EmptyState` 补 lucide 图标并统一版式；`Users`/`AiAccess`/`Dict`/`Basic`/`Messages` 的"一条横杠"骨架改为形状匹配的 `SkeletonLines` / 卡片骨架；`Charts` 图表骨架用 `.skeleton-card`。
+- 导航与顶栏：`App.tsx` 侧栏品牌改为「主名 + 副名」块，底部版本号收敛为 `.nav-meta`；顶栏改用 `.topbar`（发丝分隔 + 统一高度），用户区改为 `.user-chip`（头像首字 + 显示名 + 角色）。
+- 暗色对齐：新增元素全部使用主题令牌（`--surface-2`/`--accent-soft`/`--text-mute` 等），修正了此前若干行内硬编码观感；标签预览画布/扫码取景框等有意保留的白色/深色不动。
+- 纯视觉/结构改动，未触碰任何业务逻辑、数据流与 API 形态；`npm run build` 与 `tsc --noEmit` 均通过。
+
+---
+
 ## [1.1.0] - 2026-10-19
 ### 新增 Added: FTA 发卡批次/样品信息 Excel 导入(含模板) + 打印数据源支持 FTA 样品
 - 后端 `server/src/services/fta-import-excel.js`：新增 `applyBatchRow`（按「批次号」upsert `fta_batch`）与 `applySampleRow`（按「样品编号」upsert `fta_sample`）。仅覆盖本次提供且非空的字段，未提供的列保持原值，避免误清空。卡片类型中文名归一（4样品标准卡→`std4` / 2样品迷你卡或裁切卡→`mini2`，其余原样）；国别形如「中国CN」取尾部字母；样品「卡片编号」查 `fta_card` 回填 `card_id`；「基因型」经 `normalizeSample` 处理多值/伪值（Failed/存疑/chk）→ `genotype_json` + `result_status`。复用 `excel-import.js` 的 `importRows` 骨架（原始行留存审计 + 事务逐行处理）。

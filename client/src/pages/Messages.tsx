@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Inbox } from 'lucide-react';
 import { api } from '../api';
 import { PageHeader, EmptyState, toast } from '../components/ui';
 
@@ -55,8 +56,8 @@ export default function Messages() {
         </>
       } />
       <div className="card" style={{ overflow: 'hidden' }}>
-        {loading ? <div className="skeleton" style={{ height: 140, borderRadius: 0 }} /> :
-          items.length === 0 ? <EmptyState title="暂无消息" hint="系统提醒与通知会出现在这里" /> : (
+        {loading ? <div style={{ padding: 'var(--sp-4) var(--sp-5)' }}><div className="skeleton-rows">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton" style={{ height: 40 }} />)}</div></div> :
+          items.length === 0 ? <EmptyState icon={<Inbox size={20} />} title="暂无消息" hint="系统提醒与通知会出现在这里" /> : (
             <div>
               {items.map(m => (
                 <button key={m.id} onClick={() => open(m)}

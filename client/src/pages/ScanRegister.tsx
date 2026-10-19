@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ScanLine, ArrowRightLeft, Snowflake, CheckCircle2 } from 'lucide-react';
 import { api, qs } from '../api';
-import { Modal, EmptyState, toast } from '../components/ui';
+import { Modal, EmptyState, PageHeader, toast } from '../components/ui';
 import { ScanDialog, useUsbScan } from '../components/Scan';
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -91,10 +91,7 @@ export default function ScanRegister({ user }: { user?: any }) {
 
   return (
     <div className="fade-up">
-      <h1 className="page-title">扫码登记</h1>
-      <div className="muted" style={{ margin: 'var(--sp-2) 0 var(--sp-5)' }}>
-        操作人：<b>{me || '—'}</b>，自动记录（无需手填）
-      </div>
+      <PageHeader eyebrow="概览" title="扫码登记" subtitle={<>操作人：<b>{me || '—'}</b>，自动记录（无需手填）。</>} />
 
       <div className="card card-pad" style={{ marginBottom: 'var(--sp-5)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -162,7 +159,7 @@ export default function ScanRegister({ user }: { user?: any }) {
       )}
 
       {!sel && !busy && matches.length === 0 && (
-        <div className="card card-pad"><EmptyState title="等待扫码" hint="扫描菌株条码，或手动输入菌株号后按回车" /></div>
+        <div className="card card-pad"><EmptyState icon={<ScanLine size={20} />} title="等待扫码" hint="扫描菌株条码，或手动输入菌株号后按回车" /></div>
       )}
 
       <Modal open={tubeOpen} onClose={() => setTubeOpen(false)} title={`转冻存管保存 · ${sel?.isolate?.isolate_no || ''}`}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { ClipboardList, RefreshCw } from 'lucide-react';
 import { api, qs } from '../api';
-import { EmptyState, toast } from '../components/ui';
+import { EmptyState, PageHeader, toast } from '../components/ui';
 
 const KIND_LABEL: Record<string, string> = { plate: '转平板', tube: '转冻存管' };
 
@@ -21,8 +21,7 @@ export default function OpLog() {
 
   return (
     <div className="fade-up">
-      <h1 className="page-title">操作记录</h1>
-      <div className="muted" style={{ margin: 'var(--sp-2) 0 var(--sp-5)' }}>扫码登记的操作（转平板 / 转冻存管）按时间倒序，操作人自动归属登录用户。</div>
+      <PageHeader eyebrow="系统" title="操作记录" subtitle="扫码登记的操作（转平板 / 转冻存管）按时间倒序，操作人自动归属登录用户。" />
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 'var(--sp-4)', flexWrap: 'wrap' }}>
         <input className="input" style={{ width: 220 }} placeholder="按操作人筛选" value={operator}
@@ -33,7 +32,7 @@ export default function OpLog() {
 
       <div className="card" style={{ overflow: 'auto' }}>
         <table className="table">
-          <thead><tr><th>时间</th><th>菌株号</th><th>操作</th><th>操作人</th><th>日期</th></tr></thead>
+          <thead><tr><th className="num">时间</th><th>菌株号</th><th>操作</th><th>操作人</th><th className="num">日期</th></tr></thead>
           <tbody>
             {rows.map(r => (
               <tr key={r.id}>
@@ -44,7 +43,7 @@ export default function OpLog() {
                 <td className="num">{r.kind === 'tube' ? (r.return_date || '—') : (r.activation_date || '—')}</td>
               </tr>
             ))}
-            {rows.length === 0 && <tr><td colSpan={5}><EmptyState title="暂无操作记录" hint="在「扫码登记」页登记后，这里会显示记录" /></td></tr>}
+            {rows.length === 0 && <tr><td colSpan={5}><EmptyState icon={<ClipboardList size={20} />} title="暂无操作记录" hint="在「扫码登记」页登记后，这里会显示记录" /></td></tr>}
           </tbody>
         </table>
       </div>

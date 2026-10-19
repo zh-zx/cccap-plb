@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Copy, RefreshCw, HardDriveDownload, Sun, Moon, Download, Upload, X } from 'lucide-react';
+import { Copy, RefreshCw, HardDriveDownload, Sun, Moon, Download, Upload, X, Database } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { api, downloadFile, getToken } from '../../api';
-import { EmptyState, toast } from '../../components/ui';
+import { EmptyState, SectionCard, SkeletonLines, toast } from '../../components/ui';
 import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, setCustomAccent, apply } from '../../theme';
 import type { PresetAccent } from '../../theme';
 import { copyText } from './shared';
@@ -28,20 +28,9 @@ function fmtTime(ms: number): string {
   return Number.isNaN(d.getTime()) ? String(ms) : d.toLocaleString();
 }
 
-/* 区块：eyebrow 小标题 + 卡头标题（+ 右侧动作） + 卡体内容，保持三标签一致观感 */
+/* 区块：统一走共享 SectionCard（小 eyebrow + 标题 + 右侧动作 + 发丝分隔 + 卡体） */
 function Section({ eyebrow, title, actions, children }: { eyebrow: string; title: string; actions?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="card" style={{ overflow: 'hidden' }}>
-      <div style={{ padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
-        <div className="label" style={{ marginBottom: 3 }}>{eyebrow}</div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          <b style={{ fontSize: 'var(--fs-lg)' }}>{title}</b>
-          {actions && <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>{actions}</div>}
-        </div>
-      </div>
-      <div style={{ padding: 'var(--sp-5)' }}>{children}</div>
-    </div>
-  );
+  return <SectionCard eyebrow={eyebrow} title={title} actions={actions}>{children}</SectionCard>;
 }
 
 /* 主题/配色控件（与右上角同款交互，就近复用 theme.ts） */
@@ -477,21 +466,19 @@ export default function Basic() {
           点「立即备份」把当前数据库完整快照存到服务器 <span className="mono">server/data/backups/</span>；「导出当前数据库」直接下载一份最新快照。列表按时间倒序，可逐份下载。
         </div>
         {loadingBackups ? (
-          <div style={{ display: 'grid', gap: 10 }}>
-            {Array.from({ length: 3 }).map((_, i) => <div key={i} className="skeleton" style={{ height: 22 }} />)}
-          </div>
+          <SkeletonLines rows={3} />
         ) : backups.length === 0 ? (
-          <EmptyState title="还没有备份" hint="点右上「立即备份」生成第一份快照" />
+          <EmptyState icon={<Database size={20} />} title="还没有备份" hint="点右上「立即备份」生成第一份快照" />
         ) : (
           <table className="table">
-            <thead><tr><th>文件名</th><th style={{ textAlign: 'right' }}>大小</th><th style={{ textAlign: 'right' }}>时间</th><th style={{ textAlign: 'right' }}>操作</th></tr></thead>
+            <thead><tr><th>文件名</th><th className="num">大小</th><th className="num">时间</th><th className="ta-r">操作</th></tr></thead>
             <tbody>
               {backups.map(b => (
                 <tr key={b.file}>
                   <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{b.file}</td>
-                  <td className="num" style={{ textAlign: 'right' }}>{fmtSize(b.size)}</td>
-                  <td className="mono" style={{ textAlign: 'right', fontSize: 'var(--fs-sm)' }}>{fmtTime(b.mtime)}</td>
-                  <td style={{ textAlign: 'right' }}>
+                  <td className="num">{fmtSize(b.size)}</td>
+                  <td className="num" style={{ fontSize: 'var(--fs-sm)' }}>{fmtTime(b.mtime)}</td>
+                  <td className="ta-r">
                     <button className="btn btn-ghost btn-sm" onClick={() => downloadBackup(b.file)}><Download size={13} /> 下载</button>
                   </td>
                 </tr>

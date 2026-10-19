@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { CalendarClock, Inbox } from 'lucide-react';
 import { api } from '../api';
-import { PageHeader, StatCard, EmptyState } from '../components/ui';
+import { PageHeader, StatCard, EmptyState, SectionCard } from '../components/ui';
 
 type Summary = { samples_total: number; isolates_total: number; due_overdue: number; due_soon: number };
 type DueRow = { id: string; isolate_no: string; due_date: string | null; overdue: boolean; due_soon: boolean; days_left: number | null };
@@ -48,12 +49,8 @@ export default function Dashboard({ user }: { user?: any }) {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 'var(--sp-4)', marginTop: 'var(--sp-5)' }}>
-        <div className="card card-pad">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--sp-3)' }}>
-            <b>到期 / 传代提醒</b>
-            <a className="btn btn-ghost btn-sm" href="#/isolate">查看全部 →</a>
-          </div>
-          {top.length === 0 ? <EmptyState title="暂无到期菌株" hint="没有逾期或 30 天内临期的菌株" /> : (
+        <SectionCard eyebrow="保藏" title="到期 / 传代提醒" actions={<a className="btn btn-ghost btn-sm" href="#/isolate">查看全部 →</a>}>
+          {top.length === 0 ? <EmptyState icon={<CalendarClock size={20} />} title="暂无到期菌株" hint="没有逾期或 30 天内临期的菌株" /> : (
             <div>
               {top.map(r => (
                 <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--border)' }}>
@@ -66,23 +63,18 @@ export default function Dashboard({ user }: { user?: any }) {
               ))}
             </div>
           )}
-        </div>
+        </SectionCard>
 
-        <div className="card card-pad">
-          <b style={{ display: 'block', marginBottom: 'var(--sp-3)' }}>快捷入口</b>
+        <SectionCard eyebrow="导航" title="快捷入口">
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
             {QUICK.filter(q => !q.adminOnly || user?.role === 'admin').map(q => (
               <a key={q.href} className="btn btn-ghost" href={q.href}>{q.label}</a>
             ))}
           </div>
-        </div>
+        </SectionCard>
 
-        <div className="card card-pad">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--sp-3)' }}>
-            <b>最新消息 {unread > 0 && <span className="pill danger">{unread} 未读</span>}</b>
-            <a className="btn btn-ghost btn-sm" href="#/messages">进入消息中心 →</a>
-          </div>
-          {msgs.length === 0 ? <EmptyState title="暂无消息" hint="系统提醒与通知会出现在这里" /> : (
+        <SectionCard eyebrow="通知" title={<>最新消息 {unread > 0 && <span className="pill danger">{unread} 未读</span>}</>} actions={<a className="btn btn-ghost btn-sm" href="#/messages">进入消息中心 →</a>}>
+          {msgs.length === 0 ? <EmptyState icon={<Inbox size={20} />} title="暂无消息" hint="系统提醒与通知会出现在这里" /> : (
             <div>
               {msgs.map(m => (
                 <a key={m.id} href="#/messages" style={{ display: 'block', padding: '9px 0', borderBottom: '1px solid var(--border)', color: 'inherit', textDecoration: 'none' }}>
@@ -94,7 +86,7 @@ export default function Dashboard({ user }: { user?: any }) {
               ))}
             </div>
           )}
-        </div>
+        </SectionCard>
       </div>
     </div>
   );
