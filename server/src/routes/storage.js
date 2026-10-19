@@ -1,25 +1,47 @@
 import { all, get } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 
+function safeMeta(s){ try { return JSON.parse(s) || {}; } catch { return {}; } }
+
+// 盒占用/株数/异常统计（盒的直接 slot 子节点）
+function boxStats(boxId) {
+  const totalSlots = get("SELECT COUNT(*) c FROM storage_node WHERE parent_id=? AND kind='slot'", [boxId]).c;
+  const occupied = get("SELECT COUNT(*) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [boxId]).c;
+  const isolates = get("SELECT COUNT(DISTINCT t.isolate_id) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [boxId]).c;
+  const abnormal = get(
+    "SELECT COUNT(*) c FROM inspection i WHERE i.status='open' AND i.isolate_id IN (" +
+    "SELECT DISTINCT t.isolate_id FROM tube t JOIN storage_node s ON t.storage_node_id=s.id " +
+    "WHERE s.parent_id=? AND t.status='在存')", [boxId]).c;
+  return { totalSlots, occupied, isolates, abnormal };
+}
+function boxRow(box, level) {
+  return { id: box.id, name: box.name, ...boxStats(box.id), level: level ?? null };
+}
+
 // 阶段N（操作员工作流）B2：存储总览（设备 → 盒）。
-// 实验室规模下每盒数条聚合 SQL 足够；abnormal 为盒内菌株的未解决巡检数。
+// 1.3.3：设备下可挂「层/侧」节点（kind='level'），盒挂在层下；此处多遍历一层，
+// 把层下盒并入设备 boxes（带 level 标签），并给出 levels 分组。盒直接挂设备的旧结构保持不变。
 export default async function storageRoutes(fastify) {
   fastify.get('/api/storage/overview', { preHandler: [authMiddleware] }, async () => {
     const devices = all('SELECT * FROM storage_node WHERE parent_id IS NULL ORDER BY kind, name');
     const tree = devices.map((dev) => {
-      const boxes = all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY name', [dev.id]);
+      const directBoxes = all("SELECT * FROM storage_node WHERE parent_id=? AND kind='box' ORDER BY name", [dev.id]);
+      const levelNodes = all("SELECT * FROM storage_node WHERE parent_id=? AND kind='level' ORDER BY name", [dev.id]);
+      const levels = levelNodes.map((lv) => {
+        const m = safeMeta(lv.meta_json);
+        const label = lv.name || (m.level ? `${m.level}层${m.side === 'L' ? '·左' : m.side === 'R' ? '·右' : ''}` : lv.code);
+        const lvBoxes = all("SELECT * FROM storage_node WHERE parent_id=? AND kind='box' ORDER BY name", [lv.id]);
+        return { id: lv.id, name: lv.name, code: lv.code, label, side: m.side ?? null, level: m.level ?? null,
+          boxes: lvBoxes.map((b) => boxRow(b, label)) };
+      });
+      const boxes = [
+        ...directBoxes.map((b) => boxRow(b, null)),
+        ...levels.flatMap((lv) => lv.boxes),
+      ];
       return {
         device: { id: dev.id, name: dev.name, kind: dev.kind },
-        boxes: boxes.map((box) => {
-          const totalSlots = get("SELECT COUNT(*) c FROM storage_node WHERE parent_id=? AND kind='slot'", [box.id]).c;
-          const occupied = get("SELECT COUNT(*) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [box.id]).c;
-          const isolates = get("SELECT COUNT(DISTINCT t.isolate_id) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [box.id]).c;
-          const abnormal = get(
-            "SELECT COUNT(*) c FROM inspection i WHERE i.status='open' AND i.isolate_id IN (" +
-            "SELECT DISTINCT t.isolate_id FROM tube t JOIN storage_node s ON t.storage_node_id=s.id " +
-            "WHERE s.parent_id=? AND t.status='在存')", [box.id]).c;
-          return { id: box.id, name: box.name, totalSlots, occupied, isolates, abnormal };
-        }),
+        levels,
+        boxes,
       };
     });
     return { tree };

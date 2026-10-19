@@ -6,6 +6,43 @@ import { computeDue, cycleMonths } from '../services/isolate.js';
 const uuid = () => crypto.randomUUID();
 function safeMeta(s){ try { return JSON.parse(s) || {}; } catch { return {}; } }
 
+// 幂等补齐冻存盒孔位：按 rows×cols 生成 A1.. 名称；已存在的名字跳过；不删除任何孔位（含带管的）。
+function ensureSlots(boxId, rows, cols) {
+  const existing = new Set(all('SELECT name FROM storage_node WHERE parent_id=?', [boxId]).map(r => r.name));
+  let n = 0;
+  const R = Math.min(26, Math.max(0, +rows || 0)), C = Math.min(60, Math.max(0, +cols || 0));
+  for (let r = 0; r < R; r++) for (let c = 1; c <= C; c++) {
+    const nm = `${String.fromCharCode(65 + r)}${c}`;
+    if (existing.has(nm)) continue;
+    run('INSERT INTO storage_node (id,parent_id,kind,name) VALUES (?,?,?,?)', [uuid(), boxId, 'slot', nm]);
+    n++;
+  }
+  return n;
+}
+// 判断 candidate 是否为 root 的后代（沿 parent 向上回溯）。
+function isDescendant(root, candidate) {
+  let cur = get('SELECT parent_id FROM storage_node WHERE id=?', [candidate]);
+  while (cur && cur.parent_id) {
+    if (cur.parent_id === root) return true;
+    cur = get('SELECT parent_id FROM storage_node WHERE id=?', [cur.parent_id]);
+  }
+  return false;
+}
+// 一个节点下的"占用/总孔位"：box → 其直接 slot 子节点的管；level → 其盒的后代 slot 的管；其它 → 直接子节点。
+function tileCounts(node) {
+  if (node.kind === 'level') {
+    const boxIds = all("SELECT id FROM storage_node WHERE parent_id=? AND kind='box'", [node.id]).map(x => x.id);
+    if (!boxIds.length) return { occupied: 0, total: 0 };
+    const ph = boxIds.map(() => '?').join(',');
+    const occupied = get(`SELECT COUNT(*) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id IN (${ph}) AND t.status='在存'`, boxIds).c;
+    const total = get(`SELECT COUNT(*) c FROM storage_node WHERE parent_id IN (${ph}) AND kind='slot'`, boxIds).c;
+    return { occupied, total };
+  }
+  const occupied = get("SELECT COUNT(*) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [node.id]).c;
+  const total = get('SELECT COUNT(*) c FROM storage_node WHERE parent_id=?', [node.id]).c;
+  return { occupied, total };
+}
+
 export default async function locationsRoutes(fastify) {
   fastify.get('/api/locations', { preHandler: [authMiddleware] }, async (req) => {
     const { parent, root } = req.query;
@@ -47,8 +84,7 @@ export default async function locationsRoutes(fastify) {
     }
     const kids = all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY kind, name', [node.id]);
     const tiles = kids.map(k => {
-      const occupied = get("SELECT COUNT(*) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [k.id]).c;
-      const total = get('SELECT COUNT(*) c FROM storage_node WHERE parent_id=?', [k.id]).c;
+      const { occupied, total } = tileCounts(k);
       return { id: k.id, kind: k.kind, name: k.name, code: k.code, occupied, total, meta: safeMeta(k.meta_json) };
     });
     const childKind = kids[0]?.kind || null;
@@ -67,6 +103,60 @@ export default async function locationsRoutes(fastify) {
       }
     }
     return { id, generated };
+  });
+  // 更新节点：名称/编码/元数据/父节点（移动）；盒改行列或显式 generate_slots 时幂等补齐孔位。
+  fastify.patch('/api/locations/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const node = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
+    if (!node) return reply.status(404).send({ error: '未找到' });
+    const d = req.body || {};
+    const prevMeta = safeMeta(node.meta_json);
+    let meta = prevMeta;
+    const metaGiven = d.meta && typeof d.meta === 'object';
+    if (metaGiven) meta = { ...prevMeta, ...d.meta };
+    // 父节点（移动）
+    let parent = node.parent_id;
+    if ('parent_id' in d) {
+      const target = d.parent_id || null;
+      if (target === null) parent = null;
+      else {
+        if (!get('SELECT 1 FROM storage_node WHERE id=?', [target])) return reply.status(400).send({ error: '目标位置不存在' });
+        if (target === node.id || isDescendant(node.id, target)) return reply.status(400).send({ error: '不能移动到自身或其下级' });
+        parent = target;
+      }
+    }
+    const name = ('name' in d) ? d.name : node.name;
+    const code = ('code' in d) ? d.code : node.code;
+    run('UPDATE storage_node SET name=?, code=?, meta_json=?, parent_id=? WHERE id=?',
+      [name, code, JSON.stringify(meta), parent, node.id]);
+    // 孔位补齐
+    let generatedSlots = 0;
+    const rows = +meta.rows || 0, cols = +meta.cols || 0;
+    const rowsColsChanged = metaGiven && ((+prevMeta.rows || 0) !== rows || (+prevMeta.cols || 0) !== cols);
+    if (node.kind === 'box' && rows > 0 && cols > 0 && (d.generate_slots || rowsColsChanged)) {
+      generatedSlots = ensureSlots(node.id, rows, cols);
+    }
+    return { success: true, generatedSlots };
+  });
+  // 为设备生成层节点：count 层；双开门 → 每层左右两侧（L/R）。
+  fastify.post('/api/locations/:id/levels', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const node = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
+    if (!node) return reply.status(404).send({ error: '未找到' });
+    const count = Math.max(0, Math.min(100, parseInt(req.body?.count, 10) || 0));
+    const doubleDoor = !!req.body?.doubleDoor;
+    const existing = all("SELECT * FROM storage_node WHERE parent_id=? AND kind='level'", [node.id]);
+    const has = (lvl, side) => existing.some(e => { const m = safeMeta(e.meta_json); return (+m.level === lvl) && ((m.side || null) === (side || null)); });
+    let created = 0;
+    for (let n = 1; n <= count; n++) {
+      for (const side of (doubleDoor ? ['L', 'R'] : [null])) {
+        if (has(n, side)) continue;
+        const name = doubleDoor ? `${n}层·${side === 'L' ? '左' : '右'}` : `${n}层`;
+        const code = doubleDoor ? `${side}${n}` : `${n}F`;
+        run('INSERT INTO storage_node (id,parent_id,kind,code,name,meta_json) VALUES (?,?,?,?,?,?)',
+          [uuid(), node.id, 'level', code, name, JSON.stringify({ level: n, side })]);
+        created++;
+      }
+    }
+    return { created };
   });
   fastify.delete('/api/locations/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const kids = get('SELECT COUNT(*) c FROM storage_node WHERE parent_id=?', [req.params.id]).c;
