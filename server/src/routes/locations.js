@@ -36,7 +36,9 @@ export default async function locationsRoutes(fastify) {
         if (tube) {
           const iso = get('SELECT id,isolate_no,country,last_activation_date FROM isolate WHERE id=?', [tube.isolate_id]);
           const due = iso ? computeDue(iso.last_activation_date, cycleMonths(tube.medium)) : null;
-          occ = { tubeId: tube.id, medium: tube.medium, isolateId: iso?.id || null, isolate_no: iso?.isolate_no || null, country: iso?.country || null, overdue: due?.overdue || false, due_soon: due?.due_soon || false };
+          // 异常：该菌株是否有未解决的巡检（open）。实验室规模下每孔一次 EXISTS 足够。
+          const abnormal = iso ? !!get("SELECT 1 FROM inspection WHERE isolate_id=? AND status='open' LIMIT 1", [iso.id]) : false;
+          occ = { tubeId: tube.id, medium: tube.medium, isolateId: iso?.id || null, isolate_no: iso?.isolate_no || null, country: iso?.country || null, overdue: due?.overdue || false, due_soon: due?.due_soon || false, abnormal };
         }
         return { slotId: s.id, name: s.name, code: s.code, occupancy: occ };
       });

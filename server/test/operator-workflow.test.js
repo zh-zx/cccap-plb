@@ -138,6 +138,40 @@ test('存储总览：设备 → 盒 占用统计', async () => {
   await app.close();
 });
 
+test('盒内网格：占用孔位标记 abnormal（未解决巡检），解决后转 false', async () => {
+  const { app, A, O } = await setup();
+  const dev = (await app.inject({ method: 'POST', url: '/api/locations', headers: A, payload: { kind: 'device', name: '培养箱A' } })).json();
+  const box = (await app.inject({ method: 'POST', url: '/api/locations', headers: A, payload: { kind: 'box', parent_id: dev.id, name: '盒1', meta: { rows: 1, cols: 2 } } })).json();
+  const slots = (await app.inject({ url: `/api/locations?parent=${box.id}`, headers: A })).json().rows;
+  const iso = (await app.inject({ method: 'POST', url: '/api/isolates', headers: A, payload: { isolate_no: 'PI-D01', country: 'CN' } })).json();
+  await app.inject({ method: 'POST', url: `/api/isolates/${iso.id}/tubes`, headers: A,
+    payload: { storage_node_id: slots[0].id, medium: 'water', status: '在存' } });
+
+  // 无巡检时 abnormal=false，且保留 isolate_no/country
+  let g = (await app.inject({ url: `/api/locations/${box.id}/grid`, headers: A })).json();
+  assert.equal(g.view, 'cells');
+  const cell0 = g.cells.find((c) => c.slotId === slots[0].id);
+  assert.ok(cell0.occupancy, '占用孔位应有 occupancy');
+  assert.equal(cell0.occupancy.abnormal, false);
+  assert.equal(cell0.occupancy.isolate_no, 'PI-D01');
+  assert.equal(cell0.occupancy.country, 'CN');
+  // 空孔位 occupancy 为 null
+  assert.equal(g.cells.find((c) => c.slotId === slots[1].id).occupancy, null);
+
+  // 登记开放异常 → abnormal=true
+  const insp = await app.inject({ method: 'POST', url: '/api/inspections', headers: O,
+    payload: { category: 'tube', isolate_code: 'PI-D01', issue: 'contaminated' } });
+  assert.equal(insp.statusCode, 200);
+  g = (await app.inject({ url: `/api/locations/${box.id}/grid`, headers: A })).json();
+  assert.equal(g.cells.find((c) => c.slotId === slots[0].id).occupancy.abnormal, true);
+
+  // 解决后 → false
+  await app.inject({ method: 'PATCH', url: `/api/inspections/${insp.json().id}/resolve`, headers: { authorization: O.authorization } });
+  g = (await app.inject({ url: `/api/locations/${box.id}/grid`, headers: A })).json();
+  assert.equal(g.cells.find((c) => c.slotId === slots[0].id).occupancy.abnormal, false);
+  await app.close();
+});
+
 test('提醒扩展：转板超期投递 due 消息（去重）', async () => {
   await makeTestApp();
   const { run, get } = await import('../src/db/connection.js');
