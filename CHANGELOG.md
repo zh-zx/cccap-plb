@@ -15,6 +15,19 @@
 
 ---
 
+## [1.3.3] - 2026-10-19
+### 新增 Added: 冻存盒容量(行×列)可手动设+孔位生成; 培养箱层数+双开门左右; 盒子可移动到层/侧; 3D适配层/侧
+- 存储模型：`storage_node` 新增 `kind='level'`（层/侧），位于设备与冻存盒之间；层节点 `meta_json {level, side:'L'|'R'|null}`，冻存盒 `meta_json {rows, cols}`。旧结构（盒直接挂设备/根）保持兼容。
+- 后端 `server/src/routes/locations.js`：新增 `PATCH /api/locations/:id`（`[authMiddleware, canEdit]`）——更新 名称/编码/元数据（meta 与既有合并）/父节点（支持**移动**，校验目标存在、禁止移动到自身或其后代）；盒改行列或显式 `generate_slots` 时**幂等**补齐 `A1..` 孔位（跳过已存在的名字，不删除任何孔位）。
+- 后端：新增 `POST /api/locations/:id/levels`（canEdit）——按 `count` 生成层节点；双开门则每层左右两侧（`1层·左`/`L1`、`1层·右`/`R1`，meta `{level,side}`），单门则每层一个（`1层`/`1F`，side null）；按 层+侧 幂等跳过。返回 `{created}`。
+- 后端 `GET /api/locations/:id/grid`：通用化瓦片占用统计——设备下为 `level` 子节点时返回层瓦片；层节点返回其盒瓦片；层瓦片的 `occupied/total` 统计其后代盒孔位的管数。
+- 后端 `server/src/routes/storage.js`：`GET /api/storage/overview` 多遍历一层——设备 boxes = 直接盒 + 各层下盒（每盒带 `level` 标签），并新增 `levels` 分组；旧结构不变，3D 消费者仍可取到全部盒。
+- 前端 `client/src/pages/isolate/Locations.tsx`：设备页新增「设置层数/双开门」弹窗（层数 + 双开门）→ `POST /levels`；冻存盒页新增「容量/孔位」弹窗（行×列，保存并生成 / 仅补齐）与「移动到…」弹窗（选设备或层/侧，`PATCH parent_id`）；新建弹窗支持在层下建盒并填行列自动生成孔位；盒瓦片显示「容量 8×12」与占用。
+- 前端 `client/src/pages/operator/StorageOverview.tsx`：3D 视图新增「层/侧」层级与面包屑段——培养箱 → 层/侧（瓦片，聚合盒占用）→ 冻存盒 → 井格；盒直接挂设备的旧结构行为不变。
+- 测试 `server/test/storage-config.test.js`（新，6 例）：PATCH 行列+generate_slots 生成 6 孔且幂等；双开门 levels=4 且幂等；单门 levels 侧为 null/`nF`；移动盒到层下并拒绝自身/下级；grid 层瓦片；overview 层下盒并入且带 level 标签。`npm test` 全绿（59）。
+
+---
+
 ## [1.3.2] - 2026-10-19
 ### 新增 Added: 阈值/提醒规则管理(管理员增改删周期) + 字典操作类型/巡检问题说明
 - 前端 `client/src/pages/settings/Thresholds.tsx`（新）：系统设置新增「阈值规则」标签页——表格展示 规则(key) / 名称 / 周期(天) / 参考(ref) / 启用 / 操作；「新增规则」与行内「编辑」共用弹窗，字段 key(text，编辑时锁定) / 名称(label_zh) / 周期(days，正整数) / 参考(ref，可选) / 启用(开·关)；保存走 `POST /api/thresholds`（新增）与 `PUT /api/thresholds/:id`（编辑）→ toast + 刷新；删除经 `window.confirm` 后 `DELETE /api/thresholds/:id`。读 `GET /api/thresholds`（`{rows}`）。

@@ -5,9 +5,10 @@ import { api } from '../../api';
 import { PageHeader, EmptyState, SkeletonLines, Drawer } from '../../components/ui';
 
 /* ---- 类型 ---- */
-type BoxRow = { id: string; name: string; totalSlots: number; occupied: number; isolates: number; abnormal: number };
+type BoxRow = { id: string; name: string; totalSlots: number; occupied: number; isolates: number; abnormal: number; level?: string | null };
+type LevelRow = { id: string; name: string; code?: string; label: string; side: string | null; level: number | null; boxes: BoxRow[] };
 type DeviceRow = { id: string; name: string; kind: string };
-type TreeRow = { device: DeviceRow; boxes: BoxRow[] };
+type TreeRow = { device: DeviceRow; boxes: BoxRow[]; levels?: LevelRow[] };
 type Occ = {
   tubeId: string; medium?: string; isolateId: string | null; isolate_no: string | null;
   country: string | null; overdue: boolean; due_soon: boolean; abnormal: boolean;
@@ -72,6 +73,7 @@ export default function StorageOverview() {
   const [tree, setTree] = useState<TreeRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [device, setDevice] = useState<TreeRow | null>(null); // L2
+  const [lv, setLv] = useState<LevelRow | null>(null);        // L2.5（层/侧，可空）
   const [box, setBox] = useState<BoxRow | null>(null);        // L3
   const [grid, setGrid] = useState<GridData | null>(null);
   const [gridLoading, setGridLoading] = useState(false);
@@ -112,7 +114,11 @@ export default function StorageOverview() {
   const slotTotal = tree.reduce((n, t) => n + t.boxes.reduce((m, b) => m + b.totalSlots, 0), 0);
   const abnormalBoxes = tree.reduce((n, t) => n + t.boxes.filter(b => b.abnormal > 0).length, 0);
 
-  const level = box ? 3 : device ? 2 : 1;
+  // 层级：devices → (levels) → boxes → grid。旧结构（盒直接挂设备）跳过 levels。
+  const hasLevels = !!(device?.levels && device.levels.length > 0);
+  const stage: 'devices' | 'levels' | 'boxes' | 'grid' =
+    box ? 'grid' : lv ? 'boxes' : device ? (hasLevels ? 'levels' : 'boxes') : 'devices';
+  const boxesToShow = lv ? lv.boxes : (device?.boxes || []);
 
   return (
     <div className="fade-up">
@@ -138,20 +144,25 @@ export default function StorageOverview() {
         <>
           {/* 面包屑 */}
           <div className="iso-crumbs">
-            <button type="button" className={`iso-crumb${level === 1 ? ' current' : ''}`}
-              onClick={() => { setDevice(null); setBox(null); }}>培养箱</button>
+            <button type="button" className={`iso-crumb${stage === 'devices' ? ' current' : ''}`}
+              onClick={() => { setDevice(null); setLv(null); setBox(null); }}>培养箱</button>
             {device && <span className="iso-sep">/</span>}
             {device && (
-              <button type="button" className={`iso-crumb${level === 2 ? ' current' : ''}`}
-                onClick={() => setBox(null)}>{device.device.name}</button>
+              <button type="button" className={`iso-crumb${stage === 'levels' || (stage === 'boxes' && !lv) ? ' current' : ''}`}
+                onClick={() => { setLv(null); setBox(null); }}>{device.device.name}</button>
+            )}
+            {lv && <span className="iso-sep">/</span>}
+            {lv && (
+              <button type="button" className={`iso-crumb${stage === 'boxes' ? ' current' : ''}`}
+                onClick={() => setBox(null)}>{lv.label}</button>
             )}
             {box && <span className="iso-sep">/</span>}
             {box && <span className="iso-crumb current">盒内 · {box.name}</span>}
           </div>
 
-          <div key={level} className="fade-up">
+          <div key={stage} className="fade-up">
             {/* L1 — 培养箱（设备） */}
-            {level === 1 && (
+            {stage === 'devices' && (
               <div className="iso-grid">
                 {tree.map((t, i) => {
                   const occ = t.boxes.reduce((m, b) => m + b.occupied, 0);
@@ -160,7 +171,7 @@ export default function StorageOverview() {
                   const pct = tot > 0 ? Math.min(100, Math.round((occ / tot) * 100)) : 0;
                   return (
                     <div key={t.device.id} className="reveal" style={{ '--i': i } as CSSProperties}>
-                      <IsoCard onClick={() => setDevice(t)}>
+                      <IsoCard onClick={() => { setDevice(t); setLv(null); setBox(null); }}>
                         {abn > 0 && <span className="iso3d-dot" title={`${abn} 处异常`} aria-hidden />}
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           <ScanBox size={17} style={{ color: 'var(--accent-strong)', flex: '0 0 auto' }} />
@@ -183,13 +194,46 @@ export default function StorageOverview() {
               </div>
             )}
 
-            {/* L2 — 冻存盒 */}
-            {level === 2 && device && (
-              device.boxes.length === 0 ? (
-                <div className="card card-pad"><EmptyState icon={<Boxes size={20} />} title="该设备下暂无冻存盒" hint="点上方面包屑返回培养箱层级" /></div>
+            {/* L2 — 层/侧 */}
+            {stage === 'levels' && device && (
+              <div className="iso-grid">
+                {device.levels!.map((l, i) => {
+                  const occ = l.boxes.reduce((m, b) => m + b.occupied, 0);
+                  const tot = l.boxes.reduce((m, b) => m + b.totalSlots, 0);
+                  const abn = l.boxes.reduce((m, b) => m + b.abnormal, 0);
+                  const pct = tot > 0 ? Math.min(100, Math.round((occ / tot) * 100)) : 0;
+                  return (
+                    <div key={l.id} className="reveal" style={{ '--i': i } as CSSProperties}>
+                      <IsoCard onClick={() => { setLv(l); setBox(null); }}>
+                        {abn > 0 && <span className="iso3d-dot" title={`${abn} 处异常`} aria-hidden />}
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span className="eyebrow" style={{ margin: 0 }}>{l.side ? `层/侧 · ${l.side === 'L' ? '左' : '右'}` : '层'}</span>
+                          {abn > 0 ? <span className="pill danger">异常 {abn}</span> : <span className="pill ok">正常</span>}
+                        </div>
+                        <div style={{ fontWeight: 700, fontSize: 'var(--fs-lg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {l.label}
+                        </div>
+                        <div style={{ marginTop: 'auto', display: 'grid', gap: 6 }}>
+                          <div className="muted num" style={{ fontSize: 'var(--fs-xs)', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                            <span>{l.boxes.length} 个盒 · 占用 {occ}/{tot}</span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>{pct}% <ChevronRight size={13} /></span>
+                          </div>
+                          <Bar pct={pct} danger={abn > 0} />
+                        </div>
+                      </IsoCard>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* L3 — 冻存盒 */}
+            {stage === 'boxes' && device && (
+              boxesToShow.length === 0 ? (
+                <div className="card card-pad"><EmptyState icon={<Boxes size={20} />} title="这里暂无冻存盒" hint="点上方面包屑返回上一层" /></div>
               ) : (
                 <div className="iso-grid">
-                  {device.boxes.map((b, i) => {
+                  {boxesToShow.map((b, i) => {
                     const pct = b.totalSlots > 0 ? Math.min(100, Math.round((b.occupied / b.totalSlots) * 100)) : 0;
                     const bad = b.abnormal > 0;
                     return (
@@ -197,7 +241,7 @@ export default function StorageOverview() {
                         <IsoCard onClick={() => setBox(b)}>
                           {bad && <span className="iso3d-dot" title={`${b.abnormal} 处异常`} aria-hidden />}
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                            <span className="eyebrow" style={{ margin: 0 }}>冻存盒</span>
+                            <span className="eyebrow" style={{ margin: 0 }}>{!lv && b.level ? `冻存盒 · ${b.level}` : '冻存盒'}</span>
                             {bad ? <span className="pill danger">异常 {b.abnormal}</span> : <span className="pill ok">正常</span>}
                           </div>
                           <div style={{ fontWeight: 700, fontSize: 'var(--fs-lg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -218,8 +262,8 @@ export default function StorageOverview() {
               )
             )}
 
-            {/* L3 — 盒内孔位（等距平面） */}
-            {level === 3 && box && (
+            {/* L4 — 盒内孔位（等距平面） */}
+            {stage === 'grid' && box && (
               <div className="card card-pad">
                 {gridLoading || !grid ? (
                   <SkeletonLines rows={4} />

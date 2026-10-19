@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { Drawer, Modal, EmptyState, toast, SubHeader } from '../../components/ui';
-import { ArrowLeft, Boxes, Plus } from 'lucide-react';
+import { ArrowLeft, Boxes, Plus, Layers, Move, Grid3x3 } from 'lucide-react';
 
 type Cell = { slotId: string; name: string; code?: string; occupancy: any };
 function layoutCells(cells: Cell[], rows?: number | null, cols?: number | null) {
@@ -17,6 +17,8 @@ function layoutCells(cells: Cell[], rows?: number | null, cols?: number | null) 
 }
 const cellClass = (c: Cell | null) => (!c || !c.occupancy ? 'well empty' : c.occupancy.overdue ? 'well occupied overdue' : c.occupancy.due_soon ? 'well occupied soon' : 'well occupied ok');
 const coord = (r: number, c: number) => `${String.fromCharCode(65 + r)}${c + 1}`;
+const kindZh = (k?: string) => k === 'device' ? '设备' : k === 'box' ? '冻存盒' : k === 'level' ? '层/侧' : '子节点';
+const capText = (meta: any) => (meta?.rows && meta?.cols) ? `${meta.rows}×${meta.cols}` : null;
 
 export default function Locations() {
   const [trail, setTrail] = useState<{ id: string; name: string }[]>([]); // last = current, empty = root
@@ -24,6 +26,16 @@ export default function Locations() {
   const [openIso, setOpenIso] = useState<any>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [nf, setNf] = useState<any>({ kind: 'box', name: '', rows: '', cols: '' });
+  // 层数/双开门（设备）
+  const [lvOpen, setLvOpen] = useState(false);
+  const [lvForm, setLvForm] = useState<any>({ count: 1, doubleDoor: false });
+  // 容量（冻存盒）
+  const [capOpen, setCapOpen] = useState(false);
+  const [capForm, setCapForm] = useState<any>({ rows: '', cols: '' });
+  // 移动（盒 → 设备/层）
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveOpts, setMoveOpts] = useState<{ id: string; label: string }[]>([]);
+  const [moveTarget, setMoveTarget] = useState('');
   const current = trail.length ? trail[trail.length - 1].id : null;
 
   async function load() { const d = current ? await api(`/api/locations/${current}/grid`) : await api('/api/locations/grid'); setData(d); }
@@ -37,15 +49,53 @@ export default function Locations() {
     await api('/api/locations', { method: 'POST', body: JSON.stringify({ kind: nf.kind, name: nf.name, parent_id: current, meta }) });
     setAddOpen(false); setNf({ kind: data?.node?.kind === 'device' || !data?.node ? 'box' : 'slot', name: '', rows: '', cols: '' }); load(); toast('已创建', 'ok');
   }
+  async function saveLevels() {
+    try {
+      const r = await api<{ created: number }>(`/api/locations/${current}/levels`, { method: 'POST', body: JSON.stringify({ count: +lvForm.count || 0, doubleDoor: !!lvForm.doubleDoor }) });
+      setLvOpen(false); load(); toast(r.created ? `已生成 ${r.created} 个层/侧` : '层已存在，未新增', 'ok');
+    } catch (e: any) { toast(e.message || '生成失败', 'danger'); }
+  }
+  async function saveCapacity(genOnly = false) {
+    const meta = (capForm.rows && capForm.cols) ? { rows: +capForm.rows, cols: +capForm.cols } : undefined;
+    try {
+      const r = await api<{ generatedSlots: number }>(`/api/locations/${current}`, { method: 'PATCH', body: JSON.stringify(genOnly ? { generate_slots: true } : { meta, generate_slots: true }) });
+      setCapOpen(false); load(); toast(r.generatedSlots ? `已生成/补齐 ${r.generatedSlots} 个孔位` : '容量已保存', 'ok');
+    } catch (e: any) { toast(e.message || '保存失败', 'danger'); }
+  }
+  async function openMove() {
+    try {
+      const r = await api<{ rows: any[] }>('/api/locations');
+      const rows = r.rows || [];
+      const opts: { id: string; label: string }[] = [];
+      for (const d of rows.filter(x => x.kind === 'device')) {
+        opts.push({ id: d.id, label: d.name || d.code || '设备' });
+        for (const l of rows.filter(x => x.kind === 'level' && x.parent_id === d.id)) opts.push({ id: l.id, label: `　└ ${l.name || l.code}` });
+      }
+      setMoveOpts(opts); setMoveTarget(current || ''); setMoveOpen(true);
+    } catch (e: any) { toast(e.message || '加载失败', 'danger'); }
+  }
+  async function doMove() {
+    if (!moveTarget) return;
+    try {
+      await api(`/api/locations/${current}`, { method: 'PATCH', body: JSON.stringify({ parent_id: moveTarget }) });
+      setMoveOpen(false); toast('已移动', 'ok'); setTrail(s => s.slice(0, -1)); // 返回上级刷新
+    } catch (e: any) { toast(e.message || '移动失败', 'danger'); }
+  }
   const childKind = data?.childKind;
+  const nodeKind = data?.node?.kind;
+  const isBox = data?.view === 'cells';
+  const newLabel = childKind ? (childKind === 'box' ? '盒' : childKind === 'slot' ? '孔位' : childKind === 'level' ? '层/侧' : '设备') : '设备';
 
   return (
     <div>
-      <SubHeader title="冻存管与位置" hint="设备 → 冻存盒 → 孔位；颜色即到期状态，点有菌的孔位查看菌株。" actions={
-        <div style={{ display: 'flex', gap: 8 }}>
+      <SubHeader title="冻存管与位置" hint="设备 → 层/侧 → 冻存盒 → 孔位；颜色即到期状态，点有菌的孔位查看菌株。" actions={
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <a className="btn btn-ghost btn-sm" href="#/operator/storage"><Boxes size={16} />3D 存储视图</a>
           {trail.length > 0 && <button className="btn btn-ghost btn-sm" onClick={up}><ArrowLeft size={16} />上级</button>}
-          <button className="btn btn-primary btn-sm" onClick={() => { setNf({ kind: childKind || (data?.view === 'cells' ? 'slot' : 'box'), name: '', rows: '', cols: '' }); setAddOpen(true); }}><Plus size={16} />新建{childKind ? (childKind === 'box' ? '盒' : childKind === 'slot' ? '孔位' : '设备') : '设备'}</button>
+          {nodeKind === 'device' && <button className="btn btn-ghost btn-sm" onClick={() => { setLvForm({ count: 1, doubleDoor: false }); setLvOpen(true); }}><Layers size={16} />设置层数/双开门</button>}
+          {isBox && <button className="btn btn-ghost btn-sm" onClick={() => { setCapForm({ rows: data?.rows || '', cols: data?.cols || '' }); setCapOpen(true); }}><Grid3x3 size={16} />容量/孔位</button>}
+          {isBox && <button className="btn btn-ghost btn-sm" onClick={openMove}><Move size={16} />移动到…</button>}
+          <button className="btn btn-primary btn-sm" onClick={() => { setNf({ kind: childKind || (isBox ? 'slot' : 'box'), name: '', rows: '', cols: '' }); setAddOpen(true); }}><Plus size={16} />新建{newLabel}</button>
         </div>} />
 
       <div className="muted" style={{ marginBottom: 'var(--sp-4)' }}>{trail.length ? trail.map(t => t.name).join(' / ') : '根目录 · 设备'}</div>
@@ -55,10 +105,12 @@ export default function Locations() {
           <div className="loc-tiles">
             {data.tiles.map((t: any) => {
               const pct = t.total ? Math.min(100, Math.round((t.occupied / t.total) * 100)) : 0;
+              const cap = capText(t.meta);
               return (
                 <div key={t.id} className="card card-pad loc-tile" onClick={() => enter(t)}>
-                  <div className="label">{t.kind === 'device' ? '设备' : t.kind === 'box' ? '冻存盒' : '子节点'}</div>
+                  <div className="label">{kindZh(t.kind)}</div>
                   <div style={{ fontWeight: 600, fontSize: 'var(--fs-lg)', marginTop: 4 }}>{t.name || t.code}</div>
+                  {cap && <div className="muted num" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>容量 {cap}</div>}
                   {typeof t.occupied === 'number' && <>
                     <div className="muted num" style={{ fontSize: 'var(--fs-sm)', marginTop: 6 }}>{t.occupied}/{t.total || 0} 占用</div>
                     <div className="bar"><i style={{ width: `${pct}%` }} /></div>
@@ -109,12 +161,53 @@ export default function Locations() {
       <Modal open={addOpen} onClose={() => setAddOpen(false)} title="新建位置节点"
         footer={<><button className="btn btn-ghost" onClick={() => setAddOpen(false)}>取消</button><button className="btn btn-primary" onClick={add}>创建</button></>}>
         <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
-          <div className="field"><span className="label">类型</span><select className="select" value={nf.kind} onChange={e => setNf((s: any) => ({ ...s, kind: e.target.value }))}><option value="device">设备</option><option value="box">冻存盒</option><option value="slot">孔位</option></select></div>
-          <div className="field"><span className="label">名称</span><input className="input" value={nf.name} onChange={e => setNf((s: any) => ({ ...s, name: e.target.value }))} placeholder={nf.kind === 'box' ? '如 st001' : nf.kind === 'slot' ? '如 A1' : '如 培养箱1'} /></div>
+          <div className="field"><span className="label">类型</span><select className="select" value={nf.kind} onChange={e => setNf((s: any) => ({ ...s, kind: e.target.value }))}><option value="device">设备</option><option value="level">层/侧</option><option value="box">冻存盒</option><option value="slot">孔位</option></select></div>
+          <div className="field"><span className="label">名称</span><input className="input" value={nf.name} onChange={e => setNf((s: any) => ({ ...s, name: e.target.value }))} placeholder={nf.kind === 'box' ? '如 st001' : nf.kind === 'slot' ? '如 A1' : nf.kind === 'level' ? '如 1层·左' : '如 培养箱1'} /></div>
           {nf.kind === 'box' && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <div className="field"><span className="label">行数(rows)</span><input className="input" type="number" value={nf.rows} onChange={e => setNf((s: any) => ({ ...s, rows: e.target.value }))} placeholder="如 8" /></div>
             <div className="field"><span className="label">列数(cols)</span><input className="input" type="number" value={nf.cols} onChange={e => setNf((s: any) => ({ ...s, cols: e.target.value }))} placeholder="如 12" /></div>
+            <div className="muted" style={{ gridColumn: '1 / -1', fontSize: 'var(--fs-xs)' }}>填写行列将自动生成 A1.. 孔位。</div>
           </div>}
+        </div>
+      </Modal>
+
+      <Modal open={lvOpen} onClose={() => setLvOpen(false)} title="设置层数 / 双开门"
+        footer={<><button className="btn btn-ghost" onClick={() => setLvOpen(false)}>取消</button><button className="btn btn-primary" onClick={saveLevels}>生成</button></>}>
+        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="field"><span className="label">层数</span><input className="input" type="number" min={1} value={lvForm.count} onChange={e => setLvForm((s: any) => ({ ...s, count: e.target.value }))} placeholder="如 4" /></div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <input type="checkbox" checked={!!lvForm.doubleDoor} onChange={e => setLvForm((s: any) => ({ ...s, doubleDoor: e.target.checked }))} />
+            <span>双开门（每层分左/右两侧）</span>
+          </label>
+          <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>已存在的层/侧会被跳过（幂等），可在层/侧下新建冻存盒。</div>
+        </div>
+      </Modal>
+
+      <Modal open={capOpen} onClose={() => setCapOpen(false)} title="冻存盒容量 / 孔位"
+        footer={<>
+          <button className="btn btn-ghost" onClick={() => setCapOpen(false)}>取消</button>
+          <button className="btn btn-ghost" onClick={() => saveCapacity(true)}>仅补齐孔位</button>
+          <button className="btn btn-primary" onClick={() => saveCapacity(false)}>保存并生成孔位</button>
+        </>}>
+        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="field"><span className="label">行数(rows)</span><input className="input" type="number" value={capForm.rows} onChange={e => setCapForm((s: any) => ({ ...s, rows: e.target.value }))} placeholder="如 8" /></div>
+            <div className="field"><span className="label">列数(cols)</span><input className="input" type="number" value={capForm.cols} onChange={e => setCapForm((s: any) => ({ ...s, cols: e.target.value }))} placeholder="如 12" /></div>
+          </div>
+          <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>保存会按行列幂等生成 A1.. 孔位；「仅补齐孔位」按现有容量补齐，不删除任何孔位。</div>
+        </div>
+      </Modal>
+
+      <Modal open={moveOpen} onClose={() => setMoveOpen(false)} title="移动到…"
+        footer={<><button className="btn btn-ghost" onClick={() => setMoveOpen(false)}>取消</button><button className="btn btn-primary" onClick={doMove} disabled={!moveTarget}>移动</button></>}>
+        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="field"><span className="label">目标位置（设备 / 层·侧）</span>
+            <select className="select" value={moveTarget} onChange={e => setMoveTarget(e.target.value)}>
+              <option value="">请选择…</option>
+              {moveOpts.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
+            </select>
+          </div>
+          <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>把当前冻存盒移动到所选设备或层/侧之下。</div>
         </div>
       </Modal>
     </div>
