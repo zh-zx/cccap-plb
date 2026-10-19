@@ -141,6 +141,7 @@ export function runMigrations() {
   seedSettings();
   seedDict();
   seedStatus();
+  run("INSERT INTO app_setting (key,value) VALUES ('version','1.0.0') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
 }
 
 // 标签模板预设：仅当表为空时插入（不覆盖用户已有模板）

@@ -17,6 +17,7 @@ const ScanRegister = lazy(() => import('./pages/ScanRegister'));
 const OpLog = lazy(() => import('./pages/OpLog'));
 import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
+import { APP_VERSION } from './version';
 import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, loadThemeAccentFromServer } from './theme';
 import type { PresetAccent } from './theme';
 
@@ -119,7 +120,7 @@ export default function App() {
           </div>
           );
         })}
-        <div style={{ marginTop: 'auto' }} className="label">v0.1 · 阶段0</div>
+        <div style={{ marginTop: 'auto' }} className="label">v{APP_VERSION}</div>
       </aside>
       <main className="main">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--sp-6)' }}>
