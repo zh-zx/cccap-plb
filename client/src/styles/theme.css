@@ -344,3 +344,56 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
 .well.empty{ background:repeating-linear-gradient(135deg,transparent 0 6px,var(--surface-2) 6px 12px); }
 .legend{ display:flex; gap:16px; flex-wrap:wrap; align-items:center; margin:0 0 var(--sp-4); }
 .legend i{ display:inline-block; width:14px; height:14px; border-radius:4px; margin-right:6px; vertical-align:-2px; }
+
+/* =========================================================================
+   等距 3D 存储视图 (N-F2) — 纯 CSS 变换，无 3D 库，离线可用
+   三面：顶面(skewX) + 右侧面(skewY) + 正面(可读内容)；45° 平行投影=等距
+   ========================================================================= */
+.iso-grid{ display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:var(--sp-5) var(--sp-6); }
+.iso3d{ --iso-t:14px; position:relative; display:block; width:100%; text-align:left;
+  background:transparent; border:0; padding:0; margin:0; font:inherit; color:inherit; cursor:pointer;
+  transition:transform var(--t-base) var(--ease); }
+.iso3d:hover{ transform:translateY(-3px); }
+.iso3d:active{ transform:translateY(-1px); }
+.iso3d-top,.iso3d-side{ position:absolute; z-index:1; }
+.iso3d-top{ left:0; right:var(--iso-t); top:0; height:var(--iso-t);
+  background:var(--surface-2); border:1px solid var(--border); border-bottom:0;
+  border-radius:var(--radius-sm) var(--radius-sm) 0 0;
+  transform:skewX(-45deg); transform-origin:bottom left; }
+.iso3d-side{ top:var(--iso-t); bottom:0; right:0; width:var(--iso-t);
+  background:var(--border); border:1px solid var(--border); border-left:0;
+  border-radius:0 var(--radius-sm) var(--radius-sm) 0;
+  transform:skewY(-45deg); transform-origin:top left; }
+.iso3d-front{ position:relative; z-index:2; margin-top:var(--iso-t); margin-right:var(--iso-t);
+  min-height:118px; background:var(--surface); border:1px solid var(--border-strong);
+  border-radius:var(--radius-sm); padding:var(--sp-4); box-shadow:var(--shadow-1);
+  display:flex; flex-direction:column; gap:var(--sp-3);
+  transition:box-shadow var(--t-base) var(--ease), border-color var(--t-base) var(--ease); }
+.iso3d:hover .iso3d-front{ box-shadow:var(--shadow-2); border-color:var(--accent); }
+.iso3d-dot{ position:absolute; top:11px; right:11px; width:10px; height:10px; border-radius:50%;
+  background:var(--danger); box-shadow:0 0 0 3px var(--surface); }
+.iso-bar{ height:6px; border-radius:999px; background:var(--surface-2); overflow:hidden; }
+.iso-bar>i{ display:block; height:100%; border-radius:999px; background:var(--accent); transition:width var(--t-slow) var(--ease); }
+
+/* 面包屑 */
+.iso-crumbs{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:0 0 var(--sp-4); font-size:var(--fs-sm); }
+.iso-crumbs .iso-crumb{ background:transparent; border:0; padding:2px 4px; font:inherit; color:var(--text-dim); cursor:pointer; border-radius:6px; }
+.iso-crumbs .iso-crumb:hover{ color:var(--accent-strong); background:var(--surface-2); }
+.iso-crumbs .iso-crumb.current{ color:var(--text); font-weight:700; cursor:default; }
+.iso-crumbs .iso-sep{ color:var(--text-mute); }
+
+/* 盒内：等距平面（无 perspective = 平行等距投影） */
+.iso-scene{ display:grid; place-items:center; min-height:400px; padding:var(--sp-5); overflow:hidden; }
+.iso-plane{ display:grid; gap:7px; padding:16px; background:var(--surface-2);
+  border:1px solid var(--border-strong); border-radius:12px; box-shadow:var(--shadow-2);
+  transform:rotateX(54deg) rotateZ(-42deg); transform-origin:center; }
+.iso-well{ position:relative; width:30px; height:30px; border-radius:6px; border:1px solid var(--border-strong);
+  background:var(--surface); transition:transform var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease); }
+.iso-well.empty{ background:repeating-linear-gradient(135deg,transparent 0 5px,var(--surface-2) 5px 10px); opacity:.55; }
+.iso-well.occupied{ cursor:pointer; border-color:transparent; }
+.iso-well.occupied:hover{ transform:scale(1.22); z-index:3; box-shadow:0 8px 18px rgba(20,21,15,.28); }
+.iso-well.ok{ background:var(--accent); }
+.iso-well.soon{ background:var(--warn); }
+.iso-well.overdue{ background:var(--danger); }
+.iso-well.abn{ box-shadow:0 0 0 2px var(--danger); }
+.iso-well.abn.occupied:hover{ box-shadow:0 0 0 2px var(--danger), 0 8px 18px rgba(20,21,15,.28); }

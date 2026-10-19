@@ -43,6 +43,7 @@ export default function Locations() {
     <div>
       <SubHeader title="冻存管与位置" hint="设备 → 冻存盒 → 孔位；颜色即到期状态，点有菌的孔位查看菌株。" actions={
         <div style={{ display: 'flex', gap: 8 }}>
+          <a className="btn btn-ghost btn-sm" href="#/operator/storage"><Boxes size={16} />3D 存储视图</a>
           {trail.length > 0 && <button className="btn btn-ghost btn-sm" onClick={up}><ArrowLeft size={16} />上级</button>}
           <button className="btn btn-primary btn-sm" onClick={() => { setNf({ kind: childKind || (data?.view === 'cells' ? 'slot' : 'box'), name: '', rows: '', cols: '' }); setAddOpen(true); }}><Plus size={16} />新建{childKind ? (childKind === 'box' ? '盒' : childKind === 'slot' ? '孔位' : '设备') : '设备'}</button>
         </div>} />

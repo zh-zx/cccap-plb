@@ -1,44 +1,81 @@
 import { useEffect, useState } from 'react';
-import { Boxes, Warehouse, ScanBox } from 'lucide-react';
+import type { ReactNode, CSSProperties } from 'react';
+import { Boxes, Warehouse, ScanBox, ChevronRight } from 'lucide-react';
 import { api } from '../../api';
-import { PageHeader, SectionCard, EmptyState, SkeletonLines } from '../../components/ui';
+import { PageHeader, EmptyState, SkeletonLines, Drawer } from '../../components/ui';
 
+/* ---- 类型 ---- */
 type BoxRow = { id: string; name: string; totalSlots: number; occupied: number; isolates: number; abnormal: number };
 type DeviceRow = { id: string; name: string; kind: string };
 type TreeRow = { device: DeviceRow; boxes: BoxRow[] };
+type Occ = {
+  tubeId: string; medium?: string; isolateId: string | null; isolate_no: string | null;
+  country: string | null; overdue: boolean; due_soon: boolean; abnormal: boolean;
+};
+type Cell = { slotId: string; name: string; code?: string; occupancy: Occ | null };
+type GridData = { view: string; rows?: number | null; cols?: number | null; cells?: Cell[]; node?: { id: string; name: string; kind: string }; tiles?: any[] };
 
 const KIND_ZH: Record<string, string> = {
   freezer: '冻存设备', incubator: '培养箱', tank: '液氮罐', cabinet: '存储柜', room: '房间', box: '冻存盒',
 };
+const kindZh = (k?: string) => (k && KIND_ZH[k]) || k || '设备';
 
-function BoxTile({ box }: { box: BoxRow }) {
-  const pct = box.totalSlots > 0 ? Math.min(100, Math.round((box.occupied / box.totalSlots) * 100)) : 0;
-  const bad = box.abnormal > 0;
+/* ---- 盒内网格：矩阵 / 流式（与 Locations 页同规则）---- */
+function layoutCells(cells: Cell[], rows?: number | null, cols?: number | null) {
+  if (!rows || !cols) return { mode: 'flow' as const, matrix: [cells] as (Cell | null)[][], cols: cells.length };
+  const map = new Map<string, Cell>();
+  for (const c of cells) {
+    const m = /^([A-Za-z]+)(\d+)$/.exec(c.name || c.code || '');
+    if (m) {
+      const r = m[1].toUpperCase().charCodeAt(0) - 65;
+      const col = parseInt(m[2], 10) - 1;
+      if (r >= 0 && r < rows && col >= 0 && col < cols) map.set(`${r}-${col}`, c);
+    }
+  }
+  const matrix: (Cell | null)[][] = [];
+  for (let r = 0; r < rows; r++) {
+    const row: (Cell | null)[] = [];
+    for (let col = 0; col < cols; col++) row.push(map.get(`${r}-${col}`) || null);
+    matrix.push(row);
+  }
+  return { mode: 'matrix' as const, matrix, cols };
+}
+
+const wellClass = (c: Cell | null) => {
+  if (!c || !c.occupancy) return 'iso-well empty';
+  const o = c.occupancy;
+  return `iso-well occupied ${o.overdue ? 'overdue' : o.due_soon ? 'soon' : 'ok'}${o.abnormal ? ' abn' : ''}`;
+};
+const wellTip = (c: Cell | null) => {
+  if (!c || !c.occupancy) return c?.name || '空孔';
+  const o = c.occupancy;
+  return [o.isolate_no, o.overdue ? '逾期' : o.due_soon ? '临期' : '在存', o.abnormal ? '异常' : null, o.country]
+    .filter(Boolean).join(' · ');
+};
+
+/* ---- 等距 3D 卡片：顶面 + 右侧面 + 正面（可读内容）---- */
+function IsoCard({ onClick, children }: { onClick?: () => void; children: ReactNode }) {
   return (
-    <div className="card card-pad card-hover" style={{ boxShadow: 'none' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{box.name}</div>
-          <div className="muted num" style={{ fontSize: 'var(--fs-xs)', marginTop: 2 }}>{box.isolates} 株在存</div>
-        </div>
-        {bad ? <span className="pill danger">异常 {box.abnormal}</span> : <span className="pill ok">正常</span>}
-      </div>
-      <div style={{ marginTop: 'var(--sp-3)' }}>
-        <div className="muted num" style={{ fontSize: 'var(--fs-xs)', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-          <span>占用 {box.occupied}/{box.totalSlots}{box.totalSlots === 0 ? '（无孔位）' : ''}</span>
-          <span>{pct}%</span>
-        </div>
-        <div style={{ height: 6, borderRadius: 999, background: 'var(--surface-2)', overflow: 'hidden', marginTop: 6 }}>
-          <i style={{ display: 'block', height: '100%', width: `${pct}%`, background: bad ? 'var(--danger)' : 'var(--accent)', transition: 'width var(--t-slow) var(--ease)' }} />
-        </div>
-      </div>
-    </div>
+    <button type="button" className="iso3d" onClick={onClick}>
+      <span className="iso3d-top" aria-hidden />
+      <span className="iso3d-side" aria-hidden />
+      <div className="iso3d-front">{children}</div>
+    </button>
   );
+}
+
+function Bar({ pct, danger }: { pct: number; danger?: boolean }) {
+  return <div className="iso-bar"><i style={{ width: `${pct}%`, background: danger ? 'var(--danger)' : undefined }} /></div>;
 }
 
 export default function StorageOverview() {
   const [tree, setTree] = useState<TreeRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [device, setDevice] = useState<TreeRow | null>(null); // L2
+  const [box, setBox] = useState<BoxRow | null>(null);        // L3
+  const [grid, setGrid] = useState<GridData | null>(null);
+  const [gridLoading, setGridLoading] = useState(false);
+  const [sel, setSel] = useState<{ occ: Occ; detail: any } | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -49,19 +86,43 @@ export default function StorageOverview() {
     })();
   }, []);
 
+  // L3：拉取盒内孔位网格
+  useEffect(() => {
+    if (!box) { setGrid(null); return; }
+    let alive = true;
+    setGridLoading(true);
+    (async () => {
+      try {
+        const d = await api<GridData>(`/api/locations/${box.id}/grid`);
+        if (alive) setGrid(d);
+      } catch { if (alive) setGrid(null); } finally { if (alive) setGridLoading(false); }
+    })();
+    return () => { alive = false; };
+  }, [box]);
+
+  async function openWell(o: Occ) {
+    if (!o.isolateId) return;
+    setSel({ occ: o, detail: null });
+    try { const d = await api(`/api/isolates/${o.isolateId}`); setSel({ occ: o, detail: d }); } catch { /* 保留概要 */ }
+  }
+
   const deviceCount = tree.length;
   const boxCount = tree.reduce((n, t) => n + t.boxes.length, 0);
+  const occupiedTotal = tree.reduce((n, t) => n + t.boxes.reduce((m, b) => m + b.occupied, 0), 0);
+  const slotTotal = tree.reduce((n, t) => n + t.boxes.reduce((m, b) => m + b.totalSlots, 0), 0);
   const abnormalBoxes = tree.reduce((n, t) => n + t.boxes.filter(b => b.abnormal > 0).length, 0);
+
+  const level = box ? 3 : device ? 2 : 1;
 
   return (
     <div className="fade-up">
       <PageHeader
         eyebrow="操作员 · 存储"
-        title="存储总览"
-        subtitle="设备 → 冻存盒的占用与异常概览；异常数来自未解决的巡检记录（红色高亮）。"
+        title="存储等距视图"
+        subtitle="培养箱 → 冻存盒 → 盒内孔位；颜色即到期状态，红环为异常（未解决的巡检）。点任意层级逐级下钻。"
         actions={!loading ? (
           <span className="muted num" style={{ fontSize: 'var(--fs-sm)' }}>
-            {deviceCount} 台设备 · {boxCount} 个盒{abnormalBoxes > 0 ? ` · ${abnormalBoxes} 个盒有异常` : ''}
+            {deviceCount} 台设备 · {boxCount} 个盒 · 占用 {occupiedTotal}/{slotTotal}{abnormalBoxes > 0 ? ` · ${abnormalBoxes} 盒异常` : ''}
           </span>
         ) : undefined}
       />
@@ -70,37 +131,173 @@ export default function StorageOverview() {
         <div className="card card-pad"><SkeletonLines rows={5} /></div>
       ) : tree.length === 0 ? (
         <div className="card card-pad">
-          <EmptyState icon={<Warehouse size={20} />} title="暂无存储设备" hint="在「晚疫病菌库 → 冻存管与位置」中创建设备与冻存盒后，这里会显示占用情况" />
+          <EmptyState icon={<Warehouse size={20} />} title="暂无存储设备"
+            hint="在「晚疫病菌库 → 冻存管与位置」中创建设备与冻存盒后，这里会显示等距占用视图" />
         </div>
       ) : (
-        <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
-          {tree.map(t => (
-            <SectionCard
-              key={t.device.id}
-              eyebrow={KIND_ZH[t.device.kind] || t.device.kind || '设备'}
-              title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><ScanBox size={18} />{t.device.name}</span>}
-              actions={<span className="pill">{t.boxes.length} 个盒</span>}
-            >
-              {t.boxes.length === 0 ? (
-                <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>该设备下暂无冻存盒。</div>
+        <>
+          {/* 面包屑 */}
+          <div className="iso-crumbs">
+            <button type="button" className={`iso-crumb${level === 1 ? ' current' : ''}`}
+              onClick={() => { setDevice(null); setBox(null); }}>培养箱</button>
+            {device && <span className="iso-sep">/</span>}
+            {device && (
+              <button type="button" className={`iso-crumb${level === 2 ? ' current' : ''}`}
+                onClick={() => setBox(null)}>{device.device.name}</button>
+            )}
+            {box && <span className="iso-sep">/</span>}
+            {box && <span className="iso-crumb current">盒内 · {box.name}</span>}
+          </div>
+
+          <div key={level} className="fade-up">
+            {/* L1 — 培养箱（设备） */}
+            {level === 1 && (
+              <div className="iso-grid">
+                {tree.map((t, i) => {
+                  const occ = t.boxes.reduce((m, b) => m + b.occupied, 0);
+                  const tot = t.boxes.reduce((m, b) => m + b.totalSlots, 0);
+                  const abn = t.boxes.reduce((m, b) => m + b.abnormal, 0);
+                  const pct = tot > 0 ? Math.min(100, Math.round((occ / tot) * 100)) : 0;
+                  return (
+                    <div key={t.device.id} className="reveal" style={{ '--i': i } as CSSProperties}>
+                      <IsoCard onClick={() => setDevice(t)}>
+                        {abn > 0 && <span className="iso3d-dot" title={`${abn} 处异常`} aria-hidden />}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <ScanBox size={17} style={{ color: 'var(--accent-strong)', flex: '0 0 auto' }} />
+                          <span className="eyebrow" style={{ margin: 0 }}>{kindZh(t.device.kind)}</span>
+                        </div>
+                        <div style={{ fontWeight: 700, fontSize: 'var(--fs-lg)', lineHeight: 1.25, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {t.device.name}
+                        </div>
+                        <div style={{ marginTop: 'auto', display: 'grid', gap: 6 }}>
+                          <div className="muted num" style={{ fontSize: 'var(--fs-xs)', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                            <span>{t.boxes.length} 个盒 · 占用 {occ}/{tot}</span>
+                            <span>{pct}%</span>
+                          </div>
+                          <Bar pct={pct} danger={abn > 0} />
+                        </div>
+                      </IsoCard>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* L2 — 冻存盒 */}
+            {level === 2 && device && (
+              device.boxes.length === 0 ? (
+                <div className="card card-pad"><EmptyState icon={<Boxes size={20} />} title="该设备下暂无冻存盒" hint="点上方面包屑返回培养箱层级" /></div>
               ) : (
-                <div className="loc-tiles">
-                  {t.boxes.map(b => <BoxTile key={b.id} box={b} />)}
+                <div className="iso-grid">
+                  {device.boxes.map((b, i) => {
+                    const pct = b.totalSlots > 0 ? Math.min(100, Math.round((b.occupied / b.totalSlots) * 100)) : 0;
+                    const bad = b.abnormal > 0;
+                    return (
+                      <div key={b.id} className="reveal" style={{ '--i': i } as CSSProperties}>
+                        <IsoCard onClick={() => setBox(b)}>
+                          {bad && <span className="iso3d-dot" title={`${b.abnormal} 处异常`} aria-hidden />}
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <span className="eyebrow" style={{ margin: 0 }}>冻存盒</span>
+                            {bad ? <span className="pill danger">异常 {b.abnormal}</span> : <span className="pill ok">正常</span>}
+                          </div>
+                          <div style={{ fontWeight: 700, fontSize: 'var(--fs-lg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {b.name}
+                          </div>
+                          <div style={{ marginTop: 'auto', display: 'grid', gap: 6 }}>
+                            <div className="muted num" style={{ fontSize: 'var(--fs-xs)', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                              <span>{b.isolates} 株在存 · {b.occupied}/{b.totalSlots}{b.totalSlots === 0 ? '（无孔位）' : ''}</span>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>{pct}% <ChevronRight size={13} /></span>
+                            </div>
+                            <Bar pct={pct} danger={bad} />
+                          </div>
+                        </IsoCard>
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
-            </SectionCard>
-          ))}
-        </div>
+              )
+            )}
+
+            {/* L3 — 盒内孔位（等距平面） */}
+            {level === 3 && box && (
+              <div className="card card-pad">
+                {gridLoading || !grid ? (
+                  <SkeletonLines rows={4} />
+                ) : grid.view !== 'cells' ? (
+                  <EmptyState icon={<Boxes size={20} />} title="该节点不是冻存盒" hint="返回上一层重新选择" />
+                ) : (grid.cells?.length ?? 0) === 0 ? (
+                  <EmptyState icon={<Boxes size={20} />} title="盒内暂无孔位" hint="该冻存盒未生成行列孔位" />
+                ) : (
+                  <>
+                    <div className="legend">
+                      <span className="label">图例</span>
+                      <span><i style={{ background: 'var(--surface-2)' }} />空</span>
+                      <span><i style={{ background: 'var(--accent)' }} />在存</span>
+                      <span><i style={{ background: 'var(--warn)' }} />临期</span>
+                      <span><i style={{ background: 'var(--danger)' }} />逾期</span>
+                      <span><i style={{ background: 'var(--surface)', boxShadow: '0 0 0 2px var(--danger)' }} />异常</span>
+                    </div>
+                    {(() => {
+                      const { mode, matrix, cols } = layoutCells(grid.cells || [], grid.rows, grid.cols);
+                      const dispCols = mode === 'matrix' ? cols : Math.min(Math.max(1, grid.cells?.length || 1), 12);
+                      return (
+                        <div className="iso-scene">
+                          <div className="iso-plane" style={{ gridTemplateColumns: `repeat(${Math.max(1, dispCols)}, 30px)` }}>
+                            {matrix.flatMap((row, ri) => row.map((c, ci) => (
+                              <div
+                                key={c?.slotId || `${ri}-${ci}`}
+                                className={wellClass(c)}
+                                title={wellTip(c)}
+                                onClick={() => c?.occupancy && openWell(c.occupancy)}
+                              />
+                            )))}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </>
       )}
 
-      <div className="card" style={{
-        marginTop: 'var(--sp-5)', padding: 'var(--sp-5)', boxShadow: 'none', borderStyle: 'dashed',
-        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10,
-        color: 'var(--text-dim)', fontSize: 'var(--fs-sm)', textAlign: 'center',
-      }}>
-        <Boxes size={18} style={{ opacity: .65, flex: '0 0 auto' }} />
-        <span>3D 等距存储视图（培养箱 → 冻存盒 → 孔位，异常高亮）将在下一阶段 N-F2 上线。</span>
-      </div>
+      {/* 孔位详情 */}
+      <Drawer
+        open={!!sel}
+        onClose={() => setSel(null)}
+        title={`菌株 ${sel?.occ.isolate_no || ''}`}
+        footer={
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-ghost" onClick={() => setSel(null)}>关闭</button>
+            <button className="btn btn-primary" onClick={() => { location.hash = '#/isolate'; }}>打开菌株 →</button>
+          </div>
+        }
+      >
+        {sel && (
+          <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+            {sel.occ.abnormal && (
+              <div className="card card-pad" style={{ borderColor: 'var(--danger)', boxShadow: 'none', display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span className="iso3d-dot" style={{ position: 'static', boxShadow: 'none' }} aria-hidden />
+                <span style={{ color: 'var(--danger)', fontWeight: 600 }}>该菌株有未解决的巡检异常</span>
+              </div>
+            )}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <div><div className="label">菌株号</div><div className="num">{sel.occ.isolate_no || '—'}</div></div>
+              <div><div className="label">国别</div><div>{sel.occ.country || sel.detail?.isolate?.country || '—'}</div></div>
+              <div><div className="label">介质</div><div>{sel.occ.medium || '—'}</div></div>
+              <div><div className="label">状态</div>
+                <div><span className={`pill ${sel.occ.overdue ? 'danger' : sel.occ.due_soon ? 'warn' : 'ok'}`}>
+                  {sel.occ.overdue ? '逾期' : sel.occ.due_soon ? '临期' : '在存'}
+                </span></div>
+              </div>
+              <div><div className="label">最近活化</div><div className="num">{sel.detail?.isolate?.last_activation_date || '—'}</div></div>
+              <div><div className="label">到期</div><div className="num">{sel.detail?.due?.due_date || '—'}</div></div>
+            </div>
+          </div>
+        )}
+      </Drawer>
     </div>
   );
 }

@@ -15,6 +15,20 @@
 
 ---
 
+## [1.3.1] - 2026-10-19
+### 新增 Added: 存储等距 3D 可视化(培养箱→冻存盒→盒内菌/数量/异常高亮, 操作员与管理员可见)
+- 后端 `server/src/routes/locations.js`：盒内孔位网格（`GET /api/locations/:id/grid`，`kind='box'`）的每个 `occupancy` 新增 `abnormal` 布尔——该菌株是否存在未解决的巡检（`SELECT 1 FROM inspection WHERE isolate_id=? AND status='open' LIMIT 1`）。无表结构变更；`isolate_no`/`country` 原有字段保留。
+- 前端 `client/src/pages/operator/StorageOverview.tsx`：由 N-F1 的列表改为**两级下钻的等距 3D 视图**（纯 CSS 变换，无 3D 库，离线可用）——
+  - **L1 培养箱（设备）**：等距「柜」卡片网格（顶面 `skewX(-45deg)` + 右侧面 `skewY(-45deg)` + 可读正面），显示设备名、盒数、占用/总孔位与进度条；有异常时右上角红点。
+  - **L2 冻存盒**：等距盒卡片，显示名称、在存株数、占用/总孔位；异常 `>0` 时红色「异常 N」徽标 + 红色进度条。
+  - **L3 盒内孔位**：`rotateX(54deg) rotateZ(-42deg)` 的等距平面（无 perspective = 平行等距投影）渲染 rows×cols 孔位；空=斜纹、在存=accent、临期=warn、逾期=danger、**异常=红色外环**；`title` 悬浮显示 菌株号·状态·异常·国别；点有菌孔位 → Drawer 显示菌株号/国别/介质/状态/最近活化/到期 + 「打开菌株 →」`#/isolate`。
+  - 面包屑（培养箱 / 设备 / 盒内）逐级返回；图例（空/在存/临期/逾期/异常）；下钻用 `.fade-up` + `.reveal` 交错动效；空态/加载骨架齐备。
+- 前端 `client/src/pages/isolate/Locations.tsx`：管理员「冻存管与位置」页头部新增「3D 存储视图」按钮 → `#/operator/storage`（管理员亦可查看，路由已存在）。
+- 前端 `client/src/styles/theme.css`：新增等距 3D 组件样式块 `.iso-grid/.iso3d(-top/-side/-front)/.iso-bar/.iso-crumbs/.iso-scene/.iso-plane/.iso-well`，全部走既有令牌，含 reduced-motion 兼容（沿用全局规则）。
+- 版本号前端 `version.ts` / `client/package.json` → 1.3.1。
+
+---
+
 ## [1.3.0] - 2026-10-19
 ### 新增 Added: 操作员极简入口 + 批量补录(一次多株) + 巡检异常上报/解决 + 存储总览(基础)
 - 操作员入口 `client/src/pages/operator/OperatorHome.tsx`：登录后极简工作台，两张大卡片「FTA 卡」（→ `#/fta`，只读为主）与「晚疫病菌」（展开功能磁贴：活化 / 转板 / 转冻存管 / 巡检 / 存储查看）；页头显示当前操作员与「今天已完成 N 次补录」。
