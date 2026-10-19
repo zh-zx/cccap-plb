@@ -21,13 +21,20 @@ export function StageRow({ label, status, date, operator }: { label: string; sta
   );
 }
 
-export function EmptyState({ title, hint }: { title: string; hint?: string }) {
+/* ---- 空态：柔和圆形图标（lucide 元素）+ 标题 + 说明 ---- */
+export function EmptyState({ title, hint, icon }: { title: string; hint?: string; icon?: ReactNode }) {
   return (
-    <div style={{ padding: 'var(--sp-8)', textAlign: 'center' }}>
-      <div style={{ fontWeight: 600, fontSize: 'var(--fs-lg)' }}>{title}</div>
-      {hint && <div className="muted" style={{ marginTop: 6 }}>{hint}</div>}
+    <div className="empty-state">
+      {icon && <div className="empty-ico" aria-hidden>{icon}</div>}
+      <div className="empty-title">{title}</div>
+      {hint && <div className="empty-hint">{hint}</div>}
     </div>
   );
+}
+
+/* ---- 骨架：与真实内容同形（文本行 / 卡片） ---- */
+export function SkeletonLines({ rows = 4 }: { rows?: number }) {
+  return <div className="skeleton-rows">{Array.from({ length: rows }).map((_, i) => <div key={i} className="skeleton skeleton-line" />)}</div>;
 }
 
 export function Modal({ open, onClose, title, children, footer, wide }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
@@ -79,15 +86,57 @@ export function Pagination({ page, size, total, onPage }: { page: number; size: 
   );
 }
 
-/* ---- 页头：eyebrow + 展示标题 + 右侧动作 ---- */
-export function PageHeader({ eyebrow, title, actions }: { eyebrow?: string; title: string; actions?: ReactNode }) {
+/* ---- 页头：eyebrow + 展示标题 + 可选副标题 + 右侧动作（每页唯一大标题） ---- */
+export function PageHeader({ eyebrow, title, subtitle, actions }: { eyebrow?: string; title: string; subtitle?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="page-head">
       <div className="page-head-main">
         {eyebrow && <span className="eyebrow">{eyebrow}</span>}
         <h1 className="page-title">{title}</h1>
+        {subtitle && <p className="page-sub">{subtitle}</p>}
       </div>
-      {actions && <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>{actions}</div>}
+      {actions && <div className="page-head-actions">{actions}</div>}
+    </div>
+  );
+}
+
+/* ---- 次级区块头：hub 子内容 / 设置子页（无大标题，标题用 .section-title） ---- */
+export function SubHeader({ title, hint, actions }: { title: string; hint?: ReactNode; actions?: ReactNode }) {
+  return (
+    <div className="subhead">
+      <div className="subhead-main">
+        <h2 className="section-title">{title}</h2>
+        {hint && <div className="subhead-hint">{hint}</div>}
+      </div>
+      {actions && <div className="subhead-actions">{actions}</div>}
+    </div>
+  );
+}
+
+/* ---- 区块卡：小 eyebrow + 标题（+右侧动作） + 发丝分隔 + 卡体；bleed=卡体去内边距（放整宽表格） ---- */
+export function SectionCard({ eyebrow, title, actions, children, id, bleed }: { eyebrow?: string; title: ReactNode; actions?: ReactNode; children: ReactNode; id?: string; bleed?: boolean }) {
+  return (
+    <section id={id} className="card section-card" style={id ? { scrollMarginTop: 12 } : undefined}>
+      <div className="section-card-head">
+        <div className="section-card-main">
+          {eyebrow && <div className="eyebrow">{eyebrow}</div>}
+          <h2 className="section-card-title">{title}</h2>
+        </div>
+        {actions && <div className="section-card-actions">{actions}</div>}
+      </div>
+      <div className={`section-card-body${bleed ? ' section-card-body--bleed' : ''}`}>{children}</div>
+    </section>
+  );
+}
+
+/* ---- 分段标签：hub 内切换 ---- */
+export function Tabs({ tabs, value, onChange }: { tabs: [string, string][]; value: string; onChange: (v: string) => void }) {
+  return (
+    <div className="tabs" role="tablist">
+      {tabs.map(([id, label]) => (
+        <button key={id} type="button" role="tab" aria-selected={value === id}
+          className={`tab${value === id ? ' active' : ''}`} onClick={() => onChange(id)}>{label}</button>
+      ))}
     </div>
   );
 }

@@ -25,6 +25,9 @@ const ACCENT_HEX: Record<PresetAccent, string> = {
   moss: '#2F7A3A', ocean: '#1F6F78', amber: '#B5651D', plum: '#6B2E5E', graphite: '#3A3F44',
 };
 
+// 用户 chip 头像：取显示名/用户名首字（中文取首字，英文取首字母）
+const initial = (s?: string) => (s || '?').trim().charAt(0).toUpperCase() || '?';
+
 function ThemeControls() {
   const [mode, setM] = useState(getMode());
   const [accent, setA] = useState(getAccent());
@@ -113,7 +116,10 @@ export default function App() {
   return (
     <div className="shell fade-up">
       <aside className="navrail">
-        <div className="brand">{siteName ? siteName : <>CCCAP <span className="muted" style={{ fontWeight: 400, fontFamily: 'var(--font-ui)', fontSize: 'var(--fs-sm)' }}>· 晚疫病菌平台</span></>}</div>
+        <div className="brand">
+          <span>{siteName || 'CCCAP'}</span>
+          <span className="brand-sub">晚疫病菌管理平台</span>
+        </div>
         {NAV.map(group => {
           const items = group.items.filter(n => !n.adminOnly || user.role === 'admin');
           if (items.length === 0) return null;
@@ -133,17 +139,20 @@ export default function App() {
           </div>
           );
         })}
-        <div style={{ marginTop: 'auto' }} className="label">v{APP_VERSION}</div>
+        <div className="nav-meta"><span className="label">v{APP_VERSION}</span></div>
       </aside>
       <main className="main">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--sp-6)' }}>
+        <div className="topbar">
           <ThemeControls />
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <span className="muted">{user.display_name} · {user.role}</span>
+          <div className="topbar-right">
+            <div className="user-chip">
+              <span className="user-avatar" aria-hidden>{initial(user.display_name || user.username)}</span>
+              <span className="user-name">{user.display_name || user.username}<span className="muted" style={{ fontWeight: 400 }}>· {user.role}</span></span>
+            </div>
             <button className="btn btn-ghost btn-sm" onClick={() => { clearToken(); setUser(null); }}>退出</button>
           </div>
         </div>
-        <Suspense fallback={<div className="skeleton" style={{ height: 160 }} />}>
+        <Suspense fallback={<div className="skeleton skeleton-card" style={{ height: 160 }} />}>
           {route.startsWith('#/print') ? <PrintHub /> : route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/scan') ? <ScanRegister user={user} /> : route.startsWith('#/oplog') ? <OpLog /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route.startsWith('#/messages') ? <Messages /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
         </Suspense>
       </main>
