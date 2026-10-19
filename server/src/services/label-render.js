@@ -37,6 +37,7 @@ function nodePath(id) {
 
 // 取真实/示例数据并补 medium/location/generation 等派生字段
 export async function previewItems(kind = 'culture', idsCsv) {
+  if (kind === 'fta_sample') return previewSampleItems(idsCsv);
   let rows;
   if (idsCsv) {
     const ids = String(idsCsv).split(',').map(s => s.trim()).filter(Boolean);
@@ -48,6 +49,23 @@ export async function previewItems(kind = 'culture', idsCsv) {
     const tube = all("SELECT * FROM tube WHERE isolate_id=? AND status='在存' ORDER BY filled_date DESC LIMIT 1", [r.id])[0];
     const gen = (all('SELECT COUNT(*) c FROM subculture_event WHERE isolate_id=?', [r.id])[0].c) + 1;
     return { ...r, medium: tube?.medium || '', generation: gen, date: r.last_activation_date || '', location: nodePath(tube?.storage_node_id), host: r.host || '', batch: '', 处理编号: '' };
+  });
+}
+
+// FTA 样品数据源：按 id 取记录（无 id 取最近 3 条），补 code=样品号、genotype 文本、card_no。
+function previewSampleItems(idsCsv) {
+  let rows;
+  if (idsCsv) {
+    const ids = String(idsCsv).split(',').map(s => s.trim()).filter(Boolean);
+    rows = ids.length ? all(`SELECT * FROM fta_sample WHERE id IN (${ids.map(() => '?').join(',')})`, ids) : [];
+  } else {
+    rows = all('SELECT * FROM fta_sample ORDER BY created_at DESC LIMIT 3');
+  }
+  return rows.map(r => {
+    const card = r.card_id ? get('SELECT card_no FROM fta_card WHERE id=?', [r.card_id]) : null;
+    let genotype = '';
+    try { genotype = JSON.parse(r.genotype_json || '[]').join(', '); } catch { genotype = ''; }
+    return { ...r, code: r.sample_no, genotype, card_no: card?.card_no || '' };
   });
 }
 

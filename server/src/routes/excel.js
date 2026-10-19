@@ -4,6 +4,7 @@ import { canEdit } from '../middleware/permissions.js';
 import { parseExcel, importRows } from '../services/excel-import.js';
 import { applyResultRow } from '../services/fta-import.js';
 import { applyIsolateRow } from '../services/isolate-import.js';
+import { applyBatchRow, applySampleRow } from '../services/fta-import-excel.js';
 import { writeAudit } from '../lib/audit.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -11,6 +12,8 @@ const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.s
 // 导入模板表头（须与导入端默认表头一致，保证按表头名自动映射）
 const TEMPLATES = {
   isolate: ['菌株号', '分离年份', '国别', '地区', '寄主', '最近活化日期', '备注'],
+  fta_batch: ['批次号', '发卡日期', '发卡年份', '卡片类型', '发卡数量', '编号起', '编号止', '领用人', '国别', '联系方式', '收件地址', '快递公司', '快递单号', '备注'],
+  fta_sample: ['样品编号', '卡片编号', '孔位', '寄主', '品种', '采样人', '采集年', '采集月', '采集日', '邻近城镇', '经度', '纬度', '国别', '省份', '旧卡片编号', '备注', '基因型', '结果状态'],
 };
 
 export default async function excelRoutes(fastify) {
@@ -46,6 +49,11 @@ export default async function excelRoutes(fastify) {
       const headers = rows.length ? Object.keys(rows[0]) : [];
       if (!headers.includes(keyCol)) return reply.status(400).send({ error: `缺少「${keyCol}」列` });
       applyRow = (row) => applyIsolateRow(row, mapping);
+    } else if (target === 'fta_batch' || target === 'fta_sample') {
+      const keyCol = mapping?.key || (target === 'fta_batch' ? '批次号' : '样品编号');
+      const headers = rows.length ? Object.keys(rows[0]) : [];
+      if (!headers.includes(keyCol)) return reply.status(400).send({ error: `缺少「${keyCol}」列` });
+      applyRow = (row) => (target === 'fta_batch' ? applyBatchRow(row, mapping) : applySampleRow(row, mapping));
     } else {
       return reply.status(400).send({ error: '该 target 暂未支持' });
     }
