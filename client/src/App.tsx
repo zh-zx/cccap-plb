@@ -15,6 +15,11 @@ const PrintHub = lazy(() => import('./pages/print/PrintHub'));
 const Messages = lazy(() => import('./pages/Messages'));
 const ScanRegister = lazy(() => import('./pages/ScanRegister'));
 const OpLog = lazy(() => import('./pages/OpLog'));
+// 阶段N：操作员极简入口（批量补录 / 巡检 / 存储总览）
+const OperatorHome = lazy(() => import('./pages/operator/OperatorHome'));
+const BatchRecord = lazy(() => import('./pages/operator/BatchRecord'));
+const Inspection = lazy(() => import('./pages/operator/Inspection'));
+const StorageOverview = lazy(() => import('./pages/operator/StorageOverview'));
 import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
 import { APP_VERSION } from './version';
@@ -81,13 +86,21 @@ const NAV: { section: string; items: NavItem[] }[] = [
   ]},
 ];
 
+// 操作员：极简导航（FTA 经工作台入口进入，其余管理模块不展示）
+const OPERATOR_NAV: { section: string; items: NavItem[] }[] = [
+  { section: '工作', items: [
+    { href: '#/operator', label: '工作台', live: true, icon: LayoutDashboard },
+    { href: '#/messages', label: '消息中心', live: true, icon: Bell },
+  ]},
+];
+
 export default function App() {
   const [user, setUser] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [unread, setUnread] = useState(0);
   const [siteName, setSiteName] = useState('');
-  const [route, setRoute] = useState(location.hash || '#/dashboard');
-  useEffect(() => { const h = () => setRoute(location.hash || '#/dashboard'); addEventListener('hashchange', h); return () => removeEventListener('hashchange', h); }, []);
+  const [route, setRoute] = useState(location.hash);
+  useEffect(() => { const h = () => setRoute(location.hash); addEventListener('hashchange', h); return () => removeEventListener('hashchange', h); }, []);
   useEffect(() => { (async () => {
     if (!getToken()) { setLoading(false); return; }
     try { const r = await api('/api/auth/me'); setUser(r.user); await loadThemeAccentFromServer(); } catch {}
@@ -109,9 +122,17 @@ export default function App() {
     window.addEventListener('plb:unread', h);
     return () => window.removeEventListener('plb:unread', h);
   }, [user]);
+  // 角色感知默认路由：operator 空 hash 落在极简工作台，其余角色进入管理概览
+  useEffect(() => {
+    if (user && !location.hash) location.hash = user.role === 'operator' ? '#/operator' : '#/dashboard';
+  }, [user]);
 
   if (loading) return <div className="skeleton" style={{ height: '100vh', borderRadius: 0 }} />;
   if (!user) return <Login onOk={setUser} />;
+
+  const isOperator = user.role === 'operator';
+  const effectiveRoute = route || (isOperator ? '#/operator' : '#/dashboard');
+  const navGroups = isOperator ? OPERATOR_NAV : NAV;
 
   return (
     <div className="shell fade-up">
@@ -120,7 +141,7 @@ export default function App() {
           <span>{siteName || 'CCCAP'}</span>
           <span className="brand-sub">晚疫病菌管理平台</span>
         </div>
-        {NAV.map(group => {
+        {navGroups.map(group => {
           const items = group.items.filter(n => !n.adminOnly || user.role === 'admin');
           if (items.length === 0) return null;
           return (
@@ -128,7 +149,8 @@ export default function App() {
             <div className="navsection">{group.section}</div>
             {items.map(n => {
               const Icon = n.icon;
-              const cls = `navlink${route === n.href ? ' active' : ''}`;
+              const active = effectiveRoute === n.href || (n.href === '#/operator' && effectiveRoute.startsWith('#/operator'));
+              const cls = `navlink${active ? ' active' : ''}`;
               const inner = <><span className="nav-ico"><Icon size={18} strokeWidth={1.9} /></span><span>{n.label}</span>{n.href === '#/messages' && unread > 0 && <span className="nav-badge">{unread > 99 ? '99+' : unread}</span>}</>;
               return n.live ? (
                 <a key={n.href} href={n.href} className={cls}>{inner}</a>
@@ -153,7 +175,7 @@ export default function App() {
           </div>
         </div>
         <Suspense fallback={<div className="skeleton skeleton-card" style={{ height: 160 }} />}>
-          {route.startsWith('#/print') ? <PrintHub /> : route.startsWith('#/stats') ? <AnalyticsHub /> : route.startsWith('#/scan') ? <ScanRegister user={user} /> : route.startsWith('#/oplog') ? <OpLog /> : route.startsWith('#/isolate') ? <IsolateHub /> : route.startsWith('#/fta') ? <FtaHub /> : route.startsWith('#/messages') ? <Messages /> : route === '#/dict' ? <Dict /> : route === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
+          {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/messages') ? <Messages /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
         </Suspense>
       </main>
       <Toaster />
