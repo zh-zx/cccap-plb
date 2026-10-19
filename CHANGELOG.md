@@ -26,6 +26,16 @@
 
 ---
 
+## [1.1.1] - 2026-10-19
+### 新增 Added: 系统参数设置(系统名称/语言偏好/备份间隔与保留/上传上限/打印代理令牌)
+- 后端 `server/src/routes/general-settings.js`：新增 `GET/PUT /api/settings/general`（读取登录即可，写入仅 admin）。白名单键：`site_name`、`language`（zh|en）、`backup.enabled`、`backup.interval_hours`、`backup.retention_days`、`upload.max_mb`、`print.agent_token`。GET 绝不回传原始令牌（只回传 `print_token_set` 布尔）。PUT 逐字段校验（非法→400 且不部分写入），upsert `app_setting` 后调用 `clearSettingsCache()` 让备份/打印读取方即时生效，写审计。注册于 `index.js`。
+- 生效时机：备份（开关/间隔/保留）与打印代理令牌实时生效；上传上限（`upload.max_mb`）因 multipart 于启动时注册，需重启服务器后生效。
+- 前端 `client/src/pages/settings/Basic.tsx`：「基本设置」新增「**系统参数**」卡片——系统名称、界面语言（中文/English，附「完整界面翻译尚未实现」提示）、备份开关/间隔/保留、上传上限、打印代理令牌（留空不修改 + 清除勾选 + 显示「已设置/未设置」）；挂载时 GET 预填、保存 PUT + toast。原「打印代理令牌」说明区块改为指向该卡片。
+- 前端 `client/src/App.tsx`：登录后拉取系统参数，设置浏览器标签标题（`site_name`，缺省回退默认）与文档语言 `document.documentElement.lang`；侧边栏品牌在有 `site_name` 时显示之。
+- 测试 `server/test/general-settings.test.js`：admin PUT→GET 回读、非法语言/整数→400、viewer PUT→403、令牌设置后 GET 只回传存在性（正文不含原始值）、空串不修改、`clear_print_token` 清空。
+
+---
+
 ## [1.0.0] - 2026-10-15
 ### 版本 Added: 1.0.0 首个完整版本
 - 核心功能完备：阶段 0–6（脚手架+设计系统 / FTA 卡 / 晚疫病菌 / 分析与地图 / AI 接入 / 打印引擎）全部落地，并完成收尾 A–F（地图按国家填色、主题自定义、工作台仪表盘+消息中心、地图底图预留、历史数据迁移、备份导入导出、菌株批量编辑/导入）。

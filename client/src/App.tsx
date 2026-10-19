@@ -82,9 +82,22 @@ export default function App() {
   const [user, setUser] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [unread, setUnread] = useState(0);
+  const [siteName, setSiteName] = useState('');
   const [route, setRoute] = useState(location.hash || '#/dashboard');
   useEffect(() => { const h = () => setRoute(location.hash || '#/dashboard'); addEventListener('hashchange', h); return () => removeEventListener('hashchange', h); }, []);
-  useEffect(() => { (async () => { if (!getToken()) { setLoading(false); return; } try { const r = await api('/api/auth/me'); setUser(r.user); await loadThemeAccentFromServer(); } catch {} setLoading(false); })(); }, []);
+  useEffect(() => { (async () => {
+    if (!getToken()) { setLoading(false); return; }
+    try { const r = await api('/api/auth/me'); setUser(r.user); await loadThemeAccentFromServer(); } catch {}
+    // 系统参数：设置浏览器标题与文档语言（轻量；完整界面翻译尚未实现）
+    try {
+      const g = await api<{ site_name: string; language: string }>('/api/settings/general');
+      const sn = g.site_name || '';
+      setSiteName(sn);
+      document.title = sn || 'CCCAP 晚疫病菌管理平台';
+      document.documentElement.lang = g.language === 'en' ? 'en' : 'zh';
+    } catch {}
+    setLoading(false);
+  })(); }, []);
   // 未读消息数：登录后拉取一次，之后由消息中心页面通过 plb:unread 事件实时刷新
   useEffect(() => {
     if (!user) { setUnread(0); return; }
@@ -100,7 +113,7 @@ export default function App() {
   return (
     <div className="shell fade-up">
       <aside className="navrail">
-        <div className="brand">CCCAP <span className="muted" style={{ fontWeight: 400, fontFamily: 'var(--font-ui)', fontSize: 'var(--fs-sm)' }}>· 晚疫病菌平台</span></div>
+        <div className="brand">{siteName ? siteName : <>CCCAP <span className="muted" style={{ fontWeight: 400, fontFamily: 'var(--font-ui)', fontSize: 'var(--fs-sm)' }}>· 晚疫病菌平台</span></>}</div>
         {NAV.map(group => {
           const items = group.items.filter(n => !n.adminOnly || user.role === 'admin');
           if (items.length === 0) return null;

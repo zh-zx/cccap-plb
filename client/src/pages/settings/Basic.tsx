@@ -214,6 +214,134 @@ function MapConfigBlock() {
   );
 }
 
+type GeneralCfg = {
+  site_name: string; language: string; backup_enabled: boolean;
+  backup_interval_hours: number; backup_retention_days: number;
+  upload_max_mb: number; print_token_set: boolean;
+};
+
+/* 系统参数（服务端共享，仅管理员可写）：系统名称 / 界面语言 / 备份开关·间隔·保留 / 上传上限 / 打印代理令牌。
+   生效时机：备份与打印令牌实时生效；上传上限需重启服务器（multipart 于启动时注册）。 */
+function SystemParamsBlock() {
+  const [siteName, setSiteName] = useState('');
+  const [language, setLanguage] = useState('zh');
+  const [backupEnabled, setBackupEnabled] = useState(true);
+  const [backupInterval, setBackupInterval] = useState(24);
+  const [backupRetention, setBackupRetention] = useState(30);
+  const [uploadMaxMb, setUploadMaxMb] = useState(30);
+  const [printToken, setPrintToken] = useState('');
+  const [clearToken, setClearToken] = useState(false);
+  const [tokenSet, setTokenSet] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api<GeneralCfg>('/api/settings/general');
+      setSiteName(r.site_name || '');
+      setLanguage(r.language || 'zh');
+      setBackupEnabled(!!r.backup_enabled);
+      setBackupInterval(r.backup_interval_hours || 24);
+      setBackupRetention(r.backup_retention_days || 30);
+      setUploadMaxMb(r.upload_max_mb || 30);
+      setTokenSet(!!r.print_token_set);
+    } catch { /* 读取失败保留默认值 */ }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  async function save() {
+    setSaving(true);
+    try {
+      await api('/api/settings/general', {
+        method: 'PUT',
+        body: JSON.stringify({
+          site_name: siteName,
+          language,
+          backup_enabled: backupEnabled,
+          backup_interval_hours: backupInterval,
+          backup_retention_days: backupRetention,
+          upload_max_mb: uploadMaxMb,
+          print_agent_token: printToken,
+          ...(clearToken ? { clear_print_token: true } : {}),
+        }),
+      });
+      toast('已保存系统参数', 'ok');
+      setPrintToken(''); setClearToken(false);
+      await load();
+    } catch (e) { toast((e as Error).message || '保存失败', 'danger'); }
+    finally { setSaving(false); }
+  }
+
+  return (
+    <div style={{ display: 'grid', gap: 'var(--sp-4)', maxWidth: 640 }}>
+      <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
+        这些参数保存在服务端，对所有人生效。<b>备份与打印令牌实时生效</b>；<b>上传上限需重启服务器</b>后生效。
+      </div>
+
+      <div className="field">
+        <span className="label">系统名称</span>
+        <input className="input" value={siteName} onChange={e => setSiteName(e.target.value)}
+          placeholder="CCCAP 晚疫病菌管理平台（留空用默认）" maxLength={100} autoComplete="off" />
+        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>显示在浏览器标签标题与侧边栏品牌处。</span>
+      </div>
+
+      <div className="field">
+        <span className="label">界面语言</span>
+        <select className="select" value={language} onChange={e => setLanguage(e.target.value)}>
+          <option value="zh">中文</option>
+          <option value="en">English</option>
+        </select>
+        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>当前仅切换文档语言偏好（lang）；完整界面翻译尚未实现，界面文案仍为中文。</span>
+      </div>
+
+      <div className="field">
+        <span className="label">自动备份</span>
+        <select className="select" value={backupEnabled ? 'true' : 'false'} onChange={e => setBackupEnabled(e.target.value === 'true')}>
+          <option value="true">开</option>
+          <option value="false">关</option>
+        </select>
+      </div>
+
+      <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
+        <div className="field" style={{ flex: '1 1 200px' }}>
+          <span className="label">备份间隔（小时）</span>
+          <input className="input" type="number" min={1} value={backupInterval}
+            onChange={e => setBackupInterval(Math.max(1, Math.floor(Number(e.target.value) || 1)))} />
+        </div>
+        <div className="field" style={{ flex: '1 1 200px' }}>
+          <span className="label">备份保留（天）</span>
+          <input className="input" type="number" min={1} value={backupRetention}
+            onChange={e => setBackupRetention(Math.max(1, Math.floor(Number(e.target.value) || 1)))} />
+        </div>
+        <div className="field" style={{ flex: '1 1 200px' }}>
+          <span className="label">上传上限（MB）</span>
+          <input className="input" type="number" min={1} value={uploadMaxMb}
+            onChange={e => setUploadMaxMb(Math.max(1, Math.floor(Number(e.target.value) || 1)))} />
+        </div>
+      </div>
+
+      <div className="field">
+        <span className="label">打印代理令牌</span>
+        <input className="input mono" type="password" value={printToken} onChange={e => setPrintToken(e.target.value)}
+          placeholder="留空则不修改" autoComplete="new-password" />
+        <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 'var(--fs-sm)' }}>
+          <input type="checkbox" checked={clearToken} onChange={e => setClearToken(e.target.checked)} /> 清除已保存的令牌
+        </label>
+        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+          当前状态：<b>{tokenSet ? '已设置' : '未设置'}</b>（出于安全，系统不会回显令牌内容；未设置时代理通道无鉴权，仅建议内网使用）
+        </span>
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button className="btn btn-primary btn-sm" disabled={saving} onClick={save}>
+          {saving ? '保存中…' : '保存系统参数'}
+        </button>
+        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>仅管理员可保存；普通用户只读。</span>
+      </div>
+    </div>
+  );
+}
+
 type PendingRestore = { stagedAt: string; uploadedBy?: string; size?: number };
 
 /* 从备份恢复：上传 .db → 排入恢复（重启后生效，当前库先自动留底）；可查看/取消待恢复。 */
@@ -333,6 +461,11 @@ export default function Basic() {
         <div className="mono" style={{ fontSize: 'var(--fs-lg)' }}>{origin}</div>
       </Section>
 
+      {/* 系统参数（服务端共享） */}
+      <Section eyebrow="系统" title="系统参数">
+        <SystemParamsBlock />
+      </Section>
+
       {/* 数据库备份 / 导出 / 恢复 */}
       <Section eyebrow="数据" title="数据库备份与恢复"
         actions={<>
@@ -390,11 +523,11 @@ export default function Basic() {
         <MapConfigBlock />
       </Section>
 
-      {/* 打印令牌（后端设置，此处仅说明） */}
+      {/* 打印令牌（在上方「系统参数」卡片中读写） */}
       <Section eyebrow="打印" title="打印代理令牌">
         <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
           打印代理（print-agent）用令牌 <span className="mono">print.agent_token</span> 经 WebSocket 连回本系统。
-          该令牌是后端设置项，<b>本页只做说明、不提供读写</b>——请在服务器端配置 / 维护；未设置时代理通道为无鉴权（仅建议内网使用）。
+          令牌已并入上方「<b>系统参数</b>」卡片统一读写；未设置时代理通道为无鉴权（仅建议内网使用）。
         </div>
       </Section>
     </div>
