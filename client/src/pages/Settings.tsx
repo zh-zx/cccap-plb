@@ -3,9 +3,10 @@ import { PageHeader, Tabs } from '../components/ui';
 import Users from './settings/Users';
 import AiAccess from './settings/AiAccess';
 import Basic from './settings/Basic';
+import Thresholds from './settings/Thresholds';
 import Help from './settings/Help';
 
-const TABS: [string, string][] = [['users', '用户管理'], ['ai', 'AI 接入'], ['basic', '基本设置'], ['help', '帮助说明']];
+const TABS: [string, string][] = [['users', '用户管理'], ['ai', 'AI 接入'], ['thresholds', '阈值规则'], ['basic', '基本设置'], ['help', '帮助说明']];
 
 export default function Settings() {
   const [tab, setTab] = useState('users');
@@ -16,6 +17,7 @@ export default function Settings() {
       <div key={tab} className="anim-fade">
         {tab === 'users' && <Users />}
         {tab === 'ai' && <AiAccess />}
+        {tab === 'thresholds' && <Thresholds />}
         {tab === 'basic' && <Basic />}
         {tab === 'help' && <Help />}
       </div>

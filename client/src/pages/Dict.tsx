@@ -6,6 +6,7 @@ import { PageHeader, EmptyState, SkeletonLines } from '../components/ui';
 const GROUP_ZH: Record<string, string> = {
   country: '国别', province: '国内省份', card_type: '卡片类型', courier: '快递公司',
   host: '寄主', medium: '介质', genotype: '基因型', medium_cycle: '介质保存周期(月)',
+  op_type: '操作类型', inspect_issue: '巡检问题',
 };
 
 export default function Dict() {
@@ -28,7 +29,7 @@ export default function Dict() {
 
   return (
     <div className="fade-up">
-      <PageHeader eyebrow="资源" title="字典管理" subtitle="维护下拉取值（国别 / 省份 / 基因型 / 介质…）。增删需 editor 及以上权限。" />
+      <PageHeader eyebrow="资源" title="字典管理" subtitle="维护下拉取值（国别 / 省份 / 基因型 / 介质…）。其中「操作类型」「巡检问题」用于管理员增删操作员工作流的下拉选项。增删需 editor 及以上权限。" />
 
       <div className="card card-pad" style={{ marginBottom: 'var(--sp-4)', display: 'flex', gap: 'var(--sp-3)', alignItems: 'flex-end', flexWrap: 'wrap' }}>
         <div className="field" style={{ minWidth: 180 }}>

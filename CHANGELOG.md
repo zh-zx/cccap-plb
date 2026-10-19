@@ -15,6 +15,16 @@
 
 ---
 
+## [1.3.2] - 2026-10-19
+### 新增 Added: 阈值/提醒规则管理(管理员增改删周期) + 字典操作类型/巡检问题说明
+- 前端 `client/src/pages/settings/Thresholds.tsx`（新）：系统设置新增「阈值规则」标签页——表格展示 规则(key) / 名称 / 周期(天) / 参考(ref) / 启用 / 操作；「新增规则」与行内「编辑」共用弹窗，字段 key(text，编辑时锁定) / 名称(label_zh) / 周期(days，正整数) / 参考(ref，可选) / 启用(开·关)；保存走 `POST /api/thresholds`（新增）与 `PUT /api/thresholds/:id`（编辑）→ toast + 刷新；删除经 `window.confirm` 后 `DELETE /api/thresholds/:id`。读 `GET /api/thresholds`（`{rows}`）。
+- 前端 `client/src/pages/settings/Thresholds.tsx`：已知 key 显示友好副标题（tube.water=水介质冻存管周期、plate.check=转板后须检查、activate.to_tube=活化后须转管、tube.ln2=液氮管周期），同时允许任意新 key；页内说明「到期/超期会向操作员与管理员发送消息（消息中心）」。
+- 前端 `client/src/pages/Settings.tsx`：新增「阈值规则」标签（用户管理 / AI 接入 / 阈值规则 / 基本设置 / 帮助说明），整页仍为管理员专属。
+- 前端 `client/src/pages/Dict.tsx`：`GROUP_ZH` 增补 `op_type`→操作类型、`inspect_issue`→巡检问题；副标题说明二者用于管理员增删操作员工作流下拉选项（写入仍为 admin-only）。
+- 纯前端改动，无后端变更（`/api/thresholds`、`/api/dict` 已存在）；`npm run build` 与 `tsc --noEmit` 均通过。版本号 `version.ts` / `client/package.json` → 1.3.2。
+
+---
+
 ## [1.3.1] - 2026-10-19
 ### 新增 Added: 存储等距 3D 可视化(培养箱→冻存盒→盒内菌/数量/异常高亮, 操作员与管理员可见)
 - 后端 `server/src/routes/locations.js`：盒内孔位网格（`GET /api/locations/:id/grid`，`kind='box'`）的每个 `occupancy` 新增 `abnormal` 布尔——该菌株是否存在未解决的巡检（`SELECT 1 FROM inspection WHERE isolate_id=? AND status='open' LIMIT 1`）。无表结构变更；`isolate_no`/`country` 原有字段保留。
