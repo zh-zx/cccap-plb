@@ -17,6 +17,7 @@
     "bwip-js": "^4.11.4",
     "fastify": "^4.26.0",
     "jsonwebtoken": "^9.0.2",
+    "selfsigned": "^5.5.0",
     "uuid": "^9.0.0",
     "xlsx": "^0.18.5"
   }

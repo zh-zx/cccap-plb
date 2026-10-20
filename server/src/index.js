@@ -2,12 +2,16 @@ import Fastify from 'fastify';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import websocket from '@fastify/websocket';
+import fastifyStatic from '@fastify/static';
+import * as _bwip from 'bwip-js';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { fileURLToPath } from 'url';
 import { initDb, backupDb, get, run } from './db/connection.js';
+import { authMiddleware } from './middleware/auth.js';
+import { ensureCerts, lanIp } from './services/tls.js';
 import { runMigrations } from './db/schema.js';
 import { getSettingBool, getSettingInt } from './db/settings.js';
 import { postDueReminders } from './services/reminders.js';
@@ -40,7 +44,9 @@ import thresholdsRoutes from './routes/thresholds.js';
 import storageRoutes from './routes/storage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = parseInt(process.env.PLB_PORT || '7801');
+const USE_HTTPS = !!process.env.PLB_HTTPS;
+const PORT = parseInt(process.env.PLB_PORT || (USE_HTTPS ? '8443' : '7801'));
+const bwip = _bwip.default || _bwip;
 
 function seedAdmin() {
   const c = get('SELECT COUNT(*) c FROM user');
@@ -79,7 +85,10 @@ function startDueReminders() {
 }
 
 export async function buildApp() {
-  const fastify = Fastify({ logger: { level: process.env.PLB_LOG_LEVEL || 'info' } });
+  const fastify = Fastify({
+    logger: { level: process.env.PLB_LOG_LEVEL || 'info' },
+    ...(USE_HTTPS ? { https: ensureCerts() } : {}),
+  });
   fastify.setErrorHandler((err, request, reply) => {
     const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
     if (status === 500) request.log.error({ err, url: request.url }, 'unhandled error');
@@ -117,6 +126,34 @@ export async function buildApp() {
   await fastify.register(inspectionsRoutes);
   await fastify.register(thresholdsRoutes);
   await fastify.register(storageRoutes);
+
+  // 访问地址信息（登录后）：局域网地址 / 本机地址 / 端口 / 是否 HTTPS + 局域网地址二维码（base64 PNG）。
+  // 二维码内联在 JSON 里，前端 <img src> 无需额外带鉴权头，避免图片请求无法附 Bearer 的问题。
+  fastify.get('/api/access-info', { preHandler: [authMiddleware] }, async () => {
+    const proto = USE_HTTPS ? 'https' : 'http';
+    const lanUrl = `${proto}://${lanIp()}:${PORT}`;
+    const localUrl = `${proto}://localhost:${PORT}`;
+    let qrDataUrl = '';
+    try {
+      const png = await bwip.toBuffer({ bcid: 'qrcode', text: lanUrl, scale: 3, padding: 2 });
+      qrDataUrl = 'data:image/png;base64,' + Buffer.from(png).toString('base64');
+    } catch (e) { fastify.log.warn({ err: e }, '[access-info] 二维码生成失败'); }
+    return { lanUrl, localUrl, port: PORT, https: USE_HTTPS, qrDataUrl };
+  });
+
+  // 托管前端构建产物（单端口方案）：存在 client/dist 时，把 SPA 与 API/WS 合并到同一端口。
+  const distDir = path.join(__dirname, '../../client/dist');
+  if (fs.existsSync(path.join(distDir, 'index.html'))) {
+    await fastify.register(fastifyStatic, { root: distDir });
+    // SPA 回退：非 /api、/ws 的未命中路径一律返回 index.html，交给前端路由。
+    fastify.setNotFoundHandler((request, reply) => {
+      const url = request.raw.url || request.url || '';
+      if (url.startsWith('/api') || url.startsWith('/ws')) {
+        return reply.status(404).send({ error: '未找到' });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
   return fastify;
 }
 
@@ -134,6 +171,7 @@ async function main() {
   startDueReminders();
   const app = await buildApp();
   await app.listen({ port: PORT, host: '0.0.0.0' });
-  console.log(`CCCAP-PLB server: http://localhost:${PORT}  (LAN: http://<ip>:${PORT})`);
+  const proto = USE_HTTPS ? 'https' : 'http';
+  console.log(`CCCAP-PLB server: ${proto}://localhost:${PORT}  (LAN: ${proto}://${lanIp()}:${PORT})`);
 }
 if (process.argv[1] && process.argv[1].endsWith('index.js')) main();
