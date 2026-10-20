@@ -7,11 +7,24 @@
 ---
 
 ## 如何运行
-- 后端：`cd server && npm install && node src/index.js`（默认端口 7801；env `PLB_PORT`、`PLB_DB_PATH`）。首次自动建库并生成管理员 `admin/admin123`（请尽快改密）。
+- **一键启动（推荐，Windows）**：双击仓库根目录 `启动系统.bat`（首次自动安装依赖并构建前端），以 **HTTPS 单端口 8443** 托管前端/接口/WS，并自动打开浏览器；手机同 Wi‑Fi 扫码即可访问。首次需先右键 `首次放行防火墙.bat` 以管理员身份运行；可用 `创建桌面快捷方式.bat` 生成桌面图标。详见 `启动说明.md`。
+- 后端：`cd server && npm install && node src/index.js`（默认端口 7801；env `PLB_PORT`、`PLB_DB_PATH`；env `PLB_HTTPS=1` 时以 HTTPS 启动、端口默认 8443）。首次自动建库并生成管理员 `admin/admin123`（请尽快改密）。
 - 前端：`cd client && npm install && npm run dev`（务必在 client 目录内启动，否则 /api 代理失效）。默认 5173。
 - 打印代理（装在接打印机的电脑）：`cd print-agent && npm install`，之后双击 `start-agent.bat` 或 `npm start`；配置见 `print-agent/agent.json`（参考 `agent.example.json`），BarTender/ZPL 用法见「系统设置 → 帮助说明」。
 - 测试：`cd server && npm test`。AI 接入：MCP(stdio `npx cccap-plb-mcp`)、`/mcp`(HTTP)、REST(`/api/ai/*`)、CLI(`plb`)，令牌在「系统设置 → AI 接入」发放。
 - 自动变更流水：`sh scripts/install-git-hooks.sh` 安装 git 钩子后，每次提交自动追加一行到 `CHANGELOG.log.md`；人工整理的版本记录仍在本文件。
+
+---
+
+## [1.4.1] - 2026-10-20
+### 新增 Added: 一键启动(双击脚本+桌面快捷方式) + 单端口 HTTPS(8443) 托管前端/接口/WS + 设置内访问地址与二维码
+- 后端 `server/src/services/tls.js`（新）：`ensureCerts()` 首次生成自签名证书并落盘到 `server/data/certs/plb-key.pem` / `plb-cert.pem`（CN=CCCAP-PLB，3650 天，2048 位；目录在 gitignore 的 `data/` 内）；`lanIp()` 取第一个非内部 IPv4。
+- 后端 `server/src/index.js`：env `PLB_HTTPS` 置位时以 **HTTPS** 启动、端口默认 **8443**（否则维持 `http` / 7801）；依赖新增 `selfsigned`。
+  - **单端口托管前端**：存在 `client/dist` 时用 `@fastify/static` 托管 SPA（绝对根），并注册 `setNotFoundHandler` 做 SPA 回退——`/api`、`/ws` 前缀返回 404 JSON，其余未命中路径回退 `index.html`；静态资源在 API 路由之后注册，WebSocket 路由不受影响。
+  - 新增 `GET /api/access-info`（登录后，`authMiddleware`）：`{ lanUrl, localUrl, port, https, qrDataUrl }`；`qrDataUrl` 为局域网地址二维码（`bwip-js` 生成，内联 base64 PNG，规避图片请求无法携带 Bearer 的问题）。启动日志打印 `https://localhost:<port>` 与局域网地址。
+- 启动器（仓库根，Windows）：`启动系统.bat`（首次自动 `npm install` + 构建前端，最小化窗口启动服务器，5 秒后自动开浏览器）、`更新前端并构建.bat`、`首次放行防火墙.bat`（`netsh` 放行入站 TCP 8443，需管理员）、`创建桌面快捷方式.bat`（PowerShell 生成桌面「CCCAP 晚疫病菌平台.lnk」）；附 `启动说明.md`。
+- 前端 `client/src/pages/settings/Basic.tsx`：新增「**访问地址与手机**」区块——读取 `/api/access-info`，展示局域网地址（手机用）与本机地址（各带复制按钮）+ 扫码二维码 `<img src={qrDataUrl}>` + 提示文案；带「刷新」按钮。
+- 版本号 `client/src/version.ts` / `client/package.json` → 1.4.1。`server npm test` 59 项通过、`npm run build` 与 `npx tsc --noEmit` 通过；生产 HTTPS 冒烟（`PLB_HTTPS=1 PLB_PORT=8443`）`/api/health`、`/` 均 200。
 
 ---
 

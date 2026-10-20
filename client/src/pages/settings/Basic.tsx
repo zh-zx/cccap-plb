@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Copy, RefreshCw, HardDriveDownload, Sun, Moon, Download, Upload, X, Database } from 'lucide-react';
+import { Copy, RefreshCw, HardDriveDownload, Sun, Moon, Download, Upload, X, Database, QrCode } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { api, downloadFile, getToken } from '../../api';
 import { EmptyState, SectionCard, SkeletonLines, toast } from '../../components/ui';
@@ -405,6 +405,61 @@ function RestoreBlock({ onChanged }: { onChanged: () => void }) {
   );
 }
 
+type AccessInfo = { lanUrl: string; localUrl: string; port: number; https: boolean; qrDataUrl: string };
+
+/* 访问地址与手机：服务端实时读取本机内网 IP，给出局域网/本机地址与扫码二维码（内联 base64，无需图片鉴权）。 */
+function AccessBlock() {
+  const [info, setInfo] = useState<AccessInfo | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try { setInfo(await api<AccessInfo>('/api/access-info')); }
+    catch (e) { toast((e as Error).message || '读取访问地址失败', 'danger'); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  if (loading) return <SkeletonLines rows={3} />;
+  if (!info) return <EmptyState icon={<QrCode size={20} />} title="暂无法获取访问地址" hint="请点上方「刷新」重试" />;
+
+  const rows: Array<[string, string]> = [
+    ['局域网地址（手机用）', info.lanUrl],
+    ['本机地址（本机用）', info.localUrl],
+  ];
+  return (
+    <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <button className="btn btn-ghost btn-sm" onClick={load}><RefreshCw size={14} /> 刷新</button>
+      </div>
+      <div style={{ display: 'flex', gap: 'var(--sp-5)', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        <div style={{ display: 'grid', gap: 'var(--sp-4)', flex: '1 1 320px', minWidth: 240 }}>
+          {rows.map(([label, val]) => (
+            <div key={label} style={{ display: 'grid', gap: 6 }}>
+              <span className="label">{label}</span>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span className="mono" style={{ fontSize: 'var(--fs-lg)' }}>{val}</span>
+                <button className="btn btn-ghost btn-sm" onClick={() => copyText(val, `已复制${label}`)}><Copy size={14} /> 复制</button>
+              </div>
+            </div>
+          ))}
+          <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
+            手机与电脑同一 Wi‑Fi，浏览器打开上面的地址并接受证书提示；日常启动请双击桌面「CCCAP 晚疫病菌平台」快捷方式。
+          </div>
+        </div>
+        {info.qrDataUrl && (
+          <div style={{ display: 'grid', gap: 8, justifyItems: 'center' }}>
+            <img src={info.qrDataUrl} alt="局域网访问二维码" width={168} height={168}
+              style={{ background: '#fff', padding: 8, borderRadius: 10, border: '1px solid var(--border)' }} />
+            <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>手机扫码访问</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function Basic() {
   const origin = location.origin;
 
@@ -448,6 +503,11 @@ export default function Basic() {
         actions={<button className="btn btn-ghost btn-sm" onClick={() => copyText(origin, '已复制服务器地址')}><Copy size={14} /> 复制</button>}>
         <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 6 }}>AI 接入、打印代理、备份恢复都会用到这个地址；它自动取当前访问地址。</div>
         <div className="mono" style={{ fontSize: 'var(--fs-lg)' }}>{origin}</div>
+      </Section>
+
+      {/* 访问地址与手机 */}
+      <Section eyebrow="连接" title="访问地址与手机">
+        <AccessBlock />
       </Section>
 
       {/* 系统参数（服务端共享） */}
