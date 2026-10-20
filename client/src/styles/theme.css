@@ -397,3 +397,90 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
 .iso-well.overdue{ background:var(--danger); }
 .iso-well.abn{ box-shadow:0 0 0 2px var(--danger); }
 .iso-well.abn.occupied:hover{ box-shadow:0 0 0 2px var(--danger), 0 8px 18px rgba(20,21,15,.28); }
+
+/* =========================================================================
+   响应式 / 移动端适配 — 平板 ≤900px · 手机 ≤640px
+   操作员多用手机：底部导航 · 全屏弹窗 · 大触控目标 · 表格横向滚动
+   桌面（>900px）导航与布局完全不变。
+   ========================================================================= */
+
+/* ---- 平板 ≤900px：留白与字阶收紧 ---- */
+@media (max-width:900px){
+  .main{ padding:var(--sp-4); }
+  .page-title{ font-size:var(--fs-2xl); }
+  .iso-grid{ grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:var(--sp-4); }
+}
+
+/* ---- 手机 ≤640px ---- */
+@media (max-width:640px){
+  /* 壳：纵向堆叠；导航移到底部固定条 */
+  .shell{ flex-direction:column; min-height:100dvh; }
+  .navrail{
+    position:fixed; left:0; right:0; bottom:0; top:auto;
+    width:100%; height:auto; flex:0 0 auto; z-index:60;
+    flex-direction:row; align-items:stretch; gap:2px;
+    padding:6px 8px calc(6px + env(safe-area-inset-bottom));
+    border-right:0; border-top:1px solid var(--border);
+    overflow-x:auto; overflow-y:hidden; background:var(--rail);
+    box-shadow:0 -1px 4px rgba(20,21,15,.06);
+  }
+  /* 分组容器透明化，navlink 直接成为底部条 flex 项 */
+  .navrail > div{ display:contents; }
+  /* 隐藏品牌、区块标题与底部元信息 */
+  .navrail .brand, .navrail .nav-meta, .navrail .navsection{ display:none; }
+  /* 图标在上、文字在下的紧凑项 */
+  .navlink{
+    position:relative; flex:1 1 0; min-width:62px; flex-direction:column; gap:3px;
+    padding:6px 4px; font-size:10.5px; font-weight:600; line-height:1.1;
+    justify-content:center; text-align:center; border-radius:10px;
+  }
+  .navlink .nav-ico{ width:22px; height:22px; flex-basis:22px; }
+  .navlink .nav-ico svg{ width:22px; height:22px; }
+  .navlink.active::before{ display:none; }
+  .navlink .nav-badge{ position:absolute; top:2px; right:6px; margin:0; }
+  /* 主内容底部为固定导航留白（含安全区） */
+  .main{ padding:var(--sp-3) var(--sp-3) calc(78px + env(safe-area-inset-bottom)); }
+
+  /* 顶栏：紧凑 */
+  .topbar{ gap:var(--sp-3); margin-bottom:var(--sp-4); padding-bottom:var(--sp-3); }
+  .topbar-right{ gap:6px; }
+  .user-chip{ padding:3px 9px 3px 3px; gap:7px; }
+  .user-avatar{ width:24px; height:24px; flex-basis:24px; }
+  .user-name{ font-size:var(--fs-xs); }
+
+  /* 页头：动作换行到标题下方、整宽 */
+  .page-head{ margin-bottom:var(--sp-4); align-items:flex-start; }
+  .page-head .page-sub{ font-size:var(--fs-sm); }
+  .page-head-actions{ width:100%; }
+  .page-head-actions > .btn, .page-head-actions > a.btn{ flex:1 1 auto; }
+  .subhead{ margin-bottom:var(--sp-3); }
+
+  /* 触控目标：≥42px，输入字号 ≥16px 防 iOS 聚焦缩放 */
+  .btn{ min-height:42px; }
+  .btn-sm{ min-height:38px; padding:8px 12px; font-size:var(--fs-md); }
+  .input,.select{ min-height:42px; font-size:16px; }
+  .tab{ padding:9px 14px; }
+
+  /* 卡片与网格：内边距收紧、统计卡 2-up */
+  .card-pad{ padding:var(--sp-4); }
+  .section-card-head,.section-card-body{ padding:var(--sp-4); }
+  .section-card-head{ align-items:flex-start; }
+  .stat-num{ font-size:28px; }
+
+  /* 表格：保持最小宽度并在卡片内横向滚动，避免挤压 */
+  .table{ min-width:640px; }
+  .card:has(> table.table){ overflow-x:auto !important; }
+
+  /* 弹窗 / 抽屉：全屏 */
+  .modal-panel{ width:100vw !important; max-width:none !important; height:100dvh !important; max-height:none !important; border-radius:0 !important; border:0 !important; }
+  .drawer-panel{ width:100vw !important; max-width:none !important; height:100dvh !important; border-radius:0 !important; border-left:0 !important; }
+
+  /* 3D 存储视图：场景可横向滚动、卡片更小 */
+  .iso-grid{ grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:var(--sp-4); }
+  .iso3d-front{ min-height:104px; padding:var(--sp-3); }
+  .iso-scene{ min-height:0; padding:var(--sp-4); overflow-x:auto; overflow-y:visible; }
+
+  /* Toast：贴底并避开底部导航 */
+  .toaster{ left:12px; right:12px; bottom:calc(84px + env(safe-area-inset-bottom)); }
+  .toast{ min-width:0; max-width:none; }
+}

@@ -41,7 +41,7 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
   if (!open) return null;
   return (
     <div onClick={onClose} className="anim-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'grid', placeItems: 'center', zIndex: 50 }}>
-      <div className="card anim-pop" onClick={e => e.stopPropagation()} style={{ width: wide ? 'min(920px,94vw)' : 'min(640px,92vw)', maxHeight: '88vh', display: 'flex', flexDirection: 'column' }}>
+      <div className="card anim-pop modal-panel" onClick={e => e.stopPropagation()} style={{ width: wide ? 'min(920px,94vw)' : 'min(640px,92vw)', maxHeight: '88vh', display: 'flex', flexDirection: 'column' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
           <b style={{ fontSize: 'var(--fs-xl)' }}>{title}</b>
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="关闭">✕</button>
@@ -57,7 +57,7 @@ export function Drawer({ open, onClose, title, children, footer }: { open: boole
   if (!open) return null;
   return (
     <div onClick={onClose} className="anim-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', zIndex: 50 }}>
-      <div onClick={e => e.stopPropagation()} className="anim-slide-right" style={{ position: 'absolute', right: 0, top: 0, height: '100vh', width: 'min(560px,94vw)', background: 'var(--surface)', borderLeft: '1px solid var(--border)', display: 'flex', flexDirection: 'column', boxShadow: 'var(--shadow-3)' }}>
+      <div onClick={e => e.stopPropagation()} className="anim-slide-right drawer-panel" style={{ position: 'absolute', right: 0, top: 0, height: '100vh', width: 'min(560px,94vw)', background: 'var(--surface)', borderLeft: '1px solid var(--border)', display: 'flex', flexDirection: 'column', boxShadow: 'var(--shadow-3)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
           <b style={{ fontSize: 'var(--fs-xl)' }}>{title}</b>
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="关闭">✕</button>

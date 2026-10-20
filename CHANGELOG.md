@@ -15,6 +15,23 @@
 
 ---
 
+## [1.4.0] - 2026-10-19
+### 新增 Added: 手机/掌上响应式适配(底部导航/全屏弹窗/触控/表格滚动) + 局域网 HTTPS 启动(手机摄像头扫码)
+- 前端 `client/src/styles/theme.css`：新增响应式适配层（平板 `≤900px`、手机 `≤640px`），桌面 `>900px` 布局不变——
+  - **导航**：手机端 `.shell` 转纵向堆叠，`.navrail` 变为**固定底部横向导航条**（`position:fixed; bottom:0; left/right:0; flex-row; overflow-x:auto; padding + env(safe-area-inset-bottom)`）；`.navlink` 变为「图标在上、文字在下」的紧凑项（10.5px），隐藏 `.brand` / `.nav-meta` / `.navsection`；`.main` 增加底部留白（含安全区）避免内容被遮挡。
+  - **页头/顶栏**：`.main` 内边距收窄（平板 `--sp-4`、手机 `--sp-3`）；`.page-title` 降为 `--fs-2xl`；`.page-head` 动作换行到标题下方并在手机上整宽；顶栏与用户 chip 紧凑化。
+  - **触控**：手机端 `.btn` 最小高度 42px、`.input/.select` 最小高度 42px 且字号 16px（避免 iOS 聚焦缩放）、工具栏换行、图标按钮保留 ≥40px 点击区。
+  - **卡片/网格**：手机端 `.card-pad` 内边距 `--sp-4`、统计大数字降为 28px、区块间距收紧。
+  - **弹窗/抽屉全屏**：`components/ui.tsx` 的 Modal/Drawer 面板新增 `.modal-panel` / `.drawer-panel` 类；手机端覆盖为 `width:100vw; height:100dvh; max-height:none; border-radius:0`（模态与抽屉均全屏）。
+  - **表格横向滚动**：手机端 `.table{min-width:640px}` 并在所在卡片内横向滚动（`.card:has(> table.table){overflow-x:auto}`），避免列被挤压。
+  - **3D 存储视图**：手机端 `.iso-grid` 卡片最小宽度减小、`.iso3d-front` 内边距收紧、`.iso-scene` 允许横向滚动，等距场景与卡片随屏缩放。
+  - 其它：`.toaster` 手机端贴底并避开底部导航；`.iso-scene` 等使用 `100dvh` / `env(safe-area-inset-*)` 兼顾刘海屏与安全区。
+- 前端 `client/vite.https.config.ts`（新）+ 依赖 `@vitejs/plugin-basic-ssl`（devDependency，v1.x 兼容 Vite 5）：局域网 **HTTPS 开发**配置，`basicSsl()` 自签名证书 + `server.host:true`，保留 `/api` 与 `/ws` 到 `http://localhost:7801` 的代理。`package.json` 新增脚本 `dev:https`。原 `dev`（http://localhost:5173）保持不变。
+  - **如何运行（手机摄像头扫码）**：`cd client && npm run dev:https`，手机打开 `https://<PC局域网IP>:5173`，接受自签名证书告警后即可用摄像头扫码（`getUserMedia` 需要安全上下文，HTTP 下摄像头不可用）；API 经代理转发到后端。生产环境需自行配置正式 HTTPS。
+- 版本号 `client/src/version.ts` / `client/package.json` → 1.4.0。`npm run build` 与 `npx tsc --noEmit` 均通过。
+
+---
+
 ## [1.3.3] - 2026-10-19
 ### 新增 Added: 冻存盒容量(行×列)可手动设+孔位生成; 培养箱层数+双开门左右; 盒子可移动到层/侧; 3D适配层/侧
 - 存储模型：`storage_node` 新增 `kind='level'`（层/侧），位于设备与冻存盒之间；层节点 `meta_json {level, side:'L'|'R'|null}`，冻存盒 `meta_json {rows, cols}`。旧结构（盒直接挂设备/根）保持兼容。
