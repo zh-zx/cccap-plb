@@ -85,9 +85,10 @@ function startDueReminders() {
 }
 
 export async function buildApp() {
+  const httpsOpts = USE_HTTPS ? await ensureCerts() : undefined;
   const fastify = Fastify({
     logger: { level: process.env.PLB_LOG_LEVEL || 'info' },
-    ...(USE_HTTPS ? { https: ensureCerts() } : {}),
+    ...(httpsOpts ? { https: httpsOpts } : {}),
   });
   fastify.setErrorHandler((err, request, reply) => {
     const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
