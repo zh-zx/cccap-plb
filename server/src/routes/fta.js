@@ -1,12 +1,32 @@
 import crypto from 'crypto';
-import { all, run, get } from '../db/connection.js';
+import { all, run, get, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { normalizeSample } from '../services/fta.js';
+import { PROVINCE_CODE, allocateMany, previewAllocation } from '../services/fta-numbering.js';
 
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
+
+// F1 收样登记参数校验（preview 与 registries 共用）；通过返回 v，失败返回 error（中文）
+function validateRegistry(input = {}) {
+  const country = String(input.country || '').trim().toUpperCase();
+  if (!country) return { error: '来源国家必填' };
+  const year = String(input.year ?? '').trim();
+  if (!/^\d{4}$/.test(year)) return { error: '样品年份必须是 4 位数字（如 2026）' };
+  const sampleCount = input.sample_count === undefined || input.sample_count === '' ? 2 : Number(input.sample_count);
+  if (!Number.isInteger(sampleCount) || sampleCount < 1 || sampleCount > 4) return { error: '每卡样品数必须是 1–4 的整数' };
+  const quantity = Number(input.quantity);
+  if (!Number.isInteger(quantity) || quantity < 1 || quantity > 200) return { error: '卡片数量必须是 1–200 的整数' };
+  let provCode = null, provName = null;
+  if (country === 'CN') {
+    provName = String(input.province || '').trim();
+    provCode = provName ? PROVINCE_CODE[provName] : null;
+    if (!provCode) return { error: '来源国家为中国时，省份必填且须在省码映射表内（请从下拉选择）' };
+  }
+  return { v: { country, year, sampleCount, quantity, provCode, provName } };
+}
 
 export default async function ftaRoutes(fastify) {
   // ---- 批次 ----
@@ -89,5 +109,48 @@ export default async function ftaRoutes(fastify) {
     if (cols.length) run(`UPDATE fta_sample SET ${cols.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
     writeAudit({ table: 'fta_sample', recordId: req.params.id, action: 'UPDATE', req, after: body });
     return { sample: get('SELECT * FROM fta_sample WHERE id=?', [req.params.id]) };
+  });
+
+  // ---- F1 编号引擎：预览（不落库）+ 收样登记 ----
+  fastify.get('/api/fta/numbering/preview', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const chk = validateRegistry(req.query);
+    if (chk.error) return reply.status(400).send({ error: chk.error });
+    const { country, year, sampleCount, quantity, provName } = chk.v;
+    const total = sampleCount * quantity;
+    const sample_nos = previewAllocation({ country, year, province: provName, count: total });
+    // 卡号 = 该卡首样品号（存量惯例）
+    const card_nos = sample_nos.filter((_, i) => i % sampleCount === 0);
+    return { card_nos, sample_nos, total_samples: total };
+  });
+
+  fastify.post('/api/fta/registries', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const chk = validateRegistry(req.body);
+    if (chk.error) return reply.status(400).send({ error: chk.error });
+    const { country, year, sampleCount, quantity, provCode, provName } = chk.v;
+    const d = req.body || {};
+    // 省份按卡存「国标码 省名」（如「53 云南省」，与存量样品一致）；非 CN 为 null
+    const cardProvince = country === 'CN' ? `${provCode} ${provName}` : null;
+    const result = tx((h) => {
+      const total = sampleCount * quantity;
+      // 计数器分配与建卡建样同事务：中途失败整体回滚，不产生空洞编号
+      const sample_nos = allocateMany({ country, year, province: provName, count: total }, h);
+      // 收样登记即一次回收事件：总是建一条 fta_return 流水（quantity=卡片数）
+      const return_id = uuid();
+      h.run(`INSERT INTO fta_return (id,batch_id,return_date,return_year,sender,quantity,country,province,courier,tracking_no,note,created_by) VALUES (?,NULL,?,?,?,?,?,?,?,?,?,?)`,
+        [return_id, d.received_date || null, year, d.sender || null, quantity, country, cardProvince, d.courier || null, d.tracking_no || null, d.note || null, req.user.id]);
+      const card_nos = [];
+      for (let i = 0; i < quantity; i++) {
+        const nos = sample_nos.slice(i * sampleCount, (i + 1) * sampleCount);
+        const cardId = uuid();
+        h.run(`INSERT INTO fta_card (id,card_no,sample_count,country,sample_year,province,return_date,return_id) VALUES (?,?,?,?,?,?,?,?)`,
+          [cardId, nos[0], sampleCount, country, year, cardProvince, d.received_date || null, return_id]);
+        nos.forEach((no, w) => h.run(`INSERT INTO fta_sample (id,sample_no,card_id,well_no,country,province,created_by) VALUES (?,?,?,?,?,?,?)`,
+          [uuid(), no, cardId, w + 1, country, cardProvince, req.user.id]));
+        card_nos.push(nos[0]);
+      }
+      writeAudit({ table: 'fta_registry', recordId: return_id, action: 'CREATE', req, after: { country, year, quantity, sample_count: sampleCount, card_nos } });
+      return { return_id, card_nos, sample_nos };
+    });
+    return { return_id: result.return_id, card_count: quantity, sample_count_total: quantity * sampleCount, card_nos: result.card_nos, sample_nos: result.sample_nos };
   });
 }

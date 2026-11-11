@@ -16,6 +16,23 @@
 
 ---
 
+## [1.5.0] - 2026-11-11
+### 新增 Added: FTA 编号引擎 + 收样登记（FTA 卡工作流升级 F1）
+- **编号引擎** `server/src/services/fta-numbering.js`（新）：通用格式 `{国家码}-{YYYY}-{序号}`（序号从 01 起两位补零，满 99 自然进位三位）；中国特例 `CN-YYYY-{GB省码2位}{省内序号}`（`CN-2019-5320` = 云南省 20 号），内置 31 省省名→GB/T 2260 两位码映射表（不动字典）。`parseSampleNo` 解析 / `normalizeNo` 归一化（去 `- 空格 _ .` 转大写，供 F2/F4 导入匹配复用）/ `allocateMany` 事务内批量分配 / `previewAllocation` 只算不写 / `seedCounters` 存量播种（`INSERT OR IGNORE`，已分配计数器绝不回退）。
+- **数据库**（幂等迁移）：新表 `fta_no_counter`（scope 计数器）、`fta_import`（导入档案，F2/F4 用）；`fta_sample` 幂等加列 `alleles_json`、`sampling_json`；`fta_card` 幂等加列 `return_id`。
+- **一次性脏数据清洗**：`fta_sample.sample_no` / `fta_card.card_no` 首尾不可见字符（\t\n\r 空格）trim，清洗在计数器播种之前；trim 后与其他记录冲突的整组跳过并 console.warn 记录。
+- **新路由**：`GET /api/fta/numbering/preview`（登录即可，编号预览不落库）、`POST /api/fta/registries`（editor/admin）——事务内总是建一条 `fta_return` 收样流水（quantity=卡片数）+ 按量建卡（卡号=该卡首样品号，`sample_year`/`return_date`/`return_id` 齐全）+ 每卡 `sample_count` 个样品（`well_no` 1..n，CN 省份存「码 省名」如「53 云南省」），`fta_registry` 写审计。operator/viewer 403。
+- **前端**：FTA 管理新增「收样登记」页签（`client/src/pages/fta/RegistryNew.tsx` 新，`FtaHub.tsx` 加页签并支持 `#/fta?tab=` 深链）——每个字段带中文白话说明；省份仅国家=中国时出现；「预览编号」显示首/末卡号、样品总数与可折叠完整编号列表（表单改动自动失效），「确认登记」成功页列出全部新编号并跳样品列表。
+- 版本号 `client/src/version.ts` / `client/package.json` → 1.5.0。`server npm test` 59+新增全过、`npm run build` 与 `npx tsc --noEmit` 通过；生产库副本迁移验证：8 条带换行符样品编号被 trim，计数器按存量播种（CN-2019-53 → 5321 等）。
+
+### 变更 Changed: 无
+
+### 修复 Fixed: 清洗 8 条带换行符的样品编号（尾部 `\n`，trim 前查重、无冲突）
+
+### 待办 TODO: F2 采样信息表导入 → F3 阶段流转 → F4 SSR 结果导入 → F5 DNA 孔盒 → F6 送测批次 → F7 归档盒可视化 → F8 库存统计，见 `docs/plans/2026-11-11-FTA工作流升级-F1-F8.md`
+
+---
+
 ## [1.4.1] - 2026-10-20
 ### 新增 Added: 一键启动(双击脚本+桌面快捷方式) + 单端口 HTTPS(8443) 托管前端/接口/WS + 设置内访问地址与二维码
 - 后端 `server/src/services/tls.js`（新）：`ensureCerts()` 首次生成自签名证书并落盘到 `server/data/certs/plb-key.pem` / `plb-cert.pem`（CN=CCCAP-PLB，3650 天，2048 位；目录在 gitignore 的 `data/` 内）；`lanIp()` 取第一个非内部 IPv4。

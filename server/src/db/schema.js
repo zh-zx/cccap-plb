@@ -1,4 +1,5 @@
-import { getDb, get, run } from './connection.js';
+import { getDb, get, run, all } from './connection.js';
+import { seedCounters } from '../services/fta-numbering.js';
 import crypto from 'crypto';
 
 export function runMigrations() {
@@ -158,6 +159,23 @@ export function runMigrations() {
     ['agent_id', 'TEXT'], ['transport', "TEXT DEFAULT 'driver'"], ['render_kind', "TEXT DEFAULT 'html'"], ['dispatched', 'INTEGER DEFAULT 0'],
     ['kind', "TEXT DEFAULT 'culture'"], ['data_json', "TEXT DEFAULT '[]'"], ['bt_name', 'TEXT'],
   ]) { try { db.exec(`ALTER TABLE print_job ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ } }
+  // F1 编号引擎：计数器表 + 导入档案表（fta_import 本步只建表，F2/F4 使用）
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS fta_no_counter (
+      scope TEXT PRIMARY KEY, next_no INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS fta_import (
+      id TEXT PRIMARY KEY, kind TEXT, filename TEXT, stored_path TEXT, meta_json TEXT,
+      total_rows INTEGER, matched_count INTEGER, unmatched_json TEXT, imported_by TEXT,
+      imported_at TEXT DEFAULT (datetime('now')), note TEXT
+    );
+  `);
+  // F1 幂等加列：样品等位明细/采样表存档字段、卡片回关联收样流水
+  for (const [tbl, col] of [
+    ['fta_sample', 'alleles_json'], ['fta_sample', 'sampling_json'], ['fta_card', 'return_id'],
+  ]) { try { db.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} TEXT`); } catch (e) { /* 已存在 */ } }
+  cleanTrailingWs(); // 脏编号清洗必须在计数器播种之前（播种按清洗后的值解析）
+  seedCounters();
   seedLabelPresets();
   seedSettings();
   seedDict();
@@ -165,6 +183,31 @@ export function runMigrations() {
   seedExtras();
   seedThresholdRules();
   run("INSERT INTO app_setting (key,value) VALUES ('version','1.0.0') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
+}
+
+// F1 一次性数据清洗（幂等，每次迁移执行）：样品号/卡号首尾不可见字符（\t \n \r 空格）trim。
+// 冲突保护：trim 后与表内其他记录撞车（含两条脏数据互撞、与干净值撞车）的整组跳过并告警，
+// 不更新——避免触发 UNIQUE 约束或错并两条记录。
+function cleanTrailingWs() {
+  for (const [table, col] of [['fta_sample', 'sample_no'], ['fta_card', 'card_no']]) {
+    const rows = all(`SELECT id, ${col} AS v FROM ${table} WHERE ${col} IS NOT NULL AND ${col} != ''`);
+    const groups = new Map();
+    for (const r of rows) {
+      const t = String(r.v).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+      let g = groups.get(t);
+      if (!g) { g = []; groups.set(t, g); }
+      g.push(r);
+    }
+    for (const [t, g] of groups) {
+      const dirty = g.filter(r => String(r.v) !== t);
+      if (!dirty.length) continue;
+      if (g.length > 1) {
+        console.warn(`[migrate] ${table}.${col} 跳过清洗：trim 后 ${JSON.stringify(t)} 与其他 ${g.length - 1} 条记录冲突`);
+        continue;
+      }
+      run(`UPDATE ${table} SET ${col}=? WHERE id=?`, [t, dirty[0].id]);
+    }
+  }
 }
 
 // 标签模板预设：仅当表为空时插入（不覆盖用户已有模板）
