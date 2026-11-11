@@ -8,3 +8,4 @@ client/dist/
 print-agent/node_modules/
 print-agent/dist/
 *.log
+print-agent/agent-id.txt
