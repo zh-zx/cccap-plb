@@ -3,6 +3,7 @@ import { all, get, run } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { computeDue, cycleMonths } from '../services/isolate.js';
+import { ftaBySlot } from '../services/fta-dna.js';
 const uuid = () => crypto.randomUUID();
 function safeMeta(s){ try { return JSON.parse(s) || {}; } catch { return {}; } }
 
@@ -29,17 +30,22 @@ function isDescendant(root, candidate) {
   return false;
 }
 // 一个节点下的"占用/总孔位"：box → 其直接 slot 子节点的管；level → 其盒的后代 slot 的管；其它 → 直接子节点。
+// F5：占用同时计入 FTA DNA（fta_sample.dna_location_node_id 指向的孔），管占用与 DNA 占用不重复计。
 function tileCounts(node) {
   if (node.kind === 'level') {
     const boxIds = all("SELECT id FROM storage_node WHERE parent_id=? AND kind='box'", [node.id]).map(x => x.id);
     if (!boxIds.length) return { occupied: 0, total: 0 };
     const ph = boxIds.map(() => '?').join(',');
-    const occupied = get(`SELECT COUNT(*) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id IN (${ph}) AND t.status='在存'`, boxIds).c;
     const total = get(`SELECT COUNT(*) c FROM storage_node WHERE parent_id IN (${ph}) AND kind='slot'`, boxIds).c;
+    const tubeSlots = all(`SELECT DISTINCT s.id sid FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE t.status='在存' AND s.parent_id IN (${ph})`, boxIds).map(r => r.sid);
+    const ftaMap = ftaBySlot(all(`SELECT id FROM storage_node WHERE parent_id IN (${ph}) AND kind='slot'`, boxIds).map(x => x.id));
+    const occupied = new Set([...tubeSlots, ...ftaMap.keys()]).size;
     return { occupied, total };
   }
-  const occupied = get("SELECT COUNT(*) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [node.id]).c;
   const total = get('SELECT COUNT(*) c FROM storage_node WHERE parent_id=?', [node.id]).c;
+  const tubeSlots = all("SELECT DISTINCT s.id sid FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE t.status='在存' AND s.parent_id=?", [node.id]).map(r => r.sid);
+  const ftaMap = ftaBySlot(all("SELECT id FROM storage_node WHERE parent_id=? AND kind='slot'", [node.id]).map(x => x.id));
+  const occupied = new Set([...tubeSlots, ...ftaMap.keys()]).size;
   return { occupied, total };
 }
 
@@ -67,6 +73,8 @@ export default async function locationsRoutes(fastify) {
     if (!node) return reply.status(404).send({ error: '未找到' });
     if (node.kind === 'box') {
       const slots = all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY name', [node.id]);
+      // F5：FTA DNA 占用（管占用优先保持原样，DNA 只在没有管的孔上作为占用者返回）
+      const ftaMap = ftaBySlot(slots.map(s => s.id));
       const cells = slots.map(s => {
         const tube = get("SELECT * FROM tube WHERE storage_node_id=? AND status='在存' ORDER BY filled_date DESC LIMIT 1", [s.id]);
         let occ = null;
@@ -76,6 +84,9 @@ export default async function locationsRoutes(fastify) {
           // 异常：该菌株是否有未解决的巡检（open）。实验室规模下每孔一次 EXISTS 足够。
           const abnormal = iso ? !!get("SELECT 1 FROM inspection WHERE isolate_id=? AND status='open' LIMIT 1", [iso.id]) : false;
           occ = { tubeId: tube.id, medium: tube.medium, isolateId: iso?.id || null, isolate_no: iso?.isolate_no || null, country: iso?.country || null, overdue: due?.overdue || false, due_soon: due?.due_soon || false, abnormal };
+        } else {
+          const fta = ftaMap.get(s.id) || null;
+          if (fta) occ = { kind: 'fta_dna', tubeId: null, isolateId: null, isolate_no: null, sampleId: fta.sample_id, sample_no: fta.sample_no, result_status: fta.result_status, country: null, overdue: false, due_soon: false, abnormal: false };
         }
         return { slotId: s.id, name: s.name, code: s.code, occupancy: occ };
       });

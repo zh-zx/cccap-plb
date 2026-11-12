@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
-import { Download, FlaskConical, ScanLine, Upload } from 'lucide-react';
+import { Download, FlaskConical, Grid3x3, ScanLine, Upload } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
 import { StatusPill, STAGE_TONE, RESULT_TONE, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -115,14 +115,22 @@ export default function Samples() {
   const [checked, setChecked] = useState<any[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   const [bs, setBs] = useState<any>({ stage: 'extract', status: '完成', date: today(), operator: '' });
+  // F5 批量入 DNA 盒：勾选样品 → 选盒（下拉带剩余空孔）→ 可选起始孔 → 确认（系统自动找空孔连续排）
+  const [role, setRole] = useState('');
+  const [dnaOpen, setDnaOpen] = useState(false);
+  const [dnaBoxes, setDnaBoxes] = useState<any[]>([]);
+  const [dnaBoxId, setDnaBoxId] = useState('');
+  const [dnaGrid, setDnaGrid] = useState<any>(null); // 选中盒的孔位网格（算第一个空孔 / 剩余数）
+  const [dnaStart, setDnaStart] = useState('');
+  const [dnaBusy, setDnaBusy] = useState(false);
 
   async function load() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); setChecked([]); }
   async function loadCards() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: 200, offset: 0 })); setCardRows(r.rows); }
   useEffect(() => { load(); }, [page, filters]);
   useEffect(() => { if (view === 'card') loadCards(); }, [view, filters]);
   useEffect(() => { (async () => { const [country, host, result_status] = await Promise.all([api('/api/dict?group=country'), api('/api/dict?group=host'), api('/api/dict?group=result_status')]); setDict({ country: country.items, host: host.items, result_status: result_status.items }); })(); }, []);
-  // 操作人默认当前登录用户（display_name，退回 username）
-  useEffect(() => { api('/api/auth/me').then((r: any) => { const n = r.user?.display_name || r.user?.username || ''; setBs((s: any) => (s.operator ? s : { ...s, operator: n })); }).catch(() => {}); }, []);
+  // 操作人默认当前登录用户（display_name，退回 username）；角色用于「入 DNA 盒」按钮可见性（editor/admin，后端 403 兜底）
+  useEffect(() => { api('/api/auth/me').then((r: any) => { const n = r.user?.display_name || r.user?.username || ''; setRole(r.user?.role || ''); setBs((s: any) => (s.operator ? s : { ...s, operator: n })); }).catch(() => {}); }, []);
   const upd = (k: string, v: string) => { setPage(1); setFilters((s: any) => ({ ...s, [k]: v })); };
   async function exportXlsx() {
     try { await downloadFile('/api/export/samples' + qs(filters)); toast('已按当前筛选导出样品 Excel', 'ok'); }
@@ -151,6 +159,41 @@ export default function Samples() {
     finally { setBatchBusy(false); }
   }
 
+  // F5 入 DNA 盒：打开弹层拉盒清单；选中盒后拉网格算「第一个空孔」与剩余数（确认前给足信息）
+  const firstFreeWell: string | null = dnaGrid?.cells?.find((c: any) => c && !c.sample && !c.tube)?.well || null;
+  async function openDnaModal() {
+    setDnaOpen(true); setDnaStart(''); setDnaGrid(null); setDnaBoxId('');
+    try {
+      const r = await api('/api/fta/dna-boxes');
+      const list: any[] = r.rows || [];
+      setDnaBoxes(list);
+      // 默认选一个装得下的盒（剩余空孔 ≥ 勾选数），否则选第一个
+      const fit = list.find(b => b.free >= checked.length) || list[0];
+      setDnaBoxId(fit ? fit.node_id : '');
+    } catch (e: any) { toast(e.message || '读取 DNA 盒清单失败', 'danger'); }
+  }
+  useEffect(() => {
+    if (!dnaOpen || !dnaBoxId) { setDnaGrid(null); return; }
+    let alive = true;
+    api(`/api/fta/dna-boxes/${dnaBoxId}`).then((g: any) => { if (alive) setDnaGrid(g); }).catch(() => { if (alive) setDnaGrid(null); });
+    return () => { alive = false; };
+  }, [dnaOpen, dnaBoxId]);
+  async function submitDnaLoad() {
+    if (!checked.length || !dnaBoxId) return;
+    setDnaBusy(true);
+    try {
+      const r = await api('/api/fta/samples/batch-dna-load', { method: 'POST', body: JSON.stringify({
+        ids: checked, box_node_id: dnaBoxId, start_well: dnaStart.trim() || undefined,
+      }) });
+      const wells = (r.loaded || []).map((l: any) => l.well).join('、');
+      const skipped = (r.skipped_wells || []).length ? `（已占孔 ${r.skipped_wells.join('、')} 自动跳过）` : '';
+      toast(`已入盒 ${r.loaded.length} 个样品：${wells}${skipped}`, 'ok');
+      setDnaOpen(false); setChecked([]);
+      load(); if (view === 'card') loadCards();
+    } catch (e: any) { toast(e.message || '入盒失败', 'danger'); }
+    finally { setDnaBusy(false); }
+  }
+
   // 位置树扁平化（设备 / 盒 / 孔位，最多 3 层）
   async function flatLocsDeep() {
     const roots = (await api('/api/locations?root=1')).rows; const out: any[] = [];
@@ -171,8 +214,9 @@ export default function Samples() {
     setDraft({ ...full, genotype: (JSON.parse(full.genotype_json || '[]')).join(', ') });
     setIsoQuery(''); setIsoMatches([]); setIsoLabel('');
     if (full.isolate_id) { try { const r = await api(`/api/isolates/${full.isolate_id}`); setIsoLabel(r.isolate?.isolate_no || ''); } catch { setIsoLabel(''); } }
-    setDnaPath('');
-    if (full.dna_location_node_id) { try { const p = await api(`/api/locations/${full.dna_location_node_id}/path`); setDnaPath(p.path || ''); } catch { setDnaPath(''); } }
+    setDnaPath(full.dna_location?.path || '');
+    // 兜底：老客户端/异常情况没有 dna_location.path 时仍走原 path 接口
+    if (!full.dna_location?.path && full.dna_location_node_id) { try { const p = await api(`/api/locations/${full.dna_location_node_id}/path`); setDnaPath(p.path || ''); } catch { setDnaPath(''); } }
     setLocOpts(await flatLocsDeep());
   }
   // 关联菌株搜索（防抖）
@@ -281,7 +325,12 @@ export default function Samples() {
                   <span />
                 </div>
               )}
-              <div style={{ marginLeft: 'auto', alignSelf: 'flex-end' }}>
+              <div style={{ marginLeft: 'auto', alignSelf: 'flex-end', display: 'flex', gap: 8 }}>
+                {(role === 'admin' || role === 'editor') && (
+                  <button className="btn btn-ghost" onClick={openDnaModal} title="把勾选样品批量放进 DNA 盒的空孔里（提取完成与否都可以入盒占位）">
+                    <Grid3x3 size={16} />入 DNA 盒
+                  </button>
+                )}
                 <button className="btn btn-primary" onClick={submitBatch} disabled={batchBusy}>{batchBusy ? '更新中…' : `更新 ${checked.length} 个样品`}</button>
               </div>
             </div>
@@ -291,7 +340,7 @@ export default function Samples() {
           <table className="table">
             <thead><tr>
               <th style={{ width: 36 }}><input type="checkbox" style={{ accentColor: 'var(--accent)', cursor: 'pointer' }} checked={allChecked} onChange={toggleAll} title="全选 / 取消本页" /></th>
-              <th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>进度</th><th>基因型</th><th>结果</th>
+              <th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>进度</th><th>基因型</th><th>结果</th><th title="DNA 在 96 孔盒里的孔位（入盒后才有）">孔位</th>
             </tr></thead>
             <tbody>
               {rows.map(s => (
@@ -306,9 +355,10 @@ export default function Samples() {
                   <td><StageProgress s={s} /></td>
                   <td><Genes j={s.genotype_json} /></td>
                   <td><StatusPill status={s.result_status} /></td>
+                  <td className="mono num" title={s.dna_box ? `${s.dna_box} / ${s.dna_well}` : undefined}>{s.dna_well || '—'}</td>
                 </tr>
               ))}
-              {rows.length === 0 && <tr><td colSpan={10}><EmptyState icon={<FlaskConical size={20} />} title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
+              {rows.length === 0 && <tr><td colSpan={11}><EmptyState icon={<FlaskConical size={20} />} title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
             </tbody>
           </table>
         </div>
@@ -391,6 +441,7 @@ export default function Samples() {
                 {locOpts.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
               </select>
               {draft.dna_location_node_id && <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>当前：{dnaPath || `${String(draft.dna_location_node_id).slice(0, 8)}…（路径未知）`}</span>}
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>批量入盒更快：回到列表勾选样品点「入 DNA 盒」，系统自动找空孔连续排（没提取完也能先入盒占位）。</span>
             </div>
             <div className="field"><span className="label">关联菌株（可选）</span>
               {draft.isolate_id && (
@@ -433,6 +484,47 @@ export default function Samples() {
           <div className="field"><span className="label">采集年份</span><input className="input" value={add.collect_year} onChange={e => setAdd((s: any) => ({ ...s, collect_year: e.target.value }))} /></div>
           <div className="field"><span className="label">基因型（逗号分隔）</span><input className="input mono" value={add.genotype} onChange={e => setAdd((s: any) => ({ ...s, genotype: e.target.value }))} /></div>
           <div className="field"><span className="label">结果状态</span><select className="select" value={add.result_status} onChange={e => setAdd((s: any) => ({ ...s, result_status: e.target.value }))}>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+        </div>
+      </Modal>
+
+      {/* F5 批量入 DNA 盒：选盒（带剩余空孔）→ 可选起始孔 → 确认；服务端自动找空孔连续排、占用孔跳过 */}
+      <Modal open={dnaOpen} onClose={() => setDnaOpen(false)} title={`入 DNA 盒（${checked.length} 个样品）`}
+        footer={<><button className="btn btn-ghost" onClick={() => setDnaOpen(false)}>取消</button><button className="btn btn-primary" onClick={submitDnaLoad} disabled={dnaBusy || !dnaBoxId || !dnaGrid || (dnaGrid.free ?? 0) < checked.length}>{dnaBusy ? '入盒中…' : `确认入盒 ${checked.length} 个`}</button></>}>
+        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>
+            入盒：把提取好的 DNA 放进 96 孔盒的一个孔里，系统自动从所选盒里找空孔连续排；没提取完的样品也能先入盒占位。
+          </div>
+          {dnaBoxes.length === 0 ? (
+            <EmptyState icon={<Grid3x3 size={20} />} title="还没有存储盒"
+              hint="先到「晚疫病菌库 → 冻存管与位置」建设备（可设层），在设备/层下新建冻存盒并填行列数（如 8×12 自动生成 96 个孔位）；建好后回来这里入盒。" />
+          ) : (
+            <>
+              <div className="field" style={{ minWidth: 320 }}>
+                <span className="label">放入哪个盒</span>
+                <select className="select" value={dnaBoxId} onChange={e => setDnaBoxId(e.target.value)}>
+                  {dnaBoxes.map((b: any) => <option key={b.node_id} value={b.node_id}>{b.name}（{b.title}）· 剩 {b.free} 孔</option>)}
+                </select>
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>括号里是盒所在的设备/层位置；「剩 N 孔」= 还能放 DNA 的空孔数。空孔不够时确认键不可点，换一个剩得多的盒。</span>
+              </div>
+              <div className="field" style={{ minWidth: 220 }}>
+                <span className="label">起始孔（可不填）</span>
+                <input className="input mono" style={{ maxWidth: 180 }} placeholder={`默认 ${firstFreeWell || '第一个空孔'}`} value={dnaStart} onChange={e => setDnaStart(e.target.value)} />
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>想让这批从某个孔开始排才填（如 B1）；留空 = 从第一个空孔自动往后排。填了盒里没有的孔名会提示可用的孔。</span>
+              </div>
+              {dnaGrid && (
+                <div className="card card-pad" style={{ background: 'var(--surface-2)' }}>
+                  {(dnaGrid.free ?? 0) >= checked.length ? (
+                    <span>将入盒 <b className="num">{checked.length}</b> 个样品，从 <b className="mono">{dnaStart.trim().toUpperCase() || firstFreeWell || '第一个空孔'}</b> 起{dnaStart.trim() ? '' : '（路上被占的孔自动跳过）'}。</span>
+                  ) : (
+                    <span style={{ color: 'var(--danger)' }}>该盒空孔只剩 {dnaGrid.free} 个，装不下 {checked.length} 个样品 —— 换一个盒，或分两批入。</span>
+                  )}
+                  <div className="muted num" style={{ fontSize: 'var(--fs-xs)', marginTop: 6 }}>
+                    该盒已占 {dnaGrid.used ?? 0} 孔（DNA {dnaGrid.fta_used ?? 0} + 冻存管 {dnaGrid.tube_used ?? 0}），空孔 {dnaGrid.free ?? 0}。
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
       </Modal>
 

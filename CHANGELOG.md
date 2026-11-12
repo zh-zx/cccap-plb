@@ -16,6 +16,25 @@
 
 ---
 
+## [1.9.0] - 2026-11-12
+### 新增 Added: DNA 96 孔盒（FTA 卡工作流升级 F5）
+- **共享服务** `server/src/services/fta-dna.js`（新）：`parseWell/wellKey/sortSlots`（孔名 `A1..H12` 按行列序排序，A2 在 A10 前；兼容非 8×12 盒与多字母行）、`ftaBySlot(slotIds)`（slotId→样品占用映射，同孔多样品按 `updated_at` 取最新一条）、`tubeOccupiedSlots`（在存冻存管占用的孔集合）、`dnaBoxStats(boxId)`（容量/已用=FTA∪管/空孔/fta_used/tube_used/ftaMap/tubeSet）、`nodePath`（设备 / 层 / 盒 / 孔 完整路径）。复用 storage_node 既有树与 `ensureSlots` 命名规则，不加表不加列（`fta_sample.dna_location_node_id` 已存在）。
+- **新路由**（`server/src/routes/fta.js`）：①`POST /api/fta/samples/batch-dna-load`（editor/admin）：body `{ ids, box_node_id, start_well? }`。校验：ids 非空去重 ≤96、样品须存在、盒须 kind='box'、盒须已生成孔位、空孔不足 400 中文报「还差几个孔」、start_well 须为盒内孔名（大小写不敏感）。分配：默认从盒首孔起按行列序扫描，被占孔（已有 DNA 或在存冻存管）跳过记入 `skipped_wells` 继续找下一个空孔，不报错；`tx()` 内写 `dna_location_node_id` + `updated_at`，审计 `fta_sample / batch-dna-load:<盒> / BATCH_DNA_LOAD`（after 含盒名与孔位映射）。响应 `{ loaded:[{sample_id,sample_no,well}], box:{node_id,title}, skipped_wells }`。非实时补录：不强制「提取完成才能入盒」。②`GET /api/fta/dna-boxes`（登录即可）：全部 kind='box' 节点 `{node_id,name,title,capacity,used,free,fta_used,tube_used}`——含空盒（空盒才可作为入盒目标）。③`GET /api/fta/dna-boxes/:nodeId`：96 孔网格 `{box,capacity,used,free,fta_used,tube_used,rows,cols,cells:[{slot_id,well,sample:{sample_id,sample_no,result_status}|null,tube}]}`；rows/cols 由孔名解析（非规则命名 null，前端流式排）。
+- **样品接口增强**：列表 JOIN 存储节点带 `dna_well/dna_box/dna_box_id` 列数据；详情返回 `dna_location:{node_id,well,path}`（如 `货架A / 层2 / 盒DNA-01 / B3`）。
+- **存储视图兼容（只加字段，不动既有行为）**：`/api/locations/:id/grid` 层/盒占用统计 occupied=管∪DNA；无冻存管的孔位 `occupancy` 新增 `kind:'fta_dna'` + `sampleId/sample_no/result_status`（有管仍以管为准，管优先）；`/api/storage/overview` 盒 `occupied` 计入 DNA 占用。
+- **前端样品页**（`client/src/pages/fta/Samples.tsx`）：列表新增「孔位」列（tooltip 显示 盒/孔）；批量条新增「入 DNA 盒」按钮（editor/admin 可见，operator 403 由后端兜底）→ 弹层：盒下拉（名称+所在设备/层+剩 N 孔，默认选装得下的盒）、起始孔可不填（placeholder 显示当前第一个空孔）、确认前预览「将入盒 N 个样品，从 X 孔起」+ 该盒占用/空孔统计、空孔不足红字提示且确认键不可点；每个控件带一行白话说明（零基础红线）；成功 toast 报孔位清单与自动跳过的孔。
+- **前端 DNA 盒页**（`client/src/pages/fta/DnaBoxes.tsx` 新，FTA 管理页签顺序 batches/registry/sampling/ssr/samples/**dna**/import）：选盒 → 孔位热力图（绿=已放 DNA、琥珀=冻存管占用、灰=空孔；复用 theme.css 的 `.well` 类与 Locations 页 layoutCells 规则，非规则命名盒流式排）；点 DNA 孔出抽屉看样品（样品号/结果状态/寄主品种/采样人/采集日期）并可一键跳样品列表；无盒/无孔位空态给「建设备→建盒→填行列数（如 8×12）」下一步引导。
+- **存储等距 3D 视图**（`client/src/pages/operator/StorageOverview.tsx`）：FTA DNA 占用的孔计入占用并 tooltip 显示样品号+结果状态（点孔抽屉仍仅对菌株生效，FTA 孔点击不跳转）。
+- 测试 `server/test/fta-dna-load.test.js`（新，9 例）：自动分配 A1.. 连续排+写入+审计、start_well 大小写不敏感+非法起始孔 400、跳过 DNA/冻存管占用孔记 skipped_wells、空孔不足 400 报还差几个且不写库、>96 个 400、ids/盒节点/无孔位盒等校验、operator/viewer 403 未登录 401、dna-boxes 清单与网格排序占用者、详情路径+列表孔位列、locations 网格 FTA 占用与 overview 统计。
+
+### 变更 Changed: 样品列表 10→11 列（+孔位）；详情抽屉「DNA 保存位置」优先用详情接口返回的完整路径（保留原 `/api/locations/:id/path` 兜底）
+
+### 修复 Fixed: 无
+
+### 待办 TODO: F6 送测批次 + 结果文件 → F7 归档盒可视化 → F8 库存采购统计，见 `docs/plans/2026-11-11-FTA工作流升级-F1-F8.md`
+
+---
+
 ## [1.8.1] - 2026-11-12
 ### 修复 Fixed
 - **手动编辑基因型不落库**（F1 既有 bug）：`PATCH /api/fta/samples/:id` 的字段白名单缺 `genotype_json`——前端一直把 `genotype` 发给后端、后端也正确转成了 `genotype_json`，但白名单过滤把它丢掉，导致「样品」页手动改基因型只有结果状态存进去。已把 `genotype_json` 加入白名单（转换仍走 `normalizeSample`，伪值不直拼）。

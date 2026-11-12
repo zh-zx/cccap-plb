@@ -10,8 +10,10 @@ type LevelRow = { id: string; name: string; code?: string; label: string; side: 
 type DeviceRow = { id: string; name: string; kind: string };
 type TreeRow = { device: DeviceRow; boxes: BoxRow[]; levels?: LevelRow[] };
 type Occ = {
-  tubeId: string; medium?: string; isolateId: string | null; isolate_no: string | null;
+  tubeId: string | null; medium?: string; isolateId: string | null; isolate_no: string | null;
   country: string | null; overdue: boolean; due_soon: boolean; abnormal: boolean;
+  // F5：FTA DNA 占用（无冻存管的孔由样品 DNA 占位）
+  kind?: string; sampleId?: string | null; sample_no?: string | null; result_status?: string | null;
 };
 type Cell = { slotId: string; name: string; code?: string; occupancy: Occ | null };
 type GridData = { view: string; rows?: number | null; cols?: number | null; cells?: Cell[]; node?: { id: string; name: string; kind: string }; tiles?: any[] };
@@ -50,6 +52,8 @@ const wellClass = (c: Cell | null) => {
 const wellTip = (c: Cell | null) => {
   if (!c || !c.occupancy) return c?.name || '空孔';
   const o = c.occupancy;
+  // F5：FTA DNA 占用的孔（不是冻存管），提示样品号 + 结果状态
+  if (o.kind === 'fta_dna') return [o.sample_no, o.result_status || 'FTA DNA 样品'].filter(Boolean).join(' · ');
   return [o.isolate_no, o.overdue ? '逾期' : o.due_soon ? '临期' : '在存', o.abnormal ? '异常' : null, o.country]
     .filter(Boolean).join(' · ');
 };

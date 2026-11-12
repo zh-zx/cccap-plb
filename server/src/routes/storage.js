@@ -1,12 +1,17 @@
 import { all, get } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
+import { ftaBySlot } from '../services/fta-dna.js';
 
 function safeMeta(s){ try { return JSON.parse(s) || {}; } catch { return {}; } }
 
-// 盒占用/株数/异常统计（盒的直接 slot 子节点）
+// 盒占用/株数/异常统计（盒的直接 slot 子节点）。
+// F5：occupied 同时计入 FTA DNA 占用的孔（管与 DNA 占同一孔不重复计）；isolates 仍只按在存管统计。
 function boxStats(boxId) {
-  const totalSlots = get("SELECT COUNT(*) c FROM storage_node WHERE parent_id=? AND kind='slot'", [boxId]).c;
-  const occupied = get("SELECT COUNT(*) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [boxId]).c;
+  const slotRows = all("SELECT id FROM storage_node WHERE parent_id=? AND kind='slot'", [boxId]);
+  const totalSlots = slotRows.length;
+  const tubeSlots = all("SELECT DISTINCT s.id sid FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE t.status='在存' AND s.parent_id=?", [boxId]).map(r => r.sid);
+  const ftaMap = ftaBySlot(slotRows.map(r => r.id));
+  const occupied = new Set([...tubeSlots, ...ftaMap.keys()]).size;
   const isolates = get("SELECT COUNT(DISTINCT t.isolate_id) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [boxId]).c;
   const abnormal = get(
     "SELECT COUNT(*) c FROM inspection i WHERE i.status='open' AND i.isolate_id IN (" +

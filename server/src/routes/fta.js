@@ -9,6 +9,7 @@ import { normalizeSample } from '../services/fta.js';
 import { PROVINCE_CODE, allocateMany, previewAllocation } from '../services/fta-numbering.js';
 import { analyzeSampling, confirmSampling, uploadDir } from '../services/fta-sampling-import.js';
 import { analyzeSsr, confirmSsr } from '../services/fta-ssr-import.js';
+import { nodePath, dnaBoxStats, parseWell } from '../services/fta-dna.js';
 
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
@@ -83,16 +84,19 @@ export default async function ftaRoutes(fastify) {
   });
 
   // ---- 样品 ----
+  // F5：列表带孔位数据（dna_well=孔位名 / dna_box=所属盒名），未入盒为 null；JOIN 只加列不动原字段
   fastify.get('/api/fta/samples', { preHandler: [authMiddleware] }, async (req) => {
     const { q, country, host, collect_year, result_status, limit = 50, offset = 0 } = req.query;
     const conds = [], params = [];
-    if (q) { conds.push('(sample_no LIKE ? OR variety LIKE ? OR sampler LIKE ?)'); params.push(like(q), like(q), like(q)); }
-    const filters = { country, host, collect_year, result_status };
-    for (const [col, val] of Object.entries(filters)) if (val) { conds.push(`${col}=?`); params.push(val); }
+    if (q) { conds.push('(f.sample_no LIKE ? OR f.variety LIKE ? OR f.sampler LIKE ?)'); params.push(like(q), like(q), like(q)); }
+    const filters = { country: 'f.country', host: 'f.host', collect_year: 'f.collect_year', result_status: 'f.result_status' };
+    for (const [key, col] of Object.entries(filters)) if (req.query[key]) { conds.push(`${col}=?`); params.push(req.query[key]); }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
     return {
-      rows: all(`SELECT * FROM fta_sample ${where} ORDER BY sample_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]),
-      total: get(`SELECT COUNT(*) c FROM fta_sample ${where}`, params).c,
+      rows: all(`SELECT f.*, sn.name AS dna_well, sn.parent_id AS dna_box_id, bx.name AS dna_box FROM fta_sample f
+        LEFT JOIN storage_node sn ON sn.id=f.dna_location_node_id
+        LEFT JOIN storage_node bx ON bx.id=sn.parent_id ${where} ORDER BY f.sample_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]),
+      total: get(`SELECT COUNT(*) c FROM fta_sample f ${where}`, params).c,
     };
   });
   fastify.get('/api/fta/samples/:id', { preHandler: [authMiddleware] }, async (req, reply) => {
@@ -104,7 +108,13 @@ export default async function ftaRoutes(fastify) {
       const c = get('SELECT card_no, return_date FROM fta_card WHERE id=?', [row.card_id]);
       if (c) card = { card_no: c.card_no, return_date: c.return_date };
     }
-    return { ...row, card };
+    // F5：DNA 孔位解析成完整位置路径（设备 / 层 / 盒 / 孔），未入盒为 null
+    let dna_location = null;
+    if (row.dna_location_node_id) {
+      const w = nodePath(row.dna_location_node_id);
+      if (w.node) dna_location = { node_id: row.dna_location_node_id, well: w.node.name || w.node.code || null, path: w.path };
+    }
+    return { ...row, card, dna_location };
   });
   fastify.post('/api/fta/samples', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const s = normalizeSample(req.body); const id = uuid();
@@ -340,5 +350,111 @@ export default async function ftaRoutes(fastify) {
     meta.confirmed_updated = result.updated;
     run('UPDATE fta_import SET meta_json=? WHERE id=?', [JSON.stringify(meta), rec.id]);
     return { import_id: rec.id, mode, filename: rec.filename, updated: result.updated, details: result.items };
+  });
+
+  // ---- F5 DNA 96 孔盒：批量入盒 + 盒清单 + 盒网格 ----
+  // 非实时补录原则：不强制「提取完成才能入盒」，UI 引导从已提取样品批量入盒，但接口不做流程门。
+  const MAX_DNA_LOAD = 96;
+
+  // 批量入盒：ids 逐个落到盒内空孔。自动分配 = 从盒内第一个空孔起按 A1..H12 行列序连续排；
+  // start_well（如 'B3'）指定起始孔；孔被任何东西占着（在存冻存管 / 已有 DNA）就跳过继续找下一个空孔。
+  fastify.post('/api/fta/samples/batch-dna-load', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const b = req.body || {};
+    // ids：非空数组，去重去空，上限 96（一盒最多 96 孔，多于此数必然放不下）
+    if (!Array.isArray(b.ids) || b.ids.length === 0) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+    const ids = [...new Set(b.ids.map((x) => String(x ?? '').trim()).filter(Boolean))];
+    if (!ids.length) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+    if (ids.length > MAX_DNA_LOAD) return reply.status(400).send({ error: `一次最多入盒 ${MAX_DNA_LOAD} 个样品（一盒最多 96 孔）` });
+    const boxNodeId = String(b.box_node_id ?? '').trim();
+    if (!boxNodeId) return reply.status(400).send({ error: 'box_node_id 必填（要放入的存储盒）' });
+    const box = get('SELECT * FROM storage_node WHERE id=?', [boxNodeId]);
+    if (!box || box.kind !== 'box') return reply.status(400).send({ error: 'box_node_id 必须是存储盒（kind=box）节点' });
+    // 样品存在性：不存在的 id 拒绝（避免静默漏放）
+    const phIds = ids.map(() => '?').join(',');
+    const sampleRows = all(`SELECT id, sample_no FROM fta_sample WHERE id IN (${phIds})`, ids);
+    const found = new Map(sampleRows.map(r => [r.id, r]));
+    const missing = ids.filter(id => !found.has(id));
+    if (missing.length) return reply.status(400).send({ error: `有 ${missing.length} 个样品 id 不存在（如 ${missing[0]}），请刷新列表后重试` });
+
+    const st = dnaBoxStats(boxNodeId);
+    if (!st.slots.length) return reply.status(400).send({ error: '该盒没有任何孔位（slot），请先在存储模块给盒生成孔位' });
+    if (st.free < ids.length) return reply.status(400).send({ error: `该盒空孔不足：剩 ${st.free} 个空孔，还差 ${ids.length - st.free} 个孔` });
+
+    // 起始孔：默认从盒头扫描（首个空孔自然成为第一个落点）；给 start_well 则从该孔起（不存在则 400）
+    let startIdx = 0;
+    if (b.start_well != null && String(b.start_well).trim() !== '') {
+      const sw = String(b.start_well).trim().toUpperCase();
+      const idx = st.slots.findIndex(s => String(s.name || '').trim().toUpperCase() === sw);
+      if (idx < 0) return reply.status(400).send({ error: `起始孔 ${sw} 在该盒中不存在（盒内孔位形如 ${st.slots[0]?.name || 'A1'}…）` });
+      startIdx = idx;
+    }
+    // 从起始孔起逐孔扫描（走到盒尾自动回绕到盒头一遍）：空孔依序落样；被占的孔记入 skipped_wells
+    const chosen = [], skippedWells = [];
+    for (let i = 0; chosen.length < ids.length && i < st.slots.length; i++) {
+      const s = st.slots[(startIdx + i) % st.slots.length];
+      if (st.ftaMap.has(s.id) || st.tubeSet.has(s.id)) { skippedWells.push(s.name); continue; }
+      chosen.push(s);
+    }
+
+    // tx 内逐样品写 dna_location_node_id（指向 slot 节点）+ updated_at；输入顺序 = 孔位顺序
+    const loaded = tx((h) => {
+      const out = [];
+      for (let i = 0; i < ids.length; i++) {
+        const sm = found.get(ids[i]); const slot = chosen[i];
+        h.run(`UPDATE fta_sample SET dna_location_node_id=?, updated_at=datetime('now') WHERE id=?`, [slot.id, sm.id]);
+        out.push({ sample_id: sm.id, sample_no: sm.sample_no, well: slot.name });
+      }
+      return out;
+    });
+    writeAudit({
+      table: 'fta_sample', recordId: `batch-dna-load:${boxNodeId}`, action: 'BATCH_DNA_LOAD', req,
+      after: { box_node_id: boxNodeId, box_name: box.name || box.code || '', ids, mapping: loaded.map(l => ({ sample_no: l.sample_no, well: l.well })), skipped_wells: skippedWells },
+    });
+    return {
+      loaded: loaded.map(l => ({ sample_id: l.sample_id, sample_no: l.sample_no, well: l.well })),
+      box: { node_id: boxNodeId, title: nodePath(boxNodeId).path },
+      skipped_wells: skippedWells,
+    };
+  });
+
+  // 可用 DNA 盒清单：全部 kind=box 节点（含空盒——空盒才能作为入盒目标），带容量/占用/空孔数。
+  // title=「设备 / 层 / 盒」完整路径；fta_used=已有 FTA DNA 的孔数；tube_used=被在存冻存管占的孔数。
+  fastify.get('/api/fta/dna-boxes', { preHandler: [authMiddleware] }, async () => {
+    const boxes = all("SELECT * FROM storage_node WHERE kind='box' ORDER BY name");
+    const rows = boxes.map(bx => {
+      const st = dnaBoxStats(bx.id);
+      return {
+        node_id: bx.id, name: bx.name || bx.code || '', title: nodePath(bx.id).path,
+        capacity: st.capacity, used: st.used, free: st.free, fta_used: st.fta_used, tube_used: st.tube_used,
+      };
+    });
+    return { rows };
+  });
+
+  // 单盒 96 孔网格：每孔 well 名 + 占用者（FTA DNA：样品号+结果状态；空孔 sample=null）。
+  // tube=true 表示该孔被在存冻存管占着（对 DNA 不可用）。rows/cols 由孔名推导（非规则命名的盒为 null，前端流式排）。
+  fastify.get('/api/fta/dna-boxes/:nodeId', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const box = get('SELECT * FROM storage_node WHERE id=?', [req.params.nodeId]);
+    if (!box || box.kind !== 'box') return reply.status(404).send({ error: '未找到该存储盒' });
+    const st = dnaBoxStats(box.id);
+    const cells = st.slots.map(s => {
+      const fta = st.ftaMap.get(s.id) || null;
+      return {
+        slot_id: s.id, well: s.name,
+        sample: fta ? { sample_id: fta.sample_id, sample_no: fta.sample_no, result_status: fta.result_status } : null,
+        tube: st.tubeSet.has(s.id),
+      };
+    });
+    let rows = null, cols = null;
+    const parsed = st.slots.map(s => parseWell(s.name));
+    if (st.slots.length && parsed.every(Boolean)) {
+      rows = Math.max(...parsed.map(p => p.row)) + 1;
+      cols = Math.max(...parsed.map(p => p.col)) + 1;
+    }
+    return {
+      box: { node_id: box.id, name: box.name || box.code || '', title: nodePath(box.id).path },
+      capacity: st.capacity, used: st.used, free: st.free, fta_used: st.fta_used, tube_used: st.tube_used,
+      rows, cols, cells,
+    };
   });
 }
