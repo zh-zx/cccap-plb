@@ -8,6 +8,7 @@ import { writeAudit } from '../lib/audit.js';
 import { normalizeSample } from '../services/fta.js';
 import { PROVINCE_CODE, allocateMany, previewAllocation } from '../services/fta-numbering.js';
 import { analyzeSampling, confirmSampling, uploadDir } from '../services/fta-sampling-import.js';
+import { analyzeSsr, confirmSsr } from '../services/fta-ssr-import.js';
 
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
@@ -267,4 +268,77 @@ export default async function ftaRoutes(fastify) {
   fastify.get('/api/fta/imports', { preHandler: [authMiddleware] }, async () => ({
     rows: all('SELECT id, kind, filename, stored_path, meta_json, total_rows, matched_count, imported_by, imported_at, note FROM fta_import ORDER BY imported_at DESC, rowid DESC LIMIT 200'),
   }));
+
+  // ---- F4 SSR 结果 xlsx 自动导入（两阶段，与 F2 同款；mode 复用 SAMPLING_MODES）----
+  // 预览响应用轻量字段（_genotype/_alleles_json 只留内部写入用，不回传）
+  const pubSsrMatch = ({ row_index, sample_id, sample_no, card_no, genotype_old, genotype_new, result_status_new, alleles_old, alleles_new, duplicates, writes }) =>
+    ({ row_index, sample_id, sample_no, card_no, genotype_old, genotype_new, result_status_new, alleles_old, alleles_new, duplicates, writes });
+
+  fastify.post('/api/fta/ssr-import', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    let buf = null, filename = '';
+    const fields = {};
+    for await (const part of req.parts()) {
+      if (part.type === 'file') { buf = await part.toBuffer(); filename = part.filename || ''; }
+      else fields[part.fieldname] = part.value;
+    }
+    if (!buf || !buf.length) return reply.status(400).send({ error: '没有文件' });
+    const mode = fields.mode || 'fill_blank';
+    if (!SAMPLING_MODES.includes(mode)) return reply.status(400).send({ error: 'mode 只能是 fill_blank（仅补空）或 overwrite（覆盖）' });
+    // override：手动指定列（0 起列序号），前端解析失败面板的下拉传来
+    let override = null;
+    if (fields.override) {
+      try { override = JSON.parse(fields.override); } catch { return reply.status(400).send({ error: 'override 不是合法的 JSON' }); }
+      if (override === null || typeof override !== 'object' || Array.isArray(override)) return reply.status(400).send({ error: 'override 必须是对象（{ sample_col, genotype_col }，0 起列序号或 null）' });
+      const okCol = (v) => v == null || (Number.isInteger(v) && v >= 0);
+      if (!okCol(override.sample_col) || !okCol(override.genotype_col)) return reply.status(400).send({ error: 'override 的 sample_col/genotype_col 必须是 ≥0 的整数或 null' });
+      if (override.sample_col == null && override.genotype_col == null) override = null;
+    }
+    // 归档（成功与解析失败都留档；note='parse_failed' 便于追溯）
+    const archiveFile = () => {
+      const dir = uploadDir();
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const id = uuid();
+      const storedPath = path.join(dir, `${id}${path.extname(filename || '') || '.xlsx'}`);
+      fs.writeFileSync(storedPath, buf);
+      return { id, storedPath };
+    };
+    let plan;
+    try { plan = analyzeSsr(buf, { mode, override }); } catch (e) {
+      // e.headers 存在 = 列探测失败（422，带 detected headers 让前端手动指定列）；否则文件损坏（400）
+      const { id, storedPath } = archiveFile();
+      run(`INSERT INTO fta_import (id, kind, filename, stored_path, meta_json, total_rows, matched_count, unmatched_json, imported_by, note) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [id, 'ssr', filename, storedPath, JSON.stringify({ mode, override, error: e.message }), null, 0, '[]', req.user.id, 'parse_failed']);
+      if (e.headers !== undefined) {
+        return reply.status(422).send({ import_id: id, error: e.message, headers: e.headers, mode, override: override || null });
+      }
+      return reply.status(400).send({ error: `解析失败：${e.message}` });
+    }
+    const { id, storedPath } = archiveFile();
+    const meta = { mode, override, identity: plan.identity, genotype_dist: plan.genotype_dist };
+    run(`INSERT INTO fta_import (id, kind, filename, stored_path, meta_json, total_rows, matched_count, unmatched_json, imported_by, note) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [id, 'ssr', filename, storedPath, JSON.stringify(meta), plan.total_rows, plan.matched.length, JSON.stringify(plan.unmatched), req.user.id, null]);
+    return { import_id: id, headers: plan.headers, total_rows: plan.total_rows, identity: plan.identity, mode, matched: plan.matched.map(pubSsrMatch), unmatched: plan.unmatched, genotype_dist: plan.genotype_dist };
+  });
+
+  fastify.post('/api/fta/ssr-import/:id/confirm', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const rec = get('SELECT * FROM fta_import WHERE id=? AND kind=?', [req.params.id, 'ssr']);
+    if (!rec) return reply.status(404).send({ error: '导入记录不存在' });
+    const mode = (req.body && req.body.mode) || 'fill_blank';
+    if (!SAMPLING_MODES.includes(mode)) return reply.status(400).send({ error: 'mode 只能是 fill_blank（仅补空）或 overwrite（覆盖）' });
+    // 按归档文件重新分析再写入：不依赖预览时点的库状态；override 与预览一致（body 优先，缺省回落档案 meta）
+    let meta = {};
+    try { meta = rec.meta_json ? JSON.parse(rec.meta_json) : {}; } catch { /* meta 损坏则重建 */ }
+    const override = (req.body && req.body.override) || meta.override || null;
+    let result;
+    try { result = confirmSsr(rec.stored_path, mode, override); } catch (e) {
+      if (e.headers !== undefined) return reply.status(422).send({ error: e.message, headers: e.headers });
+      return reply.status(400).send({ error: e.message });
+    }
+    writeAudit({ table: 'fta_ssr_import', recordId: rec.id, action: 'CONFIRM', req, after: { filename: rec.filename, mode, updated: result.updated, total_rows: rec.total_rows } });
+    meta.confirmed_at = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    meta.confirmed_mode = mode;
+    meta.confirmed_updated = result.updated;
+    run('UPDATE fta_import SET meta_json=? WHERE id=?', [JSON.stringify(meta), rec.id]);
+    return { import_id: rec.id, mode, filename: rec.filename, updated: result.updated, details: result.items };
+  });
 }

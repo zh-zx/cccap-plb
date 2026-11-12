@@ -3,10 +3,11 @@ import { PageHeader, Tabs } from '../../components/ui';
 import Batches from './Batches';
 import RegistryNew from './RegistryNew';
 import SamplingImport from './SamplingImport';
+import SsrImport from './SsrImport';
 import Samples from './Samples';
 import Import from './Import';
 
-const TABS: [string, string][] = [['batches', '发卡批次'], ['registry', '收样登记'], ['sampling', '采样信息'], ['samples', '样品'], ['import', '结果导入']];
+const TABS: [string, string][] = [['batches', '发卡批次'], ['registry', '收样登记'], ['sampling', '采样信息'], ['ssr', 'SSR 结果'], ['samples', '样品'], ['import', '结果导入']];
 
 // 深链：#/fta?tab=xxx 直落指定页签（收样登记成功页跳样品列表等场景）
 function tabFromHash(): string | null {
@@ -32,6 +33,7 @@ export default function FtaHub() {
         {tab === 'batches' && <Batches />}
         {tab === 'registry' && <RegistryNew />}
         {tab === 'sampling' && <SamplingImport />}
+        {tab === 'ssr' && <SsrImport />}
         {tab === 'samples' && <Samples />}
         {tab === 'import' && <Import />}
       </div>

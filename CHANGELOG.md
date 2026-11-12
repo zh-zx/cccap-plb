@@ -16,6 +16,22 @@
 
 ---
 
+## [1.8.0] - 2026-11-12
+### 新增 Added: SSR 结果 xlsx 自动导入（FTA 卡工作流升级 F4）
+- **解析服务** `server/src/services/fta-ssr-import.js`（新）：`parseSsr` 稀疏取格解析首个工作表 → 自适应识别列与位点——表头行按 `/sample\s*name/i`（兜底 `/genotype/i`，再兜底前 5 行非空格最多行）定位；样品列模糊匹配失败回退第 1 列并在 identity 标 `sample_col_fallback`；基因型列按 `/genotype/i`（真实表列名「Genotype 」尾带空格已 trim）；**双行表头**探测：表头下一行 identity 两列为空且后续列值同值连续成组覆盖过半 → 第 2 行位点行，连续同名列合成一组（真实 12 位点 × 3 等位）；**单行表头**按列名去尾部序号（`Pi02_1 / Pi02-1 / Pi02 1`）分组且 ≥2 列才认位点（孤立 Note/备注列不算）；等位值数值化原样保留（0=无峰不丢，空格→null）；探测失败抛错挂 `e.headers`（detected headers）。`normalizeNo` 归一匹配（`BD202401` ≡ `BD-2024-01`）；基因型一律走 `normalizeSample()`（`Failed`/`存疑` 入 `result_status` 不入 `genotype_json`；并补上组合映射：仅 `chk` 的行结果状态判「对照」——`normalizeSample` 的状态回写只覆盖 Failed/存疑，chk 会被默认「成功」盖掉）；**表内基因型为空的行不计划基因型写入（overwrite 也不拿空值抹掉系统已有基因型）**。`decideWrites`（预览/确认共用，所见即所写）：genotype 块（`genotype_json`+`result_status` 同写）fill_blank 条件=现值空/'[]' 或现结果「未结果」，alleles fill_blank 条件=现 `alleles_json` 空；overwrite 无条件；与现值相同的字段不列不写。
+- **两阶段**：`analyzeSsr`（解析+匹配+逐行写入计划，matched 带内部字段 `_genotype`/`_alleles_json`，回传前端剥掉）→ 归档 `fta_import`（kind='ssr'，成功与解析失败都归档，失败 note='parse_failed'）→ `confirmSsr`（按归档文件**重新分析**、override 与预览一致、tx 内逐样品重读现值写入；同一样品被多行命中预览标 `duplicates`、确认按行序后行覆盖前行，updated 按「确实写入了字段的样品」计）。
+- **新路由**（`server/src/routes/fta.js`，editor/admin）：`POST /api/fta/ssr-import`（multipart `file`+`mode`+可选 `override`；解析失败 422 返回 `{ import_id, error, headers, mode, override }` 供前端手动指定列，文件损坏/无表头 400，非法 mode/override 400）、`POST /api/fta/ssr-import/:id/confirm`（确认才写入；`fta_ssr_import` 写审计；meta 追加 confirmed_at/mode/updated；override 缺省回落档案 meta）。响应含 `headers/total_rows/identity/matched/unmatched/genotype_dist`。
+- **前端**：FTA 管理新增「SSR 结果」页签（`client/src/pages/fta/SsrImport.tsx` 新，`FtaHub.tsx` 页签顺序 batches/registry/sampling/**ssr**/samples/import）——三段式上传→识别结果→确认写入；multipart 裸 `fetch`+`FormData`；422 面板展示系统读到的表头 + 「样品编号列/基因型列」两个下拉手动指定后重传（同一文件+override；切模式自动重传也保留 override）；预览显示身份识别（列名/位点分组方式/位点清单）、基因型分布 chips、逐行基因型「旧→新」+ 结果状态、等位组摘要（最多 3 个位点再「…等 N 个位点」，0=无峰照原样）、表内重复行徽标（后行覆盖）、未匹配行清单；每个区块中文白话说明，颜色只用 theme.css 令牌。
+- 测试 `server/test/fta-ssr-import.test.js`（新，10 例，SheetJS 现场造 xlsx）：双行表头 12×3 成组（Genotype 尾空格 trim、0=无峰保留、Excel 行号）、单行表头前缀分组（孤立 Note 列排除）、无连字符直配预览（未确认前样品不动）、两阶段确认写入+审计+档案 meta、fill_blank 不覆盖已有基因型（只补空 alleles）vs overwrite 无条件（与现值相同的字段不列）、伪基因型映射（Failed/存疑/chk→对照/真基因型）、重复行后行覆盖且 updated 按样品计、未匹配行不阻断其他行、422+override 回落 meta、路由边界与 operator 403。真实样例只读冒烟：`Zhenxin_2024_SSR_results.xlsx` 识别 Sample Name(第2列)/Genotype(第7列)、12 位点 × 3 等位、169 数据行（EU_13_A2×154、KR_1_A1×1、Z_Failed×14），登记 5 个样品后无连字符编号直配 5 行；`24VN.xlsx`（无 Sample File 列）同样正确识别。
+
+### 变更 Changed: 无
+
+### 修复 Fixed: 无
+
+### 待办 TODO: F5 DNA 96 孔盒 → F6 送测批次 + 结果文件 → F7 归档盒可视化 → F8 库存采购统计，见 `docs/plans/2026-11-11-FTA工作流升级-F1-F8.md`；范围外发现待确认：样品编辑接口 `PATCH /api/fta/samples/:id` 的字段白名单缺 `genotype_json`——「样品」页编辑基因型提交 `{ genotype }` 后 result_status 会更新但 genotype_json 不落库（F1 既有问题，本次未动）。
+
+---
+
 ## [1.7.0] - 2026-11-12
 ### 新增 Added: FTA 阶段流转 + 样品时间线（FTA 卡工作流升级 F3）
 - **批量阶段更新接口** `POST /api/fta/samples/batch-stage`（`server/src/routes/fta.js`，editor/admin）：body `{ ids: string[], stage: 'extract'|'pcr'|'seq', status, date?, operator? }`。校验：ids 非空数组（去重、去空、≤500）、stage 只能是 extract（提取）/pcr/seq、status 必填 ≤20 字符、date 须 `YYYY-MM-DD`（可空）、operator ≤50 字符；400 均中文报错。阶段→列映射走固定白名单（extract→`extract_status/date/operator`，pcr→`pcr_status/date`，seq→`seq_status/date`，**pcr/seq 无操作人列，传入 operator 忽略**，不建新列）。`tx()` 事务内逐 id `UPDATE fta_sample`（date 为 null 时只更新状态列——该阶段日期列与操作人列保持原值；status 恒更新；`updated_at` 刷新），`updated` 取各语句 changes 之和；写一条审计 `fta_sample / batch-stage:<stage> / BATCH_STAGE`（pcr/seq 的 after 不含 operator 字段）。响应 `{ updated, ids }`。
