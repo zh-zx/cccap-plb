@@ -16,6 +16,24 @@
 
 ---
 
+## [1.6.0] - 2026-11-12
+### 新增 Added: FTA 采样信息表导入（AsiaBlight Sampling Form，FTA 卡工作流升级 F2）
+- **解析服务** `server/src/services/fta-sampling-import.js`（新）：`parseWorkbook` 稀疏取格解析（只遍历 worksheet 实际存在的 cell，泰国表拖满 104 万格式化空行天然过滤）→ 按内容定位「FTA Card No.」列名行 → 跳过类型串行（integer/text/string[100]…，仅一次）与 example 示例行（不丹式文件无 example 行也正确）；cell 原值类型保留（数字不转字符串，整行存档无损）。`detectIdentity` 身份检测：逐列把非空值经 `normalizeNo` 归一后与系统样品号/卡号集合比对，命中比例 ≥60% 认定；**卡号=该卡首样品号（存量惯例）导致样品号列里的卡首号同时命中两集合**——列内存在「只中样品号」的值判样品号直配，全部命中值同时是卡号判按卡对齐（整卡下发）；表内卡号是纯序号（1,2,3…）或 10 位时间戳（不丹式）时命中 0 → 判 needs_prep **不猜**。
+- **三种结果**：①样品编号直配（逐行对齐）；②系统卡号列（信息下发给该卡上全部样品，按 well_no 序展开）；③needs_prep 返回 422 + 中文提示 + 「表内 FTA Card No. ↔ 系统现有卡号（同国同年，行内众数，查空放宽仅同年/仅同年再仅同国，各截 200）」对照清单，不写任何样品。
+- **字段映射**：Collection year/month/day → `collect_year/collect_month/collect_day`、Host 小写规整（potato/tomato）、Cultivar→`variety`、Collector→`sampler`、Location→`nearby_town`、Latitude/Longitude 数值化（非法留空）、Country→`country`（alpha-3 归一 BTN→BT、THA→TH 并在响应报告 `country_map`，无法归一保留原值并在 `country_unknown` 列出）、表内 FTA Card No. 原值→`old_card_no` 对照；**整行 21 列原值 + 前置处理加的编号列无损存入 `fta_sample.sampling_json`**（合并保留既有键）。
+- **写入模式**：`fill_blank` 仅补空（默认，已有非空值跳过并在预览/结果中列出 `skipped_existing`）与 `overwrite` 覆盖；与现值相同的字段不列不写。确认时按归档文件**重新分析**（不存 plan，以确认时点库状态为准），事务内逐行重读现值、行序应用（同一样品被多行命中时后行接续前行结果）；写入只走 `WRITE_COLS`∩表内提供列，绝不碰 `genotype_json`/`result_status`。
+- **新路由**（`server/src/routes/fta.js`）：`POST /api/fta/sampling-import`（editor/admin，multipart，解析+预览不写样；needs_prep 也归档留痕）、`POST /api/fta/sampling-import/:id/confirm`（editor/admin，确认才写入，`fta_sampling_import` 写审计、meta 追加 confirmed_at/mode/updated；未确认绝不写样品）、`GET /api/fta/imports`（登录即可，导入档案列表）。文件归档 `uploads/`（`PLB_DATA_DIR` 可重定向，测试用）+ `fta_import` 档案（kind='sampling'）。
+- **前端**：FTA 管理新增「采样信息」页签（`client/src/pages/fta/SamplingImport.tsx` 新，`FtaHub.tsx` 页签顺序 batches/registry/sampling/samples/import）——multipart 裸 `fetch`+`FormData`（绕开 `api()` JSON Content-Type 的坑）；上传→识别结果→确认写入三段式，每区块中文白话说明；422 needs_prep 显著红条提示前置处理并展示对照清单；写入模式单选（仅补空默认/覆盖，切换后自动用同文件重新解析保证预览与写入一致）；匹配表逐字段「旧→新」对照、未匹配行、国家归一 chips、确认后明细（更新字段/仅补空跳过/归档信息）。
+- 测试 `server/test/fta-sampling-import.test.js`（新，11 例）：SheetJS 现场生成 xlsx（不依赖 OneDrive 真实样例），覆盖解析（3 行表头两种变体/空行过滤/尾空格列名 trim）、身份检测（直配/卡对齐/纯序号与时间戳 needs_prep/比例不足不猜）、直配全流程（未确认前样品不变→确认后写入+全行存档）、按卡对齐整卡下发、BTN→BT、needs_prep 对照清单与归档、fill_blank vs overwrite、路由边界（坏文件/无文件/非法 mode/404）、operator 403。版本号 → 1.6.0；`server npm test` 77 例全过（原 66+新增 11）、`npm run build` 与 `npx tsc --noEmit` 通过；真实样例只读冒烟：泰国表（sheet `NewLateBlightSample_Thailand`，!ref A1:U1048560）识别 10 数据行、needs_prep（纯序号 1..10）；不丹表（无 example 行）识别 10 数据行、needs_prep（时间戳卡号）。
+
+### 变更 Changed: 无
+
+### 修复 Fixed: 无
+
+### 待办 TODO: F3 阶段流转 → F4 SSR 结果导入 → F5 DNA 孔盒 → F6 送测批次 → F7 归档盒可视化 → F8 库存统计，见 `docs/plans/2026-11-11-FTA工作流升级-F1-F8.md`
+
+---
+
 ## [1.5.0] - 2026-11-11
 ### 新增 Added: FTA 编号引擎 + 收样登记（FTA 卡工作流升级 F1）
 - **编号引擎** `server/src/services/fta-numbering.js`（新）：通用格式 `{国家码}-{YYYY}-{序号}`（序号从 01 起两位补零，满 99 自然进位三位）；中国特例 `CN-YYYY-{GB省码2位}{省内序号}`（`CN-2019-5320` = 云南省 20 号），内置 31 省省名→GB/T 2260 两位码映射表（不动字典）。`parseSampleNo` 解析 / `normalizeNo` 归一化（去 `- 空格 _ .` 转大写，供 F2/F4 导入匹配复用）/ `allocateMany` 事务内批量分配 / `previewAllocation` 只算不写 / `seedCounters` 存量播种（`INSERT OR IGNORE`，已分配计数器绝不回退）。

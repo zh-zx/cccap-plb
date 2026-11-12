@@ -1,10 +1,13 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { all, run, get, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { normalizeSample } from '../services/fta.js';
 import { PROVINCE_CODE, allocateMany, previewAllocation } from '../services/fta-numbering.js';
+import { analyzeSampling, confirmSampling, uploadDir } from '../services/fta-sampling-import.js';
 
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
@@ -153,4 +156,67 @@ export default async function ftaRoutes(fastify) {
     });
     return { return_id: result.return_id, card_count: quantity, sample_count_total: quantity * sampleCount, card_nos: result.card_nos, sample_nos: result.sample_nos };
   });
+
+  // ---- F2 采样信息表导入（AsiaBlight Sampling Form）----
+  const SAMPLING_MODES = ['fill_blank', 'overwrite'];
+  // 预览响应用轻量字段（provided/sampling_json 只留内部写入用，不回传）
+  const pubMatch = ({ row_index, sample_no, card_no, will_update, skipped_existing }) => ({ row_index, sample_no, card_no, will_update, skipped_existing });
+
+  fastify.post('/api/fta/sampling-import', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    let buf = null, filename = '';
+    const fields = {};
+    for await (const part of req.parts()) {
+      if (part.type === 'file') { buf = await part.toBuffer(); filename = part.filename || ''; }
+      else fields[part.fieldname] = part.value;
+    }
+    if (!buf || !buf.length) return reply.status(400).send({ error: '没有文件' });
+    const mode = fields.mode || 'fill_blank';
+    if (!SAMPLING_MODES.includes(mode)) return reply.status(400).send({ error: 'mode 只能是 fill_blank（仅补空）或 overwrite（覆盖）' });
+    let plan;
+    try { plan = analyzeSampling(buf, { mode }); } catch (e) { return reply.status(400).send({ error: `解析失败：${e.message}` }); }
+    // 归档：文件存 uploads/ + fta_import 档案（needs_prep 也留档，便于追溯前置处理）
+    const dir = uploadDir();
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const id = uuid();
+    const storedPath = path.join(dir, `${id}${path.extname(filename || '') || '.xlsx'}`);
+    fs.writeFileSync(storedPath, buf);
+    const meta = { identity: plan.identity, mode, country_map: plan.country_map, country_unknown: plan.country_unknown };
+    run(`INSERT INTO fta_import (id, kind, filename, stored_path, meta_json, total_rows, matched_count, unmatched_json, imported_by, note) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [id, 'sampling', filename, storedPath, JSON.stringify(meta), plan.total_rows, plan.matched.length, JSON.stringify(plan.unmatched), req.user.id, plan.identity.kind === 'none' ? 'needs_prep' : null]);
+    if (plan.identity.kind === 'none') {
+      return reply.status(422).send({
+        import_id: id, needs_prep: true,
+        form_card_nos: plan.needs_prep.form_card_nos, system_cards: plan.needs_prep.system_cards,
+        year_mode: plan.needs_prep.year_mode, country_mode: plan.needs_prep.country_mode,
+        total_rows: plan.total_rows,
+        error: '请先做前置处理：在表中加一列填入系统样品编号（或卡号）再上传。表内「FTA Card No.」与系统现有卡号的对照见下方清单。',
+      });
+    }
+    return { import_id: id, total_rows: plan.total_rows, identity: plan.identity, mode, matched: plan.matched.map(pubMatch), unmatched: plan.unmatched, country_map: plan.country_map };
+  });
+
+  fastify.post('/api/fta/sampling-import/:id/confirm', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const rec = get('SELECT * FROM fta_import WHERE id=? AND kind=?', [req.params.id, 'sampling']);
+    if (!rec) return reply.status(404).send({ error: '导入记录不存在' });
+    const mode = (req.body && req.body.mode) || 'fill_blank';
+    if (!SAMPLING_MODES.includes(mode)) return reply.status(400).send({ error: 'mode 只能是 fill_blank（仅补空）或 overwrite（覆盖）' });
+    // 按归档文件重新分析再写入：不依赖预览时点的库状态，确认即所见
+    let result;
+    try { result = confirmSampling(rec.stored_path, mode); } catch (e) {
+      if (e.needs_prep) return reply.status(422).send({ needs_prep: true, form_card_nos: e.needs_prep.form_card_nos, system_cards: e.needs_prep.system_cards, error: e.message });
+      return reply.status(400).send({ error: e.message });
+    }
+    writeAudit({ table: 'fta_sampling_import', recordId: rec.id, action: 'CONFIRM', req, after: { filename: rec.filename, mode, updated: result.updated, total_rows: rec.total_rows } });
+    let meta = {};
+    try { meta = rec.meta_json ? JSON.parse(rec.meta_json) : {}; } catch { /* meta 损坏则重建 */ }
+    meta.confirmed_at = new Date().toISOString().replace('T', ' ').slice(0, 19);
+    meta.confirmed_mode = mode;
+    meta.confirmed_updated = result.updated;
+    run('UPDATE fta_import SET meta_json=? WHERE id=?', [JSON.stringify(meta), rec.id]);
+    return { import_id: rec.id, mode, filename: rec.filename, updated: result.updated, details: result.items };
+  });
+
+  fastify.get('/api/fta/imports', { preHandler: [authMiddleware] }, async () => ({
+    rows: all('SELECT id, kind, filename, stored_path, meta_json, total_rows, matched_count, imported_by, imported_at, note FROM fta_import ORDER BY imported_at DESC, rowid DESC LIMIT 200'),
+  }));
 }
