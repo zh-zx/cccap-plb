@@ -218,6 +218,30 @@ test('伪基因型映射：Failed/存疑/chk 进 result_status 不进 genotype_j
   assert.equal(s4.genotype_json, '["EU_13_A2"]');
 });
 
+test('Z_Failed 等分析师命名变体同样映射为 Failed（不占 genotype_json，等位照记）', async () => {
+  const { app, H } = await setup();
+  const zeros = new Array(36).fill(0);
+  const aoa = doubleRowAoa([
+    { name: 'BD202401', genotype: 'Z_Failed', alleles: zeros },
+    { name: 'BD202402', genotype: 'z-Failed', alleles: ALLELES36 },
+    { name: 'BD202403', genotype: 'EU_13_A2', alleles: ALLELES36 },
+  ]);
+  const up = await upload(app, H, aoa);
+  assert.equal(up.statusCode, 200);
+  const body = up.json();
+  assert.equal(body.matched.length, 3);
+  const cf = await confirm(app, H, body.import_id, 'fill_blank');
+  assert.equal(cf.json().updated, 3);
+  const s1 = await sampleOf(app, H, 'BD-2024-01');
+  assert.equal(s1.result_status, 'Failed');
+  assert.equal(s1.genotype_json, '[]');
+  const al1 = JSON.parse(s1.alleles_json);
+  assert.deepEqual(al1[0], { marker: 'Pi02', alleles: [0, 0, 0] }); // 全 0 无峰照记
+  assert.equal((await sampleOf(app, H, 'BD-2024-02')).result_status, 'Failed');
+  assert.equal((await sampleOf(app, H, 'BD-2024-03')).result_status, '成功');
+  assert.equal((await sampleOf(app, H, 'BD-2024-03')).genotype_json, '["EU_13_A2"]');
+});
+
 test('重复样品行：预览标记 duplicates=2，确认后后行覆盖前行', async () => {
   const { app, H } = await setup();
   const B = [264, 266, 268, ...ALLELES36.slice(3)];

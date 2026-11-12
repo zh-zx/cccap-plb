@@ -113,7 +113,7 @@ export default async function ftaRoutes(fastify) {
     return { id };
   });
   fastify.patch('/api/fta/samples/:id', { preHandler: [authMiddleware, canEdit] }, async (req) => {
-    const allowed = ['host','variety','sampler','collect_year','collect_month','collect_day','nearby_town','longitude','latitude','country','province','old_card_no','note','extract_status','extract_date','extract_operator','dna_location_node_id','pcr_status','pcr_date','seq_status','seq_date','result_status','isolate_id','well_no'];
+    const allowed = ['host','variety','sampler','collect_year','collect_month','collect_day','nearby_town','longitude','latitude','country','province','old_card_no','note','extract_status','extract_date','extract_operator','dna_location_node_id','pcr_status','pcr_date','seq_status','seq_date','result_status','genotype_json','isolate_id','well_no'];
     const body = { ...req.body };
     if ('genotype' in body) { const n = normalizeSample({ genotype: body.genotype, result_status: body.result_status }); body.genotype_json = n.genotype_json; body.result_status = n.result_status; delete body.genotype; }
     const cols = Object.keys(body).filter(k => allowed.includes(k));

@@ -5,6 +5,8 @@ export function mapPseudoGenotype(g) {
   const raw = String(g).trim();
   const key = PSEUDO[raw] !== undefined ? raw : raw.toLowerCase();
   if (PSEUDO[key]) return { result_status: PSEUDO[key], genotype: null };
+  // 分析师命名变体（Z_Failed / Z-Failed / zfailed 等）同为检测失败；真基因型名（EU_13_A2 等）不含 fail
+  if (/fail/i.test(raw)) return { result_status: 'Failed', genotype: null };
   return { result_status: '成功', genotype: raw };
 }
 export function parseGenotypes(v) {

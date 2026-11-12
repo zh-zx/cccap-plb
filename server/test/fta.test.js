@@ -12,6 +12,12 @@ test('基因型多值：解析/序列化/伪基因型映射', () => {
   assert.equal(mapPseudoGenotype('chk').result_status, '对照');
   assert.equal(mapPseudoGenotype('EU_8_A1').result_status, '成功');
   assert.equal(mapPseudoGenotype('failed').result_status, 'Failed');
+  // 分析师命名变体（不同人手打习惯）同为 Failed
+  assert.equal(mapPseudoGenotype('Z_Failed').result_status, 'Failed');
+  assert.equal(mapPseudoGenotype('Z-Failed').result_status, 'Failed');
+  assert.equal(mapPseudoGenotype('zfailed').result_status, 'Failed');
+  assert.equal(mapPseudoGenotype('Z_Failed').genotype, null);
+  assert.equal(mapPseudoGenotype('EU_13_A2').genotype, 'EU_13_A2');
 });
 
 test('规整样本：数值清洗/多值基因型/伪值优先状态', () => {
@@ -53,6 +59,11 @@ test('FTA CRUD + 分页检索 + 五阶段补录', async () => {
 
   const upd = await app.inject({ method: 'PATCH', url: `/api/fta/samples/${sid}`, headers: H, payload: { extract_status: '完成', extract_date: '2025-02-01', extract_operator: '郭梅', result_status: '成功' } });
   assert.equal(upd.json().sample.extract_operator, '郭梅');
+  // 手动编辑基因型必须落库（1.8.1 白名单修复）；伪值变体映射进状态
+  const upd2 = await app.inject({ method: 'PATCH', url: `/api/fta/samples/${sid}`, headers: H, payload: { genotype: 'US_11, Z_Failed' } });
+  assert.equal(upd2.statusCode, 200);
+  assert.deepEqual(JSON.parse(upd2.json().sample.genotype_json), ['US_11']);
+  assert.equal(upd2.json().sample.result_status, 'Failed');
 
   const page = await app.inject({ url: '/api/fta/samples?country=PK&limit=10&offset=0', headers: H });
   assert.ok(page.json().total >= 1);

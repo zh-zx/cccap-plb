@@ -45,3 +45,4 @@
 - 2026-11-11 17:36 | 90872b6 | feat(fta): F1 编号引擎 + 收样登记（v1.5.0）
 - 2026-11-12 10:26 | 58fa5dc | feat(fta): F2 采样信息表导入（AsiaBlight Sampling Form）
 - 2026-11-12 14:17 | 18b1eec | feat(fta): F3 阶段流转 + 样品时间线（v1.7.0）
+- 2026-11-12 15:57 | 24aac17 | feat(fta): F4 SSR 结果 xlsx 自动导入（v1.8.0）

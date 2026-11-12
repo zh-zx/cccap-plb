@@ -16,6 +16,16 @@
 
 ---
 
+## [1.8.1] - 2026-11-12
+### 修复 Fixed
+- **手动编辑基因型不落库**（F1 既有 bug）：`PATCH /api/fta/samples/:id` 的字段白名单缺 `genotype_json`——前端一直把 `genotype` 发给后端、后端也正确转成了 `genotype_json`，但白名单过滤把它丢掉，导致「样品」页手动改基因型只有结果状态存进去。已把 `genotype_json` 加入白名单（转换仍走 `normalizeSample`，伪值不直拼）。
+- **Z_Failed 等分析师命名变体判定**：`mapPseudoGenotype` 增加 `/fail/i` 规则——`Z_Failed / Z-Failed / zfailed` 等（不同分析人员的写法差异）一律按检测失败处理：进 `result_status=Failed`、不占 `genotype_json`，等位数据照记（0=无峰保留）。SSR 导入与手动编辑两条路径一致生效。存量库检查：0 条 fail 变体基因型，无需数据清洗。
+
+### 新增 Added
+- 样品详情抽屉新增**等位数据（SSR · 只读）**展示：导入自动记录的各位点峰位明细（0=无峰）此前无处可看，现以位点 chips 呈现，确保每个样品的基因型数据可查可核。
+
+---
+
 ## [1.8.0] - 2026-11-12
 ### 新增 Added: SSR 结果 xlsx 自动导入（FTA 卡工作流升级 F4）
 - **解析服务** `server/src/services/fta-ssr-import.js`（新）：`parseSsr` 稀疏取格解析首个工作表 → 自适应识别列与位点——表头行按 `/sample\s*name/i`（兜底 `/genotype/i`，再兜底前 5 行非空格最多行）定位；样品列模糊匹配失败回退第 1 列并在 identity 标 `sample_col_fallback`；基因型列按 `/genotype/i`（真实表列名「Genotype 」尾带空格已 trim）；**双行表头**探测：表头下一行 identity 两列为空且后续列值同值连续成组覆盖过半 → 第 2 行位点行，连续同名列合成一组（真实 12 位点 × 3 等位）；**单行表头**按列名去尾部序号（`Pi02_1 / Pi02-1 / Pi02 1`）分组且 ≥2 列才认位点（孤立 Note/备注列不算）；等位值数值化原样保留（0=无峰不丢，空格→null）；探测失败抛错挂 `e.headers`（detected headers）。`normalizeNo` 归一匹配（`BD202401` ≡ `BD-2024-01`）；基因型一律走 `normalizeSample()`（`Failed`/`存疑` 入 `result_status` 不入 `genotype_json`；并补上组合映射：仅 `chk` 的行结果状态判「对照」——`normalizeSample` 的状态回写只覆盖 Failed/存疑，chk 会被默认「成功」盖掉）；**表内基因型为空的行不计划基因型写入（overwrite 也不拿空值抹掉系统已有基因型）**。`decideWrites`（预览/确认共用，所见即所写）：genotype 块（`genotype_json`+`result_status` 同写）fill_blank 条件=现值空/'[]' 或现结果「未结果」，alleles fill_blank 条件=现 `alleles_json` 空；overwrite 无条件；与现值相同的字段不列不写。

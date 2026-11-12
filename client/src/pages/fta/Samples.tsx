@@ -203,6 +203,14 @@ export default function Samples() {
     return <>{arr.map((g: any, i: number) => <span key={i} className="pill">{String(g)}</span>)}</>;
   };
 
+  // SSR 结果导入自动记录的各位点峰位（0=无峰），详情抽屉只读展示
+  const AlleleChips = ({ j }: { j?: string | null }) => {
+    let arr: any[] = [];
+    try { const p = JSON.parse(j || 'null'); if (Array.isArray(p)) arr = p; } catch { arr = []; }
+    if (!arr.length) return null;
+    return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>{arr.map((g: any, i: number) => <span key={i} className="pill mono" style={{ fontSize: 'var(--fs-xs)' }}>{g.marker}: {(g.alleles || []).join(',')}</span>)}</div>;
+  };
+
   return (
     <div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--sp-4)' }}>
@@ -354,6 +362,13 @@ export default function Samples() {
               <div className="field"><span className="label">结果状态</span>
                 <select className="select" value={draft.result_status} onChange={e => d('result_status', e.target.value)}>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
             </div>
+            {draft.alleles_json && (
+              <div>
+                <span className="label">等位数据（SSR · 只读，共 {(() => { try { const a = JSON.parse(draft.alleles_json); return Array.isArray(a) ? a.length : 0; } catch { return 0; } })()} 个位点）</span>
+                <span className="muted" style={{ display: 'block', fontSize: 'var(--fs-xs)', lineHeight: 1.5, margin: '2px 0 4px' }}>「SSR 结果」页导入时自动记录的各位点峰位明细（0=无峰）。想改基因型用上面的输入框，这里不用动。</span>
+                <AlleleChips j={draft.alleles_json} />
+              </div>
+            )}
             <div className="label" style={{ marginTop: 'var(--sp-3)' }}>DNA 五阶段（业务日期，可后补）</div>
             {[
               ['提取', 'extract_status', 'extract_date', 'extract_operator'],
