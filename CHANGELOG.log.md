@@ -43,3 +43,4 @@
 - 2026-10-20 09:41 | 02dca71 | fix(tls): 适配 selfsigned v5 —— generate 为异步且用 notAfterDate(不支持 days)
 - 2026-11-11 10:33 | 89ee36a | chore(env): 新机落位 —— git 2.56 安装+身份、防火墙 8443 放行、Node26 冒烟 59/59；TODO 重写盘点；项目 CLAUDE.md 入库
 - 2026-11-11 17:36 | 90872b6 | feat(fta): F1 编号引擎 + 收样登记（v1.5.0）
+- 2026-11-12 10:26 | 58fa5dc | feat(fta): F2 采样信息表导入（AsiaBlight Sampling Form）

@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
 import { Download, FlaskConical, ScanLine, Upload } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
-import { StatusPill, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
+import { StatusPill, STAGE_TONE, RESULT_TONE, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
 import ImportModal from '../../components/ImportModal';
 
@@ -10,6 +10,86 @@ const MapView = lazy(() => import('../analytics/MapView'));
 
 const emptyAdd: any = { sample_no: '', country: '', host: '', variety: '', sampler: '', collect_year: '', genotype: '', result_status: '未结果' };
 const VIEWS = [['list', '列表'], ['card', '卡片'], ['map', '地图']] as const;
+
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const BATCH_STAGES = [['extract', '提取'], ['pcr', 'PCR'], ['seq', '测序']] as const;
+const BATCH_STATUSES = ['未开始', '进行中', '完成'];
+
+// F3 列表进度：单一「走到哪一步」指示（提取→PCR→测序→结果 四个节点），不是三个独立状态胶囊。
+// 推算（历史老样品没补过阶段状态也能正确显示，日期全可空）：
+//   结果已出（成功/Failed/存疑）= 已出结果；某阶段进行中/失败 = 停在该步（黄/红）；
+//   否则 = 最远已完成阶段的下一步（如提取完成 → 已到 PCR）；全空 = 未开始。
+const RESULT_DONE = ['成功', 'Failed', '存疑'];
+function StageProgress({ s }: { s: any }) {
+  const names = ['提取', 'PCR', '测序', '结果'];
+  const st = [s.extract_status, s.pcr_status, s.seq_status].map(x => String(x || ''));
+  const hasResult = RESULT_DONE.includes(String(s.result_status || ''));
+  const doingIdx = st.findIndex(x => x === '进行中');
+  const failIdx = st.findIndex(x => x === '失败');
+  let lastDone = -1; st.forEach((x, i) => { if (x === '完成') lastDone = i; });
+  let step: number, tone: string, label: string, allFilled = false;
+  if (hasResult) { step = 3; tone = 'ok'; label = '已出结果'; allFilled = true; }
+  else if (failIdx >= 0) { step = failIdx; tone = 'danger'; label = `${names[failIdx]}失败`; }
+  else if (doingIdx >= 0) { step = doingIdx; tone = 'warn'; label = `${names[doingIdx]}进行中`; }
+  else if (lastDone >= 0) { step = Math.min(lastDone + 1, 3); tone = 'ok'; label = step === 3 ? '待出结果' : `已到 ${names[step]}`; }
+  else { step = -1; tone = ''; label = '未开始'; }
+  const color = tone ? `var(--${tone})` : 'var(--ash-300)';
+  return (
+    <div title={`流程进度（提取→PCR→测序→结果）：${label}。各阶段日期可留空，事后补录。`}
+      style={{ display: 'inline-flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap' }}>
+      <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+        {names.map((n, i) => (
+          <Fragment key={n}>
+            {i > 0 && <span style={{ width: 8, height: 2, background: i <= step ? color : 'var(--border)' }} />}
+            <span style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, boxSizing: 'border-box',
+              background: (i < step || (allFilled && i === step)) ? color : 'var(--surface)',
+              border: `2px solid ${i <= step ? color : 'var(--border)'}` }} />
+          </Fragment>
+        ))}
+      </span>
+      <span style={{ fontSize: 'var(--fs-xs)', color: tone ? `var(--${tone})` : 'var(--text-dim)' }}>{label}</span>
+    </div>
+  );
+}
+
+// F3 详情抽屉时间线：收样→提取→PCR→测序→结果。数据来自当前草稿（改了表单未保存时实时预览）。
+// 收样 = 卡片回收日期（散样显示「散样 / 未知」）；各阶段有日期显示日期，没有显示「未记录日期」（历史样品日期可空）。
+// 历史样品推算：结果已出但该阶段没补过状态 → 显示「完成（历史）」，与列表进度一致；不是库里真写了完成。
+function StageTimeline({ d }: { d: any }) {
+  const card = d.card || null;
+  const geno = String(d.genotype || '').split(/[,，、]/).map((x: string) => x.trim()).filter(Boolean);
+  const hasResult = RESULT_DONE.includes(String(d.result_status || ''));
+  const stageNode = (label: string, st: string | undefined, date: string | null, op?: string) => {
+    const s0 = st || '未开始';
+    const derived = hasResult && s0 === '未开始';
+    return {
+      label, pill: derived ? '完成（历史）' : s0, tone: derived ? 'ok' : (STAGE_TONE[s0] ?? ''),
+      line: [date || '未记录日期（可后补）', op ? `操作人 ${op}` : ''].filter(Boolean).join(' · '),
+    };
+  };
+  const nodes = [
+    { label: '收样', pill: card?.return_date || (card ? '未记录日期' : '散样 / 未知'), tone: card?.return_date ? 'ok' : '', line: card ? `卡片 ${card.card_no}` : '样品不挂卡片（散样）或来源未知' },
+    stageNode('提取', d.extract_status, d.extract_date, d.extract_operator),
+    stageNode('PCR', d.pcr_status, d.pcr_date),
+    stageNode('测序', d.seq_status, d.seq_date),
+    { label: '结果', pill: d.result_status || '未结果', tone: RESULT_TONE[d.result_status || ''] ?? '', line: geno.length ? `基因型：${geno.join('、')}` : '尚无基因型记录' },
+  ];
+  return (
+    <div style={{ position: 'relative', paddingLeft: 26, marginTop: 6 }}>
+      <div style={{ position: 'absolute', left: 5, top: 10, bottom: 14, width: 2, background: 'var(--border)', borderRadius: 2 }} />
+      {nodes.map(n => (
+        <div key={n.label} style={{ position: 'relative', padding: '0 0 var(--sp-3)' }}>
+          <span aria-hidden style={{ position: 'absolute', left: -27, top: 5, width: 10, height: 10, borderRadius: '50%', background: n.tone ? `var(--${n.tone})` : 'var(--surface)', border: `2px solid ${n.tone ? `var(--${n.tone})` : 'var(--border)'}`, boxSizing: 'border-box' }} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span className="label">{n.label}</span>
+            <span className={`pill ${n.tone}`}>{n.pill}</span>
+          </div>
+          <div className="muted num" style={{ fontSize: 'var(--fs-xs)', marginTop: 2 }}>{n.line}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export default function Samples() {
   const [rows, setRows] = useState<any[]>([]);
@@ -31,12 +111,18 @@ export default function Samples() {
   const [isoMatches, setIsoMatches] = useState<any[]>([]);
   const [isoBusy, setIsoBusy] = useState(false);
   const [isoLabel, setIsoLabel] = useState('');
+  // F3 批量阶段更新：列表勾选 + 批量条（阶段/状态/业务日期/操作人）
+  const [checked, setChecked] = useState<any[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [bs, setBs] = useState<any>({ stage: 'extract', status: '完成', date: today(), operator: '' });
 
-  async function load() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); }
+  async function load() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); setChecked([]); }
   async function loadCards() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: 200, offset: 0 })); setCardRows(r.rows); }
   useEffect(() => { load(); }, [page, filters]);
   useEffect(() => { if (view === 'card') loadCards(); }, [view, filters]);
   useEffect(() => { (async () => { const [country, host, result_status] = await Promise.all([api('/api/dict?group=country'), api('/api/dict?group=host'), api('/api/dict?group=result_status')]); setDict({ country: country.items, host: host.items, result_status: result_status.items }); })(); }, []);
+  // 操作人默认当前登录用户（display_name，退回 username）
+  useEffect(() => { api('/api/auth/me').then((r: any) => { const n = r.user?.display_name || r.user?.username || ''; setBs((s: any) => (s.operator ? s : { ...s, operator: n })); }).catch(() => {}); }, []);
   const upd = (k: string, v: string) => { setPage(1); setFilters((s: any) => ({ ...s, [k]: v })); };
   async function exportXlsx() {
     try { await downloadFile('/api/export/samples' + qs(filters)); toast('已按当前筛选导出样品 Excel', 'ok'); }
@@ -44,6 +130,26 @@ export default function Samples() {
   }
   function applyScan(code: string) { setFilters((s: any) => ({ ...s, q: code })); setPage(1); setScan(false); }
   useUsbScan(applyScan, !scan && view !== 'map');
+
+  // F3 勾选与批量提交（勾选只对当前列表页生效；翻页/改筛选/成功后自动清空）
+  const pageIds = rows.map(r => r.id);
+  const allChecked = pageIds.length > 0 && pageIds.every(id => checked.includes(id));
+  const toggleOne = (id: any) => setChecked(s => (s.includes(id) ? s.filter(x => x !== id) : [...s, id]));
+  const toggleAll = () => setChecked(allChecked ? checked.filter(id => !pageIds.includes(id)) : [...new Set([...checked, ...pageIds])]);
+  async function submitBatch() {
+    if (!checked.length) return;
+    setBatchBusy(true);
+    try {
+      const r = await api('/api/fta/samples/batch-stage', { method: 'POST', body: JSON.stringify({
+        ids: checked, stage: bs.stage, status: bs.status, date: bs.date || null,
+        operator: bs.stage === 'extract' ? (String(bs.operator || '').trim() || null) : null, // pcr/seq 不记操作人
+      }) });
+      toast(`已更新 ${r.updated} 个样品`, 'ok');
+      setChecked([]);
+      load(); if (view === 'card') loadCards();
+    } catch (e: any) { toast(e.message || '批量更新失败', 'danger'); }
+    finally { setBatchBusy(false); }
+  }
 
   // 位置树扁平化（设备 / 盒 / 孔位，最多 3 层）
   async function flatLocsDeep() {
@@ -122,23 +228,79 @@ export default function Samples() {
       </div>
 
       {view === 'list' && <>
+        {checked.length > 0 && (
+          <div className="card card-pad" style={{ marginBottom: 'var(--sp-4)', borderLeft: '3px solid var(--accent)' }}>
+            <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap', marginBottom: 'var(--sp-3)' }}>
+              <b>批量更新 {checked.length} 个样品</b>
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>勾选只对当前列表页生效；翻页、改筛选或更新成功后自动清空。</span>
+            </div>
+            <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+              <div className="field" style={{ minWidth: 200 }}>
+                <span className="label">阶段</span>
+                <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-pill)', overflow: 'hidden', background: 'var(--surface)' }}>
+                  {BATCH_STAGES.map(([v, label]) => (
+                    <button key={v} type="button" onClick={() => setBs((s: any) => ({ ...s, stage: v }))}
+                      style={{ font: 'inherit', fontSize: 'var(--fs-sm)', cursor: 'pointer', padding: '7px 14px', border: 'none', background: bs.stage === v ? 'var(--accent)' : 'transparent', color: bs.stage === v ? 'var(--accent-contrast)' : 'var(--text-dim)' }}>{label}</button>
+                  ))}
+                </div>
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>要更新哪个实验环节：提取 DNA / PCR 扩增 / 送测序。</span>
+              </div>
+              <div className="field" style={{ minWidth: 170 }}>
+                <span className="label">状态</span>
+                <select className="select" value={bs.status} onChange={e => setBs((s: any) => ({ ...s, status: e.target.value }))}>
+                  {BATCH_STATUSES.map(x => <option key={x} value={x}>{x}</option>)}
+                </select>
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>把勾选样品的这一环节统一改成该状态。</span>
+              </div>
+              <div className="field" style={{ minWidth: 230 }}>
+                <span className="label">业务日期</span>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <input className="input" type="date" value={bs.date} onChange={e => setBs((s: any) => ({ ...s, date: e.target.value }))} />
+                  {bs.date && <button type="button" className="btn btn-ghost btn-sm" title="各样品已有的日期保持不变" onClick={() => setBs((s: any) => ({ ...s, date: '' }))}>清空</button>}
+                </div>
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>做实验那天的日期，可以事后补填；清空则只改状态、不动日期（操作人也一并跳过）。</span>
+              </div>
+              {bs.stage === 'extract' ? (
+                <div className="field" style={{ minWidth: 200 }}>
+                  <span className="label">操作人</span>
+                  <input className="input" value={bs.operator} placeholder="谁做的实验" onChange={e => setBs((s: any) => ({ ...s, operator: e.target.value }))} />
+                  <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>默认是你自己，可改可留空；PCR / 测序阶段不记操作人。</span>
+                </div>
+              ) : (
+                <div className="field" style={{ minWidth: 200 }}>
+                  <span className="label">操作人</span>
+                  <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>该阶段不记操作人。</span>
+                  <span />
+                </div>
+              )}
+              <div style={{ marginLeft: 'auto', alignSelf: 'flex-end' }}>
+                <button className="btn btn-primary" onClick={submitBatch} disabled={batchBusy}>{batchBusy ? '更新中…' : `更新 ${checked.length} 个样品`}</button>
+              </div>
+            </div>
+          </div>
+        )}
         <div className="card" style={{ overflow: 'auto' }}>
           <table className="table">
-            <thead><tr><th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>基因型</th><th>结果</th></tr></thead>
+            <thead><tr>
+              <th style={{ width: 36 }}><input type="checkbox" style={{ accentColor: 'var(--accent)', cursor: 'pointer' }} checked={allChecked} onChange={toggleAll} title="全选 / 取消本页" /></th>
+              <th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>进度</th><th>基因型</th><th>结果</th>
+            </tr></thead>
             <tbody>
               {rows.map(s => (
                 <tr key={s.id} style={{ cursor: 'pointer' }} onClick={() => open(s)}>
+                  <td onClick={e => e.stopPropagation()}><input type="checkbox" style={{ accentColor: 'var(--accent)', cursor: 'pointer' }} checked={checked.includes(s.id)} onChange={() => toggleOne(s.id)} title="勾选后可批量更新该样品" /></td>
                   <td className="mono">{s.sample_no}</td>
                   <td className="mono">{s.country}</td>
                   <td>{s.host || '—'}</td>
                   <td>{s.variety || '—'}</td>
                   <td>{s.sampler || '—'}</td>
                   <td className="num">{[s.collect_year, s.collect_month, s.collect_day].filter(Boolean).join('-') || '—'}</td>
+                  <td><StageProgress s={s} /></td>
                   <td><Genes j={s.genotype_json} /></td>
                   <td><StatusPill status={s.result_status} /></td>
                 </tr>
               ))}
-              {rows.length === 0 && <tr><td colSpan={8}><EmptyState icon={<FlaskConical size={20} />} title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
+              {rows.length === 0 && <tr><td colSpan={10}><EmptyState icon={<FlaskConical size={20} />} title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
             </tbody>
           </table>
         </div>
@@ -182,6 +344,11 @@ export default function Samples() {
         footer={<><button className="btn btn-ghost" onClick={() => setSel(null)}>关闭</button><button className="btn btn-primary" onClick={save}>保存补录</button></>}>
         {sel && (
           <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+            <div>
+              <span className="label">流程时间线</span>
+              <span className="muted" style={{ display: 'block', fontSize: 'var(--fs-xs)', lineHeight: 1.5, margin: '2px 0 4px' }}>收样→提取→PCR→测序→结果，按业务日期回看；收样日期来自卡片回收登记，其余环节在下方补录后点「保存补录」。</span>
+              <StageTimeline d={draft} />
+            </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <div className="field"><span className="label">基因型（逗号分隔，可多值）</span><input className="input mono" value={draft.genotype} onChange={e => d('genotype', e.target.value)} /></div>
               <div className="field"><span className="label">结果状态</span>

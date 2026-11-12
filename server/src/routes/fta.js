@@ -96,7 +96,14 @@ export default async function ftaRoutes(fastify) {
   });
   fastify.get('/api/fta/samples/:id', { preHandler: [authMiddleware] }, async (req, reply) => {
     const row = get('SELECT * FROM fta_sample WHERE id=?', [req.params.id]);
-    if (!row) return reply.status(404).send({ error: '未找到' }); return row;
+    if (!row) return reply.status(404).send({ error: '未找到' });
+    // F3 时间线：样品挂卡时带回卡号与卡片回收日期（「收样」一环）；散样 card=null
+    let card = null;
+    if (row.card_id) {
+      const c = get('SELECT card_no, return_date FROM fta_card WHERE id=?', [row.card_id]);
+      if (c) card = { card_no: c.card_no, return_date: c.return_date };
+    }
+    return { ...row, card };
   });
   fastify.post('/api/fta/samples', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const s = normalizeSample(req.body); const id = uuid();
@@ -112,6 +119,47 @@ export default async function ftaRoutes(fastify) {
     if (cols.length) run(`UPDATE fta_sample SET ${cols.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
     writeAudit({ table: 'fta_sample', recordId: req.params.id, action: 'UPDATE', req, after: body });
     return { sample: get('SELECT * FROM fta_sample WHERE id=?', [req.params.id]) };
+  });
+
+  // ---- F3 阶段流转：批量阶段更新（轻量列，不建流转表）----
+  // 阶段 → 列名固定白名单（列名不进 SQL 拼接的动态面）；pcr/seq 无操作人列，忽略传入的 operator
+  const STAGE_COLS = {
+    extract: { status: 'extract_status', date: 'extract_date', operator: 'extract_operator' },
+    pcr: { status: 'pcr_status', date: 'pcr_date' },
+    seq: { status: 'seq_status', date: 'seq_date' },
+  };
+  fastify.post('/api/fta/samples/batch-stage', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const b = req.body || {};
+    // ids：非空数组，去重（元素逐个转字符串，空值剔除），上限 500
+    if (!Array.isArray(b.ids) || b.ids.length === 0) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+    const ids = [...new Set(b.ids.map((x) => String(x ?? '').trim()).filter(Boolean))];
+    if (!ids.length) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+    if (ids.length > 500) return reply.status(400).send({ error: '一次最多批量更新 500 个样品' });
+    const cols = STAGE_COLS[b.stage];
+    if (!cols) return reply.status(400).send({ error: 'stage 只能是 extract（提取）/pcr/seq' });
+    const status = String(b.status ?? '').trim();
+    if (!status || status.length > 20) return reply.status(400).send({ error: '状态必填且不超过 20 个字符' });
+    // 业务日期：可空=只改状态（该阶段日期列保持原值，操作人也一并跳过）
+    const date = b.date == null || b.date === '' ? null : String(b.date);
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return reply.status(400).send({ error: '日期格式须为 YYYY-MM-DD（如 2026-11-12）' });
+    const operator = String(b.operator ?? '').trim();
+    if (operator.length > 50) return reply.status(400).send({ error: '操作人不超过 50 个字符' });
+    const setPairs = [[cols.status, status]];
+    if (date) {
+      setPairs.push([cols.date, date]);
+      if (cols.operator) setPairs.push([cols.operator, operator || null]);
+    }
+    const setSql = setPairs.map(([c]) => `${c}=?`).join(', ');
+    const setVals = setPairs.map(([, v]) => v);
+    let updated = 0;
+    tx((h) => {
+      for (const id of ids) {
+        const r = h.run(`UPDATE fta_sample SET ${setSql}, updated_at=datetime('now') WHERE id=?`, [...setVals, id]);
+        updated += r.changes || 0;
+      }
+    });
+    writeAudit({ table: 'fta_sample', recordId: `batch-stage:${b.stage}`, action: 'BATCH_STAGE', req, after: { ids, stage: b.stage, status, date, operator: cols.operator ? operator : undefined, updated } });
+    return { updated, ids };
   });
 
   // ---- F1 编号引擎：预览（不落库）+ 收样登记 ----

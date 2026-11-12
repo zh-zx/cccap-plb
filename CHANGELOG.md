@@ -16,6 +16,22 @@
 
 ---
 
+## [1.7.0] - 2026-11-12
+### 新增 Added: FTA 阶段流转 + 样品时间线（FTA 卡工作流升级 F3）
+- **批量阶段更新接口** `POST /api/fta/samples/batch-stage`（`server/src/routes/fta.js`，editor/admin）：body `{ ids: string[], stage: 'extract'|'pcr'|'seq', status, date?, operator? }`。校验：ids 非空数组（去重、去空、≤500）、stage 只能是 extract（提取）/pcr/seq、status 必填 ≤20 字符、date 须 `YYYY-MM-DD`（可空）、operator ≤50 字符；400 均中文报错。阶段→列映射走固定白名单（extract→`extract_status/date/operator`，pcr→`pcr_status/date`，seq→`seq_status/date`，**pcr/seq 无操作人列，传入 operator 忽略**，不建新列）。`tx()` 事务内逐 id `UPDATE fta_sample`（date 为 null 时只更新状态列——该阶段日期列与操作人列保持原值；status 恒更新；`updated_at` 刷新），`updated` 取各语句 changes 之和；写一条审计 `fta_sample / batch-stage:<stage> / BATCH_STAGE`（pcr/seq 的 after 不含 operator 字段）。响应 `{ updated, ids }`。
+- **样品详情接口增强** `GET /api/fta/samples/:id`：样品挂卡时 JOIN `fta_card` 带回 `card: { card_no, return_date } | null`（散样 null）——供时间线「收样」一环取卡片回收日期；原行字段原样展开，现有调用方（Samples 抽屉、Isolates 来源样品、既有测试）不受影响。
+- **前端样品列表**（`client/src/pages/fta/Samples.tsx`）：①每行新增单一「进度」列——四个节点（提取→PCR→测序→结果）小圆点连线 + 中文文字（已出结果/已到 PCR/待出结果/提取失败/进行中/未开始），**推算规则**：结果已出（成功/Failed/存疑）=已出结果（四点全绿）；某阶段进行中/失败=停在该步（黄/红）；否则=最远已完成阶段的下一步；全空=未开始——历史老样品没补过阶段状态、日期全空也能由结果正确显示走到哪一步（用户反馈修订：不要三个独立状态胶囊，要一眼看到进行到哪步；日期非必填，系统不强制时间）；②列表加复选框（表头全选/取消本页，翻页/改筛选自动清空勾选），选中 >0 时顶部出现批量更新条——阶段三段单选、状态下拉（未开始/进行中/完成）、业务日期（默认今天、可改、可「清空」=只改状态不动日期）、操作人（默认当前登录用户 display_name，可改可空；PCR/测序阶段隐藏输入框并注明「该阶段不记操作人」），提交调批量接口，成功 toast「已更新 N 个样品」并刷新列表；批量条每个控件带一行白话说明（零基础红线）。
+- **样品详情抽屉时间线**：五阶段竖向时间线（收样→提取→PCR→测序→结果）置于抽屉顶部，绑定当前草稿实时预览——收样=卡片 return_date（散样显示「散样 / 未知」，有卡无日期显示「未记录日期」）并附卡号；提取=日期+操作人+状态；PCR/测序=日期+状态；结果=result_status（成功绿/Failed 红/存疑 warn/未结果灰）+ 基因型。与列表同一推算：历史样品结果已出但阶段未补状态 → 该阶段显示「完成（历史）」（仅显示推算，不写库）；无日期显示「未记录日期（可后补）」；颜色全部走 theme.css 令牌（`--ok/--warn/--danger/--border` 等），不硬编码。
+- 测试 `server/test/fta-batch-stage.test.js`（新，5 例）：extract 批量 3 样品三列齐写逐样品回读、pcr/seq 映射与 operator 忽略、审计三条齐查（含 pcr 不记 operator）、date 为 null 日期与操作人列保持原值（空串等价 null）、非法 stage/空 ids/>500/坏日期/超长状态 400、ids 自动去重、operator 与 viewer 均 403、GET samples/:id 挂卡返回 card 而散样 card=null。版本号 `client/src/version.ts` / `client/package.json` → 1.7.0；`server npm test` 82 例全过（原 77 + 新增 5）、`npm run build` 与 `npx tsc --noEmit` 通过。
+
+### 变更 Changed: 样品列表表格由 8 列增至 10 列（复选框列 + 阶段徽标列），空态 colSpan 同步调整
+
+### 修复 Fixed: 无
+
+### 待办 TODO: F4 SSR 结果 xlsx 自动导入 → F5 DNA 96 孔盒 → F6 送测批次 + 结果文件 → F7 归档盒可视化 → F8 库存采购统计，见 `docs/plans/2026-11-11-FTA工作流升级-F1-F8.md`
+
+---
+
 ## [1.6.0] - 2026-11-12
 ### 新增 Added: FTA 采样信息表导入（AsiaBlight Sampling Form，FTA 卡工作流升级 F2）
 - **解析服务** `server/src/services/fta-sampling-import.js`（新）：`parseWorkbook` 稀疏取格解析（只遍历 worksheet 实际存在的 cell，泰国表拖满 104 万格式化空行天然过滤）→ 按内容定位「FTA Card No.」列名行 → 跳过类型串行（integer/text/string[100]…，仅一次）与 example 示例行（不丹式文件无 example 行也正确）；cell 原值类型保留（数字不转字符串，整行存档无损）。`detectIdentity` 身份检测：逐列把非空值经 `normalizeNo` 归一后与系统样品号/卡号集合比对，命中比例 ≥60% 认定；**卡号=该卡首样品号（存量惯例）导致样品号列里的卡首号同时命中两集合**——列内存在「只中样品号」的值判样品号直配，全部命中值同时是卡号判按卡对齐（整卡下发）；表内卡号是纯序号（1,2,3…）或 10 位时间戳（不丹式）时命中 0 → 判 needs_prep **不猜**。
