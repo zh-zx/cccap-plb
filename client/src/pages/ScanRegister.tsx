@@ -25,12 +25,12 @@ export default function ScanRegister({ user }: { user?: any }) {
   const [tube, setTube] = useState<any>({ date: today(), storage_node_id: '' });
   const [submitting, setSubmitting] = useState(false);
 
-  async function flatLocs() {
-    const roots = (await api('/api/locations?root=1')).rows;
+  async function flatLocs() { // 菌管挂载选择器：只要菌域设备，与 FTA DNA 域分开
+    const roots = (await api('/api/locations?root=1&domain=isolate')).rows;
     const out: any[] = [];
     for (const r of roots) {
       out.push({ id: r.id, label: `${r.name}` });
-      const kids = (await api('/api/locations?parent=' + r.id)).rows;
+      const kids = (await api('/api/locations?parent=' + r.id + '&domain=isolate')).rows;
       for (const k of kids) out.push({ id: k.id, label: `${r.name} / ${k.name}` });
     }
     setLocs(out);

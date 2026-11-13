@@ -16,6 +16,30 @@
 
 ---
 
+## [1.15.0] - 2026-11-13
+### 新增 Added: 真实使用反馈整改 B/C/D 三项（收样台账 + 样品筛选增强 + 存储分域）
+- **C 收样台账（用户反馈①⑤：登记结果要有台账可看、登记后跳台账）**：
+  - 后端 `GET /api/fta/ledger`（新）：行 = 一次回收流水 `fta_return`，相关子查询聚合卡数/样品数/编号段（MIN/MAX card_no）/已补采样数（host 非空）；支持 q（寄件人/快递单号/国家/备注模糊）+ country/year（`return_year`，登记时写入）筛选，按回收日期倒序。
+  - 后端 `PUT /api/fta/returns/:id`（新，canEdit）：白名单 8 字段（return_date/sender/quantity/country/province/courier/tracking_no/note）；quantity 须为 ≥0 数字；白名单外（batch_id/return_year/created_by 等派生与系统列）传入即忽略；404 先查；writeAudit UPDATE。
+  - 前端 `Ledger.tsx`（新）：筛选行（搜索/国家/年份下拉，年份选项取自无筛选数据去重不缩水）+ 表格（回收日期/年份/国家/卡数/样品数/编号段/已补采样/寄件人/快递/操作）；「查看样品」跳样品管理并预填国家/年份；「编辑」弹层 8 字段全带白话说明；空态引导去收样登记；「去补采样信息」快捷入口。
+  - `RegistryNew.tsx` 改双视图（收样登记 / 收样台账，页签白话 title）；登记成功页改两按钮：「查看收样台账」（页内切台账）+「去样品管理」（带国家/年份 hash 预填）。
+- **B 样品筛选增强（用户反馈③：进度可筛、样品信息可看）**：
+  - 后端 `GET /api/fta/samples` 新增 `progress` 筛选（7 档白名单，非法值忽略不炸列表）与 `year` 筛选（按所属卡 `sample_year`，散样不命中=预期行为）；响应新增 `progress_counts`（7 档齐全含 0，受除 progress 外全部筛选影响）与 `year_options`（全表去重降序，不随筛选缩水）。进度推算 SQL CASE 与前端 StageProgress 语义逐条对齐：结果已出(成功/Failed/存疑) > 任一阶段失败 > 任一进行中 > seq/pcr/extract 完成的下一档 > 未开始。
+  - 前端 `Samples.tsx`：筛选区加「进度」下拉（7 档全显带计数，title 白话）与「样品年份」下拉；行尾加「详情」操作按钮（行为与行点击一致，方便不习惯整行点击的用户）；挂载与 hashchange 监听读 `#/fta?tab=samples&country=..&year=..` 预填筛选（台账「查看样品」与登记成功页跳转闭环）。
+- **D 存储分域（用户反馈④：FTA 卡 DNA 与晚疫病菌的保存位置/设备分开）**：
+  - 后端：`storage_node` 加 `domain` 列（`isolate`=菌域 / `fta_dna`=FTA DNA 域；存量节点幂等补齐全部归菌域——FTA DNA 孔位 0 使用，用户裁决存量归菌域）；新建设备/盒白名单校验 + 子节点强制继承上级域（显式不同 400）、跨域移动 400、上级不存在 400（原静默建孤儿）；`/api/locations`（root/全量）、`/api/locations/grid`、`/api/storage/overview` 支持 `?domain=` 过滤（白名单外忽略=全部，兼容旧调用）；grid 的 tiles/node 载荷带 `domain` 字段（前端域标签依赖）。
+  - 前端 `Locations.tsx`：域切换 tabs（菌域（晚疫病菌）/FTA DNA 域/全部，默认菌域）+ 固定白话说明行；根列表/移动目标/新建带域；面包屑与瓦片显示域标签 pill。
+  - 菌管选择器（`Isolates.tsx` / `BatchRecord.tsx` / `ScanRegister.tsx`）一律追加 `domain=isolate`，确保菌株侧只见到菌域设备；FTA 样品页 DNA 选择器只列 `fta_dna` 域设备。
+- 测试：`server/test/fta-ledger.test.js`（新，6 例：progress 逐档筛选/7 档计数/受其他筛选影响、year JOIN/散样不命中、ledger 聚合与筛选、PUT returns 权限/白名单/404/审计、domain 全场景含重跑迁移验证存量 NULL→isolate）；真实库副本端到端 40 项断言全过（含用户今日真实登记的 7 批回收流水聚合核对）；npm test 140/140、前端 build+tsc 零错误。
+
+### 变更 Changed: 前端版本号三处同步 1.15.0；「收样登记」页签内含登记+台账双视图（页签 id 不变、深链兼容）
+
+### 修复 Fixed: `GET /api/fta/samples` 漏实现 `year_options`（前端年份下拉空）——首轮验证发现，补齐
+
+### 待办 TODO: 待用户裁决两处：①DNA 入盒选盒清单（`GET /api/fta/dna-boxes`）目前不按 domain 过滤（现有测试的盒均菌域，过滤会挂）——是否只列 fta_dna 域盒；②PUT returns 白名单不含 return_year，改 return_date 跨年时不自动同步 return_year（台账 year 筛选口径以登记时写入为准）
+
+---
+
 ## [1.14.0] - 2026-11-13
 ### 新增 Added: 国家码统一 ISO 3166-1 alpha-2（2 位字母）——真实使用反馈整改 A 项
 - **入口防线**：`server/src/routes/fta.js` `validateRegistry()` 加 2 位字母校验（`/^[A-Z]{2}$/`），3 位码报错「国家码必须是 2 位字母（ISO 3166-1 alpha-2，如 ID、TH、CN）」；preview 与 POST `/api/fta/registries` 共用同一校验点，一处覆盖两路。

@@ -56,15 +56,15 @@ export default function BatchRecord() {
     return () => window.removeEventListener('hashchange', h);
   }, []);
 
-  // 转冻存管时才需要“目标冻存盒”：设备 → 子盒 拉平
+  // 转冻存管时才需要“目标冻存盒”：设备 → 子盒 拉平（只取菌域——菌管归菌域，与 FTA DNA 域分开）
   useEffect(() => {
     if (opType !== 'tube' || boxes.length) return;
     (async () => {
       try {
-        const roots = (await api<{ rows: any[] }>('/api/locations?root=1')).rows || [];
+        const roots = (await api<{ rows: any[] }>('/api/locations?root=1&domain=isolate')).rows || [];
         const out: BoxOption[] = [];
         for (const r of roots) {
-          const kids = (await api<{ rows: any[] }>('/api/locations?parent=' + r.id)).rows || [];
+          const kids = (await api<{ rows: any[] }>('/api/locations?parent=' + r.id + '&domain=isolate')).rows || [];
           for (const k of kids) out.push({ id: k.id, label: `${r.name} / ${k.name}` });
         }
         setBoxes(out);

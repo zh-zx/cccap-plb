@@ -204,6 +204,10 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_purchase_card_type ON fta_purchase(card_type);
     CREATE INDEX IF NOT EXISTS idx_loss_card_type ON fta_loss(card_type);
   `);
+  // 存储树分域：菌域(isolate) 与 FTA DNA 域(fta_dna) 分开互不混用；子节点强制继承上级 domain。
+  // 存量树全部归菌域——FTA DNA 此前孔位 0 使用，用户已裁决存量归菌域（UPDATE 只补 NULL，幂等）。
+  try { db.exec('ALTER TABLE storage_node ADD COLUMN domain TEXT'); } catch (e) { /* 已存在 */ }
+  run("UPDATE storage_node SET domain='isolate' WHERE domain IS NULL");
   cleanTrailingWs(); // 脏编号清洗必须在计数器播种之前（播种按清洗后的值解析）
   seedCounters();
   seedLabelPresets();

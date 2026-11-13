@@ -7,15 +7,21 @@ import { ftaBySlot } from '../services/fta-dna.js';
 const uuid = () => crypto.randomUUID();
 function safeMeta(s){ try { return JSON.parse(s) || {}; } catch { return {}; } }
 
+// 存储树分域：'isolate'=菌域（默认），'fta_dna'=FTA DNA 域，互不混用。
+// 子节点强制继承上级 domain；domain 一经建好不可直接改（PATCH 白名单不含 domain），建错删了重建。
+const DOMAINS = ['isolate', 'fta_dna'];
+
 // 幂等补齐冻存盒孔位：按 rows×cols 生成 A1.. 名称；已存在的名字跳过；不删除任何孔位（含带管的）。
+// 新生成的孔位继承盒的 domain（存量盒 domain 为 NULL 时按菌域处理）。
 function ensureSlots(boxId, rows, cols) {
   const existing = new Set(all('SELECT name FROM storage_node WHERE parent_id=?', [boxId]).map(r => r.name));
+  const boxDomain = (get('SELECT domain FROM storage_node WHERE id=?', [boxId]) || {}).domain || 'isolate';
   let n = 0;
   const R = Math.min(26, Math.max(0, +rows || 0)), C = Math.min(60, Math.max(0, +cols || 0));
   for (let r = 0; r < R; r++) for (let c = 1; c <= C; c++) {
     const nm = `${String.fromCharCode(65 + r)}${c}`;
     if (existing.has(nm)) continue;
-    run('INSERT INTO storage_node (id,parent_id,kind,name) VALUES (?,?,?,?)', [uuid(), boxId, 'slot', nm]);
+    run('INSERT INTO storage_node (id,parent_id,kind,name,domain) VALUES (?,?,?,?,?)', [uuid(), boxId, 'slot', nm, boxDomain]);
     n++;
   }
   return n;
@@ -50,22 +56,37 @@ function tileCounts(node) {
 }
 
 export default async function locationsRoutes(fastify) {
+  // 树/列表：?domain= 只认白名单值（isolate/fta_dna），其余忽略=全部（兼容所有现有调用）。
+  // root=1 过滤顶层根；parent= 查子节点随父自然跟随（domain 继承自父），不再重复过滤。
   fastify.get('/api/locations', { preHandler: [authMiddleware] }, async (req) => {
-    const { parent, root } = req.query;
-    if (root) return { rows: all('SELECT * FROM storage_node WHERE parent_id IS NULL ORDER BY kind, name') };
+    const { parent, root, domain } = req.query;
+    const dom = DOMAINS.includes(domain) ? domain : null;
+    if (root) {
+      const params = [];
+      let sql = 'SELECT * FROM storage_node WHERE parent_id IS NULL';
+      if (dom) { sql += ' AND domain=?'; params.push(dom); }
+      return { rows: all(sql + ' ORDER BY kind, name', params) };
+    }
     if (parent) return { rows: all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY name', [parent]) };
-    return { rows: all('SELECT * FROM storage_node ORDER BY name LIMIT 500') };
+    const params = [];
+    let sql = 'SELECT * FROM storage_node';
+    if (dom) { sql += ' WHERE domain=?'; params.push(dom); }
+    return { rows: all(sql + ' ORDER BY name LIMIT 500', params) };
   });
   fastify.get('/api/locations/:id/path', { preHandler: [authMiddleware] }, async (req) => {
     const parts = []; let cur = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
     while (cur) { parts.unshift(cur.name || cur.code); cur = cur.parent_id ? get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]) : null; }
     return { path: parts.join(' / ') };
   });
-  // 顶层设备（根）作为瓦片
-  fastify.get('/api/locations/grid', { preHandler: [authMiddleware] }, async () => {
-    const devices = all('SELECT * FROM storage_node WHERE parent_id IS NULL ORDER BY kind, name');
+  // 顶层设备（根）作为瓦片；?domain= 过滤（节点内子接口 /:id/grid、/:id/path 不需要 domain——节点本身已定位）
+  fastify.get('/api/locations/grid', { preHandler: [authMiddleware] }, async (req) => {
+    const dom = DOMAINS.includes(req.query.domain) ? req.query.domain : null;
+    const params = [];
+    let sql = 'SELECT * FROM storage_node WHERE parent_id IS NULL';
+    if (dom) { sql += ' AND domain=?'; params.push(dom); }
+    const devices = all(sql + ' ORDER BY kind, name', params);
     return { node: null, view: 'tiles', childKind: 'device',
-      tiles: devices.map(d => ({ id: d.id, kind: d.kind, name: d.name, code: d.code, meta: safeMeta(d.meta_json) })) };
+      tiles: devices.map(d => ({ id: d.id, kind: d.kind, name: d.name, code: d.code, meta: safeMeta(d.meta_json), domain: d.domain })) };
   });
   // 某个节点的网格：box→孔位格(带占用/逾期)；device/其它→子节点瓦片
   fastify.get('/api/locations/:id/grid', { preHandler: [authMiddleware] }, async (req, reply) => {
@@ -91,29 +112,40 @@ export default async function locationsRoutes(fastify) {
         return { slotId: s.id, name: s.name, code: s.code, occupancy: occ };
       });
       const meta = safeMeta(node.meta_json);
-      return { node: { id: node.id, name: node.name, kind: 'box' }, view: 'cells', rows: meta.rows || null, cols: meta.cols || null, cells };
+      return { node: { id: node.id, name: node.name, kind: 'box', domain: node.domain }, view: 'cells', rows: meta.rows || null, cols: meta.cols || null, cells };
     }
     const kids = all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY kind, name', [node.id]);
     const tiles = kids.map(k => {
       const { occupied, total } = tileCounts(k);
-      return { id: k.id, kind: k.kind, name: k.name, code: k.code, occupied, total, meta: safeMeta(k.meta_json) };
+      return { id: k.id, kind: k.kind, name: k.name, code: k.code, occupied, total, meta: safeMeta(k.meta_json), domain: k.domain };
     });
     const childKind = kids[0]?.kind || null;
-    return { node: { id: node.id, name: node.name, kind: node.kind }, view: 'tiles', childKind, tiles };
+    return { node: { id: node.id, name: node.name, kind: node.kind, domain: node.domain }, view: 'tiles', childKind, tiles };
   });
-  fastify.post('/api/locations', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+  fastify.post('/api/locations', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const d = req.body; const id = uuid(); const kind = d.kind || 'device';
-    run('INSERT INTO storage_node (id,parent_id,kind,code,name,meta_json) VALUES (?,?,?,?,?,?)',
-      [id, d.parent_id || null, kind, d.code || null, d.name || d.code || '', d.meta ? JSON.stringify(d.meta) : null]);
+    // 分域：白名单校验；未传默认 isolate；有 parent 时强制继承 parent 的 domain（显式传不同值 → 400）
+    const requestedDomain = d.domain == null || String(d.domain).trim() === '' ? null : String(d.domain).trim();
+    if (requestedDomain && !DOMAINS.includes(requestedDomain)) return reply.status(400).send({ error: '归属域只能是 isolate（菌域）或 fta_dna（FTA DNA 域）' });
+    let parentNode = null;
+    if (d.parent_id) {
+      parentNode = get('SELECT * FROM storage_node WHERE id=?', [d.parent_id]);
+      if (!parentNode) return reply.status(400).send({ error: '上级位置不存在' });
+    }
+    const parentDomain = parentNode ? (parentNode.domain || 'isolate') : null;
+    if (parentNode && requestedDomain && requestedDomain !== parentDomain) return reply.status(400).send({ error: '子节点归属域必须与上级一致' });
+    const domain = parentNode ? parentDomain : (requestedDomain || 'isolate');
+    run('INSERT INTO storage_node (id,parent_id,kind,code,name,meta_json,domain) VALUES (?,?,?,?,?,?,?)',
+      [id, d.parent_id || null, kind, d.code || null, d.name || d.code || '', d.meta ? JSON.stringify(d.meta) : null, domain]);
     let generated = 0;
-    if (kind === 'box' && d.meta && d.meta.rows && d.meta.cols) {   // 建盒带行列 → 自动生成 A1.. 孔位
+    if (kind === 'box' && d.meta && d.meta.rows && d.meta.cols) {   // 建盒带行列 → 自动生成 A1.. 孔位（孔位继承盒的 domain）
       const rows = Math.min(26, +d.meta.rows), cols = Math.min(60, +d.meta.cols);
       for (let r = 0; r < rows; r++) for (let c = 1; c <= cols; c++) {
-        run('INSERT INTO storage_node (id,parent_id,kind,name) VALUES (?,?,?,?)', [uuid(), id, 'slot', `${String.fromCharCode(65 + r)}${c}`]);
+        run('INSERT INTO storage_node (id,parent_id,kind,name,domain) VALUES (?,?,?,?,?)', [uuid(), id, 'slot', `${String.fromCharCode(65 + r)}${c}`, domain]);
         generated++;
       }
     }
-    return { id, generated };
+    return { id, generated, domain };
   });
   // 更新节点：名称/编码/元数据/父节点（移动）；盒改行列或显式 generate_slots 时幂等补齐孔位。
   fastify.patch('/api/locations/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
@@ -124,7 +156,8 @@ export default async function locationsRoutes(fastify) {
     let meta = prevMeta;
     const metaGiven = d.meta && typeof d.meta === 'object';
     if (metaGiven) meta = { ...prevMeta, ...d.meta };
-    // 父节点（移动）
+    // 父节点（移动）。domain 不在白名单（不允许直接改 domain，建错了删了重建）；
+    // 跨域移动拒绝：新 parent 的 domain 必须与本节点一致。
     let parent = node.parent_id;
     if ('parent_id' in d) {
       const target = d.parent_id || null;
@@ -132,6 +165,8 @@ export default async function locationsRoutes(fastify) {
       else {
         if (!get('SELECT 1 FROM storage_node WHERE id=?', [target])) return reply.status(400).send({ error: '目标位置不存在' });
         if (target === node.id || isDescendant(node.id, target)) return reply.status(400).send({ error: '不能移动到自身或其下级' });
+        const targetDomain = (get('SELECT domain FROM storage_node WHERE id=?', [target]) || {}).domain || 'isolate';
+        if ((node.domain || 'isolate') !== targetDomain) return reply.status(400).send({ error: '子节点归属域必须与上级一致' });
         parent = target;
       }
     }
@@ -148,10 +183,11 @@ export default async function locationsRoutes(fastify) {
     }
     return { success: true, generatedSlots };
   });
-  // 为设备生成层节点：count 层；双开门 → 每层左右两侧（L/R）。
+  // 为设备生成层节点：count 层；双开门 → 每层左右两侧（L/R）。层节点继承设备的 domain。
   fastify.post('/api/locations/:id/levels', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const node = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
     if (!node) return reply.status(404).send({ error: '未找到' });
+    const devDomain = node.domain || 'isolate';
     const count = Math.max(0, Math.min(100, parseInt(req.body?.count, 10) || 0));
     const doubleDoor = !!req.body?.doubleDoor;
     const existing = all("SELECT * FROM storage_node WHERE parent_id=? AND kind='level'", [node.id]);
@@ -162,8 +198,8 @@ export default async function locationsRoutes(fastify) {
         if (has(n, side)) continue;
         const name = doubleDoor ? `${n}层·${side === 'L' ? '左' : '右'}` : `${n}层`;
         const code = doubleDoor ? `${side}${n}` : `${n}F`;
-        run('INSERT INTO storage_node (id,parent_id,kind,code,name,meta_json) VALUES (?,?,?,?,?,?)',
-          [uuid(), node.id, 'level', code, name, JSON.stringify({ level: n, side })]);
+        run('INSERT INTO storage_node (id,parent_id,kind,code,name,meta_json,domain) VALUES (?,?,?,?,?,?,?)',
+          [uuid(), node.id, 'level', code, name, JSON.stringify({ level: n, side }), devDomain]);
         created++;
       }
     }

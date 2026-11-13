@@ -79,7 +79,8 @@ export default function Isolates() {
     },250);
     return ()=>clearTimeout(t);
   },[smpQuery,sel]);
-  async function flatLocs(){ const roots=(await api('/api/locations?root=1')).rows; const out:any[]=[]; for(const r of roots){ out.push({id:r.id,label:`${r.name}`}); const kids=(await api('/api/locations?parent='+r.id)).rows; for(const k of kids){ out.push({id:k.id,label:`${r.name} / ${k.name}`}); } } setLocs(out); }
+  async function flatLocs(){ // 菌管挂载选择器：只要菌域设备，与 FTA DNA 域分开
+    const roots=(await api('/api/locations?root=1&domain=isolate')).rows; const out:any[]=[]; for(const r of roots){ out.push({id:r.id,label:`${r.name}`}); const kids=(await api('/api/locations?parent='+r.id+'&domain=isolate')).rows; for(const k of kids){ out.push({id:k.id,label:`${r.name} / ${k.name}`}); } } setLocs(out); }
   async function openSubculture(){ await flatLocs(); setSc(JSON.parse(JSON.stringify(emptySc))); if(detail?.isolate?.last_activation_date) setSc((s:any)=>({...s, activation_date:new Date().toISOString().slice(0,10)})); setScOpen(true); }
   async function create(){ await api('/api/isolates',{method:'POST',body:JSON.stringify(add)}); setAddOpen(false); setAdd({...emptyIso}); setPage(1); load(); if(view==='card') loadCards(); }
   async function saveSc(){ await api(`/api/isolates/${detail.isolate.id}/subcultures`,{method:'POST',body:JSON.stringify({ ...sc, new_tube:{ ...sc.new_tube, medium:sc.medium, filled_date:sc.return_date } })}); setScOpen(false); const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); load(); if(view==='card') loadCards(); }

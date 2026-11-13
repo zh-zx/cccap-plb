@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Eye } from 'lucide-react';
 import { api, qs } from '../../api';
 import { SectionCard, toast } from '../../components/ui';
+import Ledger from './Ledger';
 
 // 收样登记（F1）：收到回寄卡片 → 系统自动按「国家-年份-序号」连续分配卡号/样品号。
 // 中国样品特例 CN-YYYY-{省码}{序号}（如 CN-2019-5320 = 云南省 20 号）。
@@ -26,6 +27,12 @@ function Field({ label, hint, children }: { label: string; hint: string; childre
 }
 
 export default function RegistryNew() {
+  // 页内双视图：收样登记（表单）/ 收样台账。深链 #/fta?tab=registry&v=ledger 时默认打开台账
+  // （FtaHub 只解析 tab 参数，v 由本组件挂载时自取，页签内部切换不写 hash 的行为不变）
+  const [view, setView] = useState<'form' | 'ledger'>(() => {
+    const i = location.hash.indexOf('?');
+    return i >= 0 && new URLSearchParams(location.hash.slice(i + 1)).get('v') === 'ledger' ? 'ledger' : 'form';
+  });
   const [form, setForm] = useState<any>(emptyForm());
   const [dict, setDict] = useState<any>({});
   const [preview, setPreview] = useState<PreviewT | null>(null);
@@ -78,7 +85,15 @@ export default function RegistryNew() {
     finally { setBusy(false); }
   }
 
-  // 成功页：列出全部新编号 + 跳样品列表
+  // 登记成功的样品目前只有编号——跳样品管理时带上本次登记的国家/样品年份预填筛选
+  function samplesLink() {
+    const p = new URLSearchParams({ tab: 'samples' });
+    if (form.country) p.set('country', String(form.country));
+    if (form.year) p.set('year', String(form.year));
+    return `#/fta?${p.toString()}`;
+  }
+
+  // 成功页：列出全部新编号 + 两个去向（收样台账 / 样品管理）
   if (result) {
     const perCard = result.sample_count_total / result.card_count;
     return (
@@ -102,8 +117,13 @@ export default function RegistryNew() {
         </div>
         <p className="muted" style={{ fontSize: 'var(--fs-sm)', margin: 'var(--sp-3) 0 0' }}>
           回收流水号 <span className="mono">{result.return_id}</span>。
-          样品目前只有编号——下一步去 <a href="#/fta?tab=samples">样品列表</a> 补充采样信息（寄主、地点、采样人等）。
+          样品目前只有编号——下一步补采样信息（寄主、地点、采样人等），可去样品管理逐个补录，或在「收样 → 采样信息」页按 Excel 批量导入。
         </p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 'var(--sp-3)' }}>
+          <button className="btn btn-primary" title="打开收样台账：这批登记会作为一行出现在台账里，可查看编号段与补采样进度"
+            onClick={() => { setResult(null); setView('ledger'); }}>查看收样台账</button>
+          <a className="btn btn-ghost" href={samplesLink()} title="打开样品列表，并按本次登记的国家 / 样品年份预填筛选">去样品管理</a>
+        </div>
       </SectionCard>
     );
   }
@@ -111,6 +131,19 @@ export default function RegistryNew() {
   const per = Number(form.sample_count) || 2;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
+      {/* 登记表单 / 收样台账 页内切换（样式与 FtaHub 组签一致，带白话 title） */}
+      <div className="tabs" role="tablist" aria-label="收样登记 / 收样台账切换">
+        <button type="button" role="tab" aria-selected={view === 'form'} className={`tab${view === 'form' ? ' active' : ''}`}
+          title="收样登记：填写回收信息，系统自动按「国家-年份-序号」连续分配卡号与样品号"
+          onClick={() => setView('form')}>收样登记</button>
+        <button type="button" role="tab" aria-selected={view === 'ledger'} className={`tab${view === 'ledger' ? ' active' : ''}`}
+          title="收样台账：今年收了哪些地方、各收了多少，可筛选、可编辑，可跳样品管理与补采样"
+          onClick={() => setView('ledger')}>收样台账</button>
+      </div>
+
+      {view === 'ledger' ? (
+        <Ledger onGoRegister={() => setView('form')} />
+      ) : (<>
       <SectionCard eyebrow="收样登记" title="收到一批回寄的 FTA 卡">
         <p className="muted" style={{ margin: '0 0 var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
           在这里登记寄回的卡片，系统会自动、连续地分配样品编号。规则：国家码-年份-序号（如 TH-2026-01）；
@@ -194,6 +227,7 @@ export default function RegistryNew() {
           </p>
         </SectionCard>
       )}
+      </>)}
     </div>
   );
 }

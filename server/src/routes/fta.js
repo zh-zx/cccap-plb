@@ -15,6 +15,20 @@ import { archiveBoxes, archiveBoxDetail, cardSamples, resolveCardLocation, locat
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
 
+// 样品列表「进度」档位（7 档，顺序即流程序）：推算规则与 client/src/pages/fta/Samples.tsx 的
+// StageProgress 语义一致（结果已出 > 任一阶段失败 > 任一阶段进行中 > 最远已完成阶段的下一步 > 未开始）。
+// PROGRESS_SQL 主查询与 progress_counts 计数查询复用同一常量，避免两处漂移。
+const PROGRESS_STAGES = ['未开始', '进行中', '失败', '已到 PCR', '已到 测序', '待出结果', '已出结果'];
+const PROGRESS_SQL = `CASE
+  WHEN f.result_status IN ('成功','Failed','存疑') THEN '已出结果'
+  WHEN '失败' IN (f.extract_status, f.pcr_status, f.seq_status) THEN '失败'
+  WHEN '进行中' IN (f.extract_status, f.pcr_status, f.seq_status) THEN '进行中'
+  WHEN f.seq_status = '完成' THEN '待出结果'
+  WHEN f.pcr_status = '完成' THEN '已到 测序'
+  WHEN f.extract_status = '完成' THEN '已到 PCR'
+  ELSE '未开始'
+END`;
+
 // F1 收样登记参数校验（preview 与 registries 共用）；通过返回 v，失败返回 error（中文）
 function validateRegistry(input = {}) {
   const country = String(input.country || '').trim().toUpperCase();
@@ -69,6 +83,48 @@ export default async function ftaRoutes(fastify) {
     return { id };
   });
 
+  // ---- 收样台账（按回收流水聚合）+ 回收流水编辑 ----
+  // 行 = fta_return 回收流水；卡/样品聚合用相关子查询（fta_card.return_id 关联），无 GROUP BY 对齐问题。
+  // sampled_count = 流水下样品中已补采样信息（host 非空）的数量，前端用它算采样信息比例。
+  fastify.get('/api/fta/ledger', { preHandler: [authMiddleware] }, async (req) => {
+    const { q, country, year, limit = 50, offset = 0 } = req.query;
+    const conds = [], params = [];
+    if (q) { conds.push('(r.sender LIKE ? OR r.tracking_no LIKE ? OR r.country LIKE ? OR r.note LIKE ?)'); params.push(like(q), like(q), like(q), like(q)); }
+    if (country) { conds.push('r.country=?'); params.push(country); }
+    if (year) { conds.push('r.return_year=?'); params.push(year); }
+    const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+    const rows = all(`SELECT r.*,
+      (SELECT COUNT(*) FROM fta_card c WHERE c.return_id=r.id) AS card_count,
+      (SELECT COUNT(*) FROM fta_sample s JOIN fta_card c2 ON s.card_id=c2.id WHERE c2.return_id=r.id) AS sample_count,
+      (SELECT MIN(c3.card_no) FROM fta_card c3 WHERE c3.return_id=r.id) AS card_no_first,
+      (SELECT MAX(c4.card_no) FROM fta_card c4 WHERE c4.return_id=r.id) AS card_no_last,
+      (SELECT COUNT(*) FROM fta_sample s2 JOIN fta_card c5 ON s2.card_id=c5.id WHERE c5.return_id=r.id AND s2.host IS NOT NULL AND s2.host!='') AS sampled_count
+      FROM fta_return r ${where} ORDER BY COALESCE(r.return_date,'') DESC, r.created_at DESC LIMIT ? OFFSET ?`,
+      [...params, +limit, +offset]);
+    const total = get(`SELECT COUNT(*) c FROM fta_return r ${where}`, params).c;
+    return { rows, total };
+  });
+
+  // 编辑回收流水：白名单列；quantity 转 Number（非法/负数忽略该项，不强转）；其余字符串 trim 后空串归 null。
+  // 白名单不含 return_year/batch_id/created_by 等派生与系统列，传入即忽略。
+  fastify.put('/api/fta/returns/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const row = get('SELECT * FROM fta_return WHERE id=?', [req.params.id]);
+    if (!row) return reply.status(404).send({ error: '未找到该回收流水' });
+    const b = req.body || {};
+    const body = {};
+    if ('quantity' in b) {
+      const qn = Number(b.quantity);
+      if (String(b.quantity).trim() !== '' && Number.isFinite(qn) && qn >= 0) body.quantity = qn;
+    }
+    for (const col of ['return_date', 'sender', 'courier', 'tracking_no', 'note', 'country', 'province']) {
+      if (col in b) body[col] = String(b[col] ?? '').trim() || null;
+    }
+    const cols = Object.keys(body);
+    if (cols.length) run(`UPDATE fta_return SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+    writeAudit({ table: 'fta_return', recordId: req.params.id, action: 'UPDATE', req, after: body });
+    return { return: get('SELECT * FROM fta_return WHERE id=?', [req.params.id]) };
+  });
+
   // ---- 卡片 ----
   fastify.get('/api/fta/cards', { preHandler: [authMiddleware] }, async (req) => {
     const { q, batch_id, limit = 100, offset = 0 } = req.query;
@@ -87,20 +143,37 @@ export default async function ftaRoutes(fastify) {
   });
 
   // ---- 样品 ----
-  // F5：列表带孔位数据（dna_well=孔位名 / dna_box=所属盒名），未入盒为 null；JOIN 只加列不动原字段
+  // F5：列表带孔位数据（dna_well=孔位名 / dna_box=所属盒名），未入盒为 null；JOIN 只加列不动原字段。
+  // 进度筛选/计数复用 PROGRESS_SQL；year=所属卡的 sample_year（散样 card_id 为空不命中任何年份，预期行为）。
   fastify.get('/api/fta/samples', { preHandler: [authMiddleware] }, async (req) => {
-    const { q, country, host, collect_year, result_status, limit = 50, offset = 0 } = req.query;
+    const { q, country, host, collect_year, result_status, progress, year, limit = 50, offset = 0 } = req.query;
     const conds = [], params = [];
     if (q) { conds.push('(f.sample_no LIKE ? OR f.variety LIKE ? OR f.sampler LIKE ?)'); params.push(like(q), like(q), like(q)); }
     const filters = { country: 'f.country', host: 'f.host', collect_year: 'f.collect_year', result_status: 'f.result_status' };
     for (const [key, col] of Object.entries(filters)) if (req.query[key]) { conds.push(`${col}=?`); params.push(req.query[key]); }
+    if (year) { conds.push('c.sample_year=?'); params.push(year); }
+    // 计数用快照：progress_counts 不受 progress 自身筛选影响（受其余全部筛选影响）
+    const baseConds = [...conds], baseParams = [...params];
+    // 进度筛选：白名单外的值忽略不报错（宽容处理，避免前端状态不同步炸列表）
+    if (PROGRESS_STAGES.includes(progress)) { conds.push(`${PROGRESS_SQL}=?`); params.push(progress); }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
-    return {
-      rows: all(`SELECT f.*, sn.name AS dna_well, sn.parent_id AS dna_box_id, bx.name AS dna_box FROM fta_sample f
-        LEFT JOIN storage_node sn ON sn.id=f.dna_location_node_id
-        LEFT JOIN storage_node bx ON bx.id=sn.parent_id ${where} ORDER BY f.sample_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]),
-      total: get(`SELECT COUNT(*) c FROM fta_sample f ${where}`, params).c,
-    };
+    const baseWhere = baseConds.length ? 'WHERE ' + baseConds.join(' AND ') : '';
+    const rows = all(`SELECT f.*, sn.name AS dna_well, sn.parent_id AS dna_box_id, bx.name AS dna_box FROM fta_sample f
+      LEFT JOIN storage_node sn ON sn.id=f.dna_location_node_id
+      LEFT JOIN storage_node bx ON bx.id=sn.parent_id
+      LEFT JOIN fta_card c ON f.card_id=c.id ${where} ORDER BY f.sample_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]);
+    // total 与 rows 同 WHERE（JOIN fta_card 供 year 条件使用；card.id 主键不会造成行翻倍）
+    const total = get(`SELECT COUNT(*) c FROM fta_sample f
+      LEFT JOIN fta_card c ON f.card_id=c.id ${where}`, params).c;
+    // 各进度档计数：7 档键齐全（0 也给）
+    const progress_counts = Object.fromEntries(PROGRESS_STAGES.map((p) => [p, 0]));
+    for (const r of all(`SELECT ${PROGRESS_SQL} AS progress, COUNT(*) AS n FROM fta_sample f
+      LEFT JOIN fta_card c ON f.card_id=c.id ${baseWhere} GROUP BY ${PROGRESS_SQL}`, baseParams)) {
+      if (r.progress in progress_counts) progress_counts[r.progress] = r.n;
+    }
+    // 年份下拉选项：全表去重（不随筛选缩水），取所属卡的 sample_year（与 year 筛选同口径），降序
+    const year_options = all("SELECT DISTINCT sample_year AS y FROM fta_card WHERE sample_year IS NOT NULL AND sample_year != '' ORDER BY CAST(y AS INTEGER) DESC").map((r) => String(r.y));
+    return { rows, total, progress_counts, year_options };
   });
   fastify.get('/api/fta/samples/:id', { preHandler: [authMiddleware] }, async (req, reply) => {
     const row = get('SELECT * FROM fta_sample WHERE id=?', [req.params.id]);

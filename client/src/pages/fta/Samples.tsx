@@ -14,6 +14,17 @@ const VIEWS = [['list', '列表'], ['card', '卡片'], ['map', '地图']] as con
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const BATCH_STAGES = [['extract', '提取'], ['pcr', 'PCR'], ['seq', '测序']] as const;
 const BATCH_STATUSES = ['未开始', '进行中', '完成'];
+// 进度档位（7 个）：与后端 /api/fta/samples?progress= 的枚举一致，与列表 StageProgress 的推算标签对应
+const PROGRESS_STAGES = ['未开始', '进行中', '失败', '已到 PCR', '已到 测序', '待出结果', '已出结果'];
+
+// 深链预填：#/fta?tab=samples&country=TH&year=2026（收样台账/登记成功页跳转过来）。
+// FtaHub 只解析 tab，其余参数由本组件挂载时自取——侵入最小，页签内部切换不写 hash 的行为不变。
+function hashPreset(): { country: string; year: string } {
+  const i = location.hash.indexOf('?');
+  if (i < 0) return { country: '', year: '' };
+  const p = new URLSearchParams(location.hash.slice(i + 1));
+  return { country: p.get('country') || '', year: p.get('year') || '' };
+}
 
 // F3 列表进度：单一「走到哪一步」指示（提取→PCR→测序→结果 四个节点），不是三个独立状态胶囊。
 // 推算（历史老样品没补过阶段状态也能正确显示，日期全可空）：
@@ -95,7 +106,10 @@ export default function Samples() {
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1); const size = 25;
-  const [filters, setFilters] = useState<any>({ q: '', country: '', host: '', collect_year: '', result_status: '' });
+  const [filters, setFilters] = useState<any>({ q: '', country: '', host: '', collect_year: '', result_status: '', progress: '', year: '' });
+  // 进度计数（7 档全量，含 0，便于看到各档还剩多少）与样品年份下拉选项（来自响应）
+  const [progressCounts, setProgressCounts] = useState<Record<string, number> | null>(null);
+  const [yearOptions, setYearOptions] = useState<string[]>([]);
   const [dict, setDict] = useState<any>({});
   const [sel, setSel] = useState<any>(null);
   const [draft, setDraft] = useState<any>({});
@@ -131,9 +145,31 @@ export default function Samples() {
   // F6 详情抽屉只读展示：样品所属送测批次号（按 id 从批次清单换算）
   const [seqBatchLabel, setSeqBatchLabel] = useState('');
 
-  async function load() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); setChecked([]); }
+  async function load() {
+    const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size }));
+    setRows(r.rows); setTotal(r.total); setChecked([]);
+    // progress/year 为空时 qs 自动不带参；计数与年份选项随每次筛选响应刷新（计数 = 当前其他筛选下各档数量）
+    if (r.progress_counts) setProgressCounts(r.progress_counts);
+    if (Array.isArray(r.year_options)) setYearOptions(r.year_options);
+  }
   async function loadCards() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: 200, offset: 0 })); setCardRows(r.rows); }
   useEffect(() => { load(); }, [page, filters]);
+  // 深链预填：挂载时读一次 hash 里的 country/year（台账、登记成功页跳转过来时预填筛选）
+  useEffect(() => {
+    const pre = hashPreset();
+    if (pre.country || pre.year) setFilters((s: any) => ({ ...s, ...(pre.country ? { country: pre.country } : {}), ...(pre.year ? { year: pre.year } : {}) }));
+  }, []);
+  // 已在本页时 hash 参数变化（如台账里连点两个「查看样品」）也同步预填
+  useEffect(() => {
+    const h = () => {
+      const pre = hashPreset();
+      if (!pre.country && !pre.year) return;
+      setPage(1);
+      setFilters((s: any) => ({ ...s, ...(pre.country ? { country: pre.country } : {}), ...(pre.year ? { year: pre.year } : {}) }));
+    };
+    addEventListener('hashchange', h);
+    return () => removeEventListener('hashchange', h);
+  }, []);
   useEffect(() => { if (view === 'card') loadCards(); }, [view, filters]);
   useEffect(() => { (async () => { const [country, host, result_status] = await Promise.all([api('/api/dict?group=country'), api('/api/dict?group=host'), api('/api/dict?group=result_status')]); setDict({ country: country.items, host: host.items, result_status: result_status.items }); })(); }, []);
   // 操作人默认当前登录用户（display_name，退回 username）；角色用于「入 DNA 盒」按钮可见性（editor/admin，后端 403 兜底）
@@ -224,15 +260,15 @@ export default function Samples() {
     finally { setSeqBusy(false); }
   }
 
-  // 位置树扁平化（设备 / 盒 / 孔位，最多 3 层）
+  // 位置树扁平化（设备 / 盒 / 孔位，最多 3 层）——只取 FTA DNA 域，与菌（冻存管）的存放位置分开
   async function flatLocsDeep() {
-    const roots = (await api('/api/locations?root=1')).rows; const out: any[] = [];
+    const roots = (await api('/api/locations?root=1&domain=fta_dna')).rows; const out: any[] = [];
     for (const r of roots) {
       out.push({ id: r.id, label: r.name });
-      const kids = (await api('/api/locations?parent=' + r.id)).rows;
+      const kids = (await api('/api/locations?parent=' + r.id + '&domain=fta_dna')).rows;
       for (const k of kids) {
         out.push({ id: k.id, label: `${r.name} / ${k.name}` });
-        const slots = (await api('/api/locations?parent=' + k.id)).rows;
+        const slots = (await api('/api/locations?parent=' + k.id + '&domain=fta_dna')).rows;
         for (const s of slots) out.push({ id: s.id, label: `${r.name} / ${k.name} / ${s.name}` });
       }
     }
@@ -304,8 +340,18 @@ export default function Samples() {
           <input className="input" style={{ width: 220 }} placeholder="搜索 样品号/品种/采样人" value={filters.q} onChange={e => upd('q', e.target.value)} />
           <select className="select" style={{ width: 130 }} value={filters.country} onChange={e => upd('country', e.target.value)}><option value="">国别 全部</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
           <select className="select" style={{ width: 120 }} value={filters.host} onChange={e => upd('host', e.target.value)}><option value="">寄主 全部</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-          <input className="input" style={{ width: 110 }} placeholder="采集年份" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
+          <input className="input" style={{ width: 110 }} placeholder="采集年份" title="样品实际采集的年份（Excel 里的采集日期，散样也适用）" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
+          <select className="select" style={{ width: 120 }} value={filters.year} title="样品所属卡片的采样年份（不是采集日期，散样不按年份筛）"
+            onChange={e => upd('year', e.target.value)}>
+            <option value="">样品年份 全部</option>
+            {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
+          </select>
           <select className="select" style={{ width: 130 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+          <select className="select" style={{ width: 150 }} value={filters.progress} title="按工作流进度筛选：提取→PCR→测序→结果 走到哪一步了"
+            onChange={e => upd('progress', e.target.value)}>
+            <option value="">进度 全部</option>
+            {PROGRESS_STAGES.map(p => <option key={p} value={p}>{p}{progressCounts ? ` (${progressCounts[p] ?? 0})` : ''}</option>)}
+          </select>
           <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
           <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配样品（Excel）" onClick={exportXlsx}><Download size={16} />导出</button>
           <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入样品（按样品编号新增/更新）" onClick={() => setImpOpen(true)}><Upload size={16} />导入</button>
@@ -380,7 +426,7 @@ export default function Samples() {
           <table className="table">
             <thead><tr>
               <th style={{ width: 36 }}><input type="checkbox" style={{ accentColor: 'var(--accent)', cursor: 'pointer' }} checked={allChecked} onChange={toggleAll} title="全选 / 取消本页" /></th>
-              <th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>进度</th><th>基因型</th><th>结果</th><th title="DNA 在 96 孔盒里的孔位（入盒后才有）">孔位</th>
+              <th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>进度</th><th>基因型</th><th>结果</th><th title="DNA 在 96 孔盒里的孔位（入盒后才有）">孔位</th><th className="ta-r">操作</th>
             </tr></thead>
             <tbody>
               {rows.map(s => (
@@ -396,9 +442,12 @@ export default function Samples() {
                   <td><Genes j={s.genotype_json} /></td>
                   <td><StatusPill status={s.result_status} /></td>
                   <td className="mono num" title={s.dna_box ? `${s.dna_box} / ${s.dna_well}` : undefined}>{s.dna_well || '—'}</td>
+                  <td className="ta-r" onClick={e => e.stopPropagation()}>
+                    <button className="btn btn-ghost btn-sm" title="打开样品详情（与点整行相同）：补录提取/PCR/测序进度、基因型与 DNA 位置" onClick={() => open(s)}>详情</button>
+                  </td>
                 </tr>
               ))}
-              {rows.length === 0 && <tr><td colSpan={11}><EmptyState icon={<FlaskConical size={20} />} title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
+              {rows.length === 0 && <tr><td colSpan={12}><EmptyState icon={<FlaskConical size={20} />} title="没有匹配的样品" hint="调整筛选，或点“新增样品”/等待回收录入" /></td></tr>}
             </tbody>
           </table>
         </div>
@@ -482,7 +531,7 @@ export default function Samples() {
                 {op ? <input className="input" placeholder="操作人" value={draft[op] || ''} onChange={e => d(op, e.target.value)} /> : <span />}
               </div>
             ))}
-            <div className="field"><span className="label">DNA 保存位置</span>
+            <div className="field"><span className="label">DNA 保存位置（FTA DNA 域）</span>
               <select className="select" value={draft.dna_location_node_id || ''} onChange={e => d('dna_location_node_id', e.target.value)}>
                 <option value="">— 未指定 / 清除 —</option>
                 {draft.dna_location_node_id && !locOpts.some(o => o.id === draft.dna_location_node_id) && (
@@ -491,7 +540,12 @@ export default function Samples() {
                 {locOpts.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
               </select>
               {draft.dna_location_node_id && <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>当前：{dnaPath || `${String(draft.dna_location_node_id).slice(0, 8)}…（路径未知）`}</span>}
-              <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>批量入盒更快：回到列表勾选样品点「入 DNA 盒」，系统自动找空孔连续排（没提取完也能先入盒占位）。</span>
+              {locOpts.length === 0 && (
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>
+                  还没有 FTA DNA 保存设备。到「晚疫病菌库 → 冻存管与位置」页，顶部切换到「FTA DNA 域」后新建设备与盒。
+                </span>
+              )}
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>这里选的是 FTA 卡提取的 DNA 存放孔位，与菌（冻存管）的存放位置分开管理。批量入盒更快：回到列表勾选样品点「入 DNA 盒」，系统自动找空孔连续排（没提取完也能先入盒占位）。</span>
             </div>
             <div className="field"><span className="label">关联菌株（可选）</span>
               {draft.isolate_id && (
@@ -545,8 +599,8 @@ export default function Samples() {
             入盒：把提取好的 DNA 放进 96 孔盒的一个孔里，系统自动从所选盒里找空孔连续排；没提取完的样品也能先入盒占位。
           </div>
           {dnaBoxes.length === 0 ? (
-            <EmptyState icon={<Grid3x3 size={20} />} title="还没有存储盒"
-              hint="先到「晚疫病菌库 → 冻存管与位置」建设备（可设层），在设备/层下新建冻存盒并填行列数（如 8×12 自动生成 96 个孔位）；建好后回来这里入盒。" />
+            <EmptyState icon={<Grid3x3 size={20} />} title="还没有 FTA DNA 保存盒"
+              hint="先到「晚疫病菌库 → 冻存管与位置」页，顶部切换到「FTA DNA 域」后新建设备（可设层），在设备/层下新建冻存盒并填行列数（如 8×12 自动生成 96 个孔位）；建好后回来这里入盒。" />
           ) : (
             <>
               <div className="field" style={{ minWidth: 320 }}>
