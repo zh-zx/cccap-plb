@@ -186,6 +186,24 @@ export function runMigrations() {
     );
     CREATE INDEX IF NOT EXISTS idx_sample_seq_batch ON fta_sample(seq_batch_id);
   `);
+  // F8 库存采购统计：采购批次 + 损耗流水。库存 = 采购 − 发放 − 损耗。
+  // 采购批次（fta_purchase）：每笔入库一条，card_type 可空（历史老批次可能没记类型，统计时单独归「未记类型」桶）。
+  // 损耗流水（fta_loss）：独立流水（与 fta_return 同风格，逐次记录不挂采购批）——损耗可能跨采购批、
+  // 且符合项目「独立流水 + 非实时补录」既有原则。quantity CHECK>0，业务日期可空（事后补录）。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS fta_purchase (
+      id TEXT PRIMARY KEY, card_type TEXT, quantity INTEGER NOT NULL CHECK(quantity > 0),
+      purchase_date TEXT, supplier TEXT, note TEXT, created_by TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS fta_loss (
+      id TEXT PRIMARY KEY, card_type TEXT, quantity INTEGER NOT NULL CHECK(quantity > 0),
+      loss_date TEXT, reason TEXT, note TEXT, created_by TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_purchase_card_type ON fta_purchase(card_type);
+    CREATE INDEX IF NOT EXISTS idx_loss_card_type ON fta_loss(card_type);
+  `);
   cleanTrailingWs(); // 脏编号清洗必须在计数器播种之前（播种按清洗后的值解析）
   seedCounters();
   seedLabelPresets();

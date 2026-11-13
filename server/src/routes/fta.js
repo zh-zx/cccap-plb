@@ -641,6 +641,211 @@ export default async function ftaRoutes(fastify) {
     return { bound: targets.length, result_file_path: p, sample_nos: targets.map(t => t.sample_no) };
   });
 
+  // ---- F8 库存采购统计 ----
+  // 口径（库存 = 采购 − 发放 − 损耗）：
+  //   采购 = Σ fta_purchase.quantity（显式登记的入库记录）；
+  //   发放 = Σ fta_batch.quantity（按发卡批次记录统计——唯一可靠口径）。
+  //     存量 506 张散卡 fta_card.batch_id 全部为 NULL（历史导入未挂批次），它们是「已发出的历史卡」，
+  //     但没有批次关联可归；若按卡计数会把它们加进发放、与批次 quantity 双算，故不计入发放。
+  //     编号段核对（2026-11-13 实测真实库）：36 批次 Σquantity=1255；33 批次无编号段（card_no_start/end 空），
+  //     3 批次编号段总长 180 且与 quantity 不一致（如 quantity=20、段长 40）→ 编号段不可作为发放依据。
+  //   损耗 = Σ fta_loss.quantity（破损/过期/写废等独立流水）。
+  // stock 可能为负（历史发放 > 已记录采购 = 早期采购未登记）：如实返回不 clamp，前端给负数说明。
+  // byYear 年份口径：采购取 purchase_date 年、发放取 send_year（批次列已有）、损耗取 loss_date 年；
+  // 都没有年份的进「未知年份」桶。card_type 空值进「未记类型」桶（title_zh=未记类型）。
+
+  // 采购/损耗共用校验：quantity 必填>0；card_type 可空（空=未记类型），填了须在字典 card_type；
+  // 业务日期可空（非实时补录），填了须 YYYY-MM-DD。dateField=请求体里的日期字段名（采购 purchase_date / 损耗 loss_date）。
+  // 返回 { v } 或 { error }（中文）。
+  const stockTypeSet = () => new Set(all("SELECT code FROM code_value WHERE group_code='card_type'").map(r => String(r.code)));
+  function validateStockEntry(input = {}, { qtyLabel, dateLabel, dateField }) {
+    const quantity = Number(input.quantity);
+    if (!Number.isInteger(quantity) || quantity <= 0) return { error: `${qtyLabel}必填且须为大于 0 的整数` };
+    const cardType = input.card_type == null || String(input.card_type).trim() === '' ? null : String(input.card_type).trim();
+    if (cardType && !stockTypeSet().has(cardType)) return { error: `卡类型「${cardType}」不在字典中，请从下拉选择（或留空=未记类型）` };
+    const raw = input[dateField];
+    const date = raw == null || String(raw).trim() === '' ? null : String(raw).trim();
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: `${dateLabel}格式须为 YYYY-MM-DD（如 2026-11-13），或留空` };
+    return { v: { quantity, cardType, date } };
+  }
+  // 文本字段归一：trim + 限长，空串归 null
+  const textOrNull = (v, max) => {
+    if (v == null) return null;
+    const s = String(v).trim();
+    return s ? s.slice(0, max) : null;
+  };
+
+  // 采购批次：建 / 列表 / 改 / 删（内部采购记录可纠错删除）
+  fastify.post('/api/fta/purchases', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const chk = validateStockEntry(req.body || {}, { qtyLabel: '采购数量', dateLabel: '采购日期', dateField: 'purchase_date' });
+    if (chk.error) return reply.status(400).send({ error: chk.error });
+    const { quantity, cardType, date } = chk.v;
+    const supplier = textOrNull((req.body || {}).supplier, 100);
+    const note = textOrNull((req.body || {}).note, 1000);
+    const id = uuid();
+    run(`INSERT INTO fta_purchase (id, card_type, quantity, purchase_date, supplier, note, created_by) VALUES (?,?,?,?,?,?,?)`,
+      [id, cardType, quantity, date, supplier, note, req.user.id]);
+    writeAudit({ table: 'fta_purchase', recordId: id, action: 'CREATE', req, after: { card_type: cardType, quantity, purchase_date: date, supplier, note } });
+    return { id };
+  });
+
+  fastify.get('/api/fta/purchases', { preHandler: [authMiddleware] }, async (req) => {
+    const { q, limit = 200, offset = 0 } = req.query;
+    const where = q ? 'WHERE supplier LIKE ? OR note LIKE ?' : '';
+    const params = q ? [like(q), like(q)] : [];
+    const rows = all(`SELECT * FROM fta_purchase ${where} ORDER BY purchase_date DESC, created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
+      [...params, +limit, +offset]);
+    const total = get(`SELECT COUNT(*) c FROM fta_purchase ${where}`, params).c;
+    return { rows, total };
+  });
+
+  fastify.put('/api/fta/purchases/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const row = get('SELECT * FROM fta_purchase WHERE id=?', [req.params.id]);
+    if (!row) return reply.status(404).send({ error: '未找到该采购记录' });
+    const b = req.body || {};
+    const body = {};
+    if ('quantity' in b) {
+      const q = Number(b.quantity);
+      if (!Number.isInteger(q) || q <= 0) return reply.status(400).send({ error: '采购数量须为大于 0 的整数' });
+      body.quantity = q;
+    }
+    if ('card_type' in b) {
+      const t = b.card_type == null || String(b.card_type).trim() === '' ? null : String(b.card_type).trim();
+      if (t && !stockTypeSet().has(t)) return reply.status(400).send({ error: `卡类型「${t}」不在字典中，请从下拉选择（或留空=未记类型）` });
+      body.card_type = t;
+    }
+    if ('purchase_date' in b) {
+      const d = b.purchase_date == null || String(b.purchase_date).trim() === '' ? null : String(b.purchase_date).trim();
+      if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return reply.status(400).send({ error: '采购日期格式须为 YYYY-MM-DD（如 2026-11-13），或留空' });
+      body.purchase_date = d;
+    }
+    if ('supplier' in b) body.supplier = textOrNull(b.supplier, 100);
+    if ('note' in b) body.note = textOrNull(b.note, 1000);
+    const cols = Object.keys(body);
+    if (cols.length) run(`UPDATE fta_purchase SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+    writeAudit({ table: 'fta_purchase', recordId: req.params.id, action: 'UPDATE', req, before: row, after: body });
+    return { purchase: get('SELECT * FROM fta_purchase WHERE id=?', [req.params.id]) };
+  });
+
+  fastify.delete('/api/fta/purchases/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const row = get('SELECT * FROM fta_purchase WHERE id=?', [req.params.id]);
+    if (!row) return reply.status(404).send({ error: '未找到该采购记录' });
+    run('DELETE FROM fta_purchase WHERE id=?', [req.params.id]);
+    writeAudit({ table: 'fta_purchase', recordId: req.params.id, action: 'DELETE', req, before: row });
+    return { success: true };
+  });
+
+  // 损耗流水：同款 CRUD。reason 自由文本（前端给常用建议），≤100 字符
+  fastify.post('/api/fta/losses', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const chk = validateStockEntry(req.body || {}, { qtyLabel: '损耗数量', dateLabel: '损耗日期', dateField: 'loss_date' });
+    if (chk.error) return reply.status(400).send({ error: chk.error });
+    const { quantity, cardType, date } = chk.v;
+    const reason = textOrNull((req.body || {}).reason, 100);
+    const note = textOrNull((req.body || {}).note, 1000);
+    const id = uuid();
+    run(`INSERT INTO fta_loss (id, card_type, quantity, loss_date, reason, note, created_by) VALUES (?,?,?,?,?,?,?)`,
+      [id, cardType, quantity, date, reason, note, req.user.id]);
+    writeAudit({ table: 'fta_loss', recordId: id, action: 'CREATE', req, after: { card_type: cardType, quantity, loss_date: date, reason, note } });
+    return { id };
+  });
+
+  fastify.get('/api/fta/losses', { preHandler: [authMiddleware] }, async (req) => {
+    const { q, limit = 200, offset = 0 } = req.query;
+    const where = q ? 'WHERE reason LIKE ? OR note LIKE ?' : '';
+    const params = q ? [like(q), like(q)] : [];
+    const rows = all(`SELECT * FROM fta_loss ${where} ORDER BY loss_date DESC, created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
+      [...params, +limit, +offset]);
+    const total = get(`SELECT COUNT(*) c FROM fta_loss ${where}`, params).c;
+    return { rows, total };
+  });
+
+  fastify.put('/api/fta/losses/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const row = get('SELECT * FROM fta_loss WHERE id=?', [req.params.id]);
+    if (!row) return reply.status(404).send({ error: '未找到该损耗记录' });
+    const b = req.body || {};
+    const body = {};
+    if ('quantity' in b) {
+      const q = Number(b.quantity);
+      if (!Number.isInteger(q) || q <= 0) return reply.status(400).send({ error: '损耗数量须为大于 0 的整数' });
+      body.quantity = q;
+    }
+    if ('card_type' in b) {
+      const t = b.card_type == null || String(b.card_type).trim() === '' ? null : String(b.card_type).trim();
+      if (t && !stockTypeSet().has(t)) return reply.status(400).send({ error: `卡类型「${t}」不在字典中，请从下拉选择（或留空=未记类型）` });
+      body.card_type = t;
+    }
+    if ('loss_date' in b) {
+      const d = b.loss_date == null || String(b.loss_date).trim() === '' ? null : String(b.loss_date).trim();
+      if (d && !/^\d{4}-\d{2}-\d{2}$/.test(d)) return reply.status(400).send({ error: '损耗日期格式须为 YYYY-MM-DD（如 2026-11-13），或留空' });
+      body.loss_date = d;
+    }
+    if ('reason' in b) body.reason = textOrNull(b.reason, 100);
+    if ('note' in b) body.note = textOrNull(b.note, 1000);
+    const cols = Object.keys(body);
+    if (cols.length) run(`UPDATE fta_loss SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+    writeAudit({ table: 'fta_loss', recordId: req.params.id, action: 'UPDATE', req, before: row, after: body });
+    return { loss: get('SELECT * FROM fta_loss WHERE id=?', [req.params.id]) };
+  });
+
+  fastify.delete('/api/fta/losses/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const row = get('SELECT * FROM fta_loss WHERE id=?', [req.params.id]);
+    if (!row) return reply.status(404).send({ error: '未找到该损耗记录' });
+    run('DELETE FROM fta_loss WHERE id=?', [req.params.id]);
+    writeAudit({ table: 'fta_loss', recordId: req.params.id, action: 'DELETE', req, before: row });
+    return { success: true };
+  });
+
+  // 聚合统计：拉三张表的轻量行在内存聚合（采购/损耗是流水小表，发卡批次当前 <百行）。
+  // 未记类型桶 card_type=null；未知年份桶 year='未知年份'；stock 不 clamp（负数如实显示）。
+  fastify.get('/api/fta/inventory-stats', { preHandler: [authMiddleware] }, async () => {
+    // 字典 card_type：code → { title_zh, sort_order }（title_zh 缺失回退 code 本身）
+    const typeInfo = new Map(all("SELECT code, title_zh, sort_order FROM code_value WHERE group_code='card_type'")
+      .map(r => [String(r.code), { title_zh: r.title_zh || String(r.code), order: r.sort_order ?? 0 }]));
+    const UNSET_YEAR = '未知年份';
+    const emptyCell = () => ({ purchased: 0, issued: 0, lost: 0, stock: 0 });
+    const add = (m, key, field, qty) => {
+      let c = m.get(key);
+      if (!c) { c = emptyCell(); m.set(key, c); }
+      c[field] += qty;
+      c.stock = c.purchased - c.issued - c.lost;
+    };
+    // 年份提取：date 形如 YYYY-MM-DD（前 4 位）；send_year 直接用；取不到 → 未知年份
+    const yearOf = (dateStr) => (/^\d{4}/.test(String(dateStr || '')) ? String(dateStr).slice(0, 4) : null);
+    const typeKey = (t) => (t == null || String(t).trim() === '' ? null : String(t).trim());
+
+    const byType = new Map(), byYear = new Map();
+    const totals = emptyCell();
+    // dateField：采购/损耗取业务日期列，发放取 send_year 列（同为 4 位年开头，yearOf 统一处理）
+    const feed = (rows, { typeField, dateField, field }) => {
+      for (const r of rows) {
+        const qty = Number(r.quantity) || 0;
+        const t = typeKey(r[typeField]);
+        const y = yearOf(r[dateField]) || UNSET_YEAR;
+        add(byType, t, field, qty); add(byYear, y, field, qty);
+        totals[field] += qty;
+      }
+    };
+    feed(all('SELECT card_type, quantity, purchase_date d FROM fta_purchase'), { typeField: 'card_type', dateField: 'd', field: 'purchased' });
+    // 发放：只按 fta_batch.quantity（见上方口径注释；散卡 fta_card.batch_id 全 NULL 不计入，避免与批次双算）
+    feed(all('SELECT card_type, quantity, send_year d FROM fta_batch'), { typeField: 'card_type', dateField: 'd', field: 'issued' });
+    feed(all('SELECT card_type, quantity, loss_date d FROM fta_loss'), { typeField: 'card_type', dateField: 'd', field: 'lost' });
+    totals.stock = totals.purchased - totals.issued - totals.lost;
+    for (const c of [...byType.values(), ...byYear.values()]) c.stock = c.purchased - c.issued - c.lost;
+    return {
+      byType: [...byType.entries()]
+        .sort(([a], [b]) => {
+          const oa = a == null ? Number.MAX_SAFE_INTEGER : (typeInfo.get(a)?.order ?? Number.MAX_SAFE_INTEGER - 1);
+          const ob = b == null ? Number.MAX_SAFE_INTEGER : (typeInfo.get(b)?.order ?? Number.MAX_SAFE_INTEGER - 1);
+          return oa - ob;
+        })
+        .map(([t, c]) => ({ card_type: t, title_zh: t == null ? '未记类型' : (typeInfo.get(t)?.title_zh || t), ...c })),
+      byYear: [...byYear.entries()]
+        .sort(([a], [b]) => (a === UNSET_YEAR ? 1 : b === UNSET_YEAR ? -1 : a.localeCompare(b)))
+        .map(([y, c]) => ({ year: y, ...c })),
+      totals,
+    };
+  });
+
   // ---- F7 归档盒可视化（纯只读，全部登录即可）----
   // 卡的归档位置 = fta_card.storage_node_id（盒内孔位或直接挂盒）；盒清单只列有卡归档的盒，空态由前端引导去建盒。
   fastify.get('/api/fta/archive-boxes', { preHandler: [authMiddleware] }, async () => ({ rows: archiveBoxes() }));

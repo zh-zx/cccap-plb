@@ -16,6 +16,22 @@
 
 ---
 
+## [1.12.0] - 2026-11-13
+### 新增 Added: 库存采购统计（FTA 卡工作流升级 F8，收官）
+- **统计口径（库存 = 采购 − 发放 − 损耗）**：采购 = Σ `fta_purchase.quantity`（显式登记的入库记录）；发放 = **Σ `fta_batch.quantity`（按发卡批次记录统计，唯一可靠口径）**——存量 **506 张散卡 `fta_card.batch_id` 全部为 NULL**（历史导入未挂批次），它们是已发出的历史卡但无批次可归，若按卡计数会与批次 quantity 双算，故**不计入发放**；编号段核对（2026-11-13 实测真实库）：36 批次 Σquantity=1255，33 批次无编号段（card_no_start/end 空），3 批次编号段总长 180 且与 quantity 不一致（如 quantity=20、段长 40）→ **编号段不可作为发放依据**。损耗 = Σ `fta_loss.quantity`。**stock 允许为负**（历史发放 > 已记录采购 = 早期采购未登记）：如实显示不 clamp，前端负数标红并附白话说明「历史发放多于已记录采购，补录采购后即平衡」。
+- **新表**（`schema.js` 幂等建表 + 索引 `idx_purchase_card_type` / `idx_loss_card_type`）：①`fta_purchase` 采购批次 `id, card_type(可空，空=未记类型), quantity(NOT NULL CHECK>0), purchase_date(业务日期可空=非实时补录), supplier, note, created_by, created_at`；②`fta_loss` 损耗流水 `id, card_type, quantity(CHECK>0), loss_date, reason, note, created_by, created_at`——损耗独立流水（与 `fta_return` 同风格，逐次记录不挂采购批），因损耗可能跨采购批且符合项目「独立流水 + 非实时补录」既有原则。
+- **新路由**（`server/src/routes/fta.js` F8 段，写 canEdit / 读 authMiddleware，全部 writeAudit CREATE/UPDATE/DELETE 含 before 快照）：①`POST/GET/PUT/DELETE /api/fta/purchases`：采购 CRUD——quantity 必填>0、card_type 可空（填了须在字典 card_type）、purchase_date 可空但填了须 YYYY-MM-DD，列表 q 搜供应商/备注、按采购日期倒序；②`POST/GET/PUT/DELETE /api/fta/losses`：损耗 CRUD 同款（reason 自由文本 ≤100）；③`GET /api/fta/inventory-stats`（登录即可）：聚合统计返回 `{ byType:[{card_type,title_zh,purchased,issued,lost,stock}], byYear:[{year,purchased,issued,lost,stock}], totals }`——byType 按字典 sort_order 排序、「未记类型」桶垫底；byYear 年份口径=采购取 purchase_date 年、发放取 send_year（批次列已有）、损耗取 loss_date 年，取不到年份进「未知年份」桶（垫底）；title_zh 从 code_value 字典查询。
+- **前端「库存」页**（`client/src/pages/fta/Inventory.tsx` 新；FTA 页签顺序 batches/registry/sampling/ssr/seq/samples/dna/archive/**inventory**/import，共 10 个）：顶部公式说明条（库存公式 + 发放口径一句白话）→ 总览四卡（总采购/总发放/总损耗/当前库存，Fraunces 大数字，负库存 danger 红字 + 白话说明）+「看哪种卡」筛选（全部/std4/mini2，只切总览数字）→「按卡类型」「按年份」两张数字分表（.num 等宽右对齐，负库存红字；图表未引入，数字表优先）→ 采购批次管理区 + 损耗登记区（admin/editor 写、viewer 只读；列表 + 新建弹层 + 行内编辑/删除；空态引导「先补录历史采购，库存数字才能对上」/「没有损耗就不用登记」；每个字段白话说明——数量必填至少 1 是库存公式的直接来源、日期可补录但留空归未知年份、损耗区讲清「破损、过期、写废的卡记这里」）；损耗原因用 datalist（常用建议可点选也可自由输入）。空态/加载/错误三态齐全，样式全走 theme.css 令牌。
+- 测试 `server/test/fta-inventory.test.js`（新，10 例）：采购 CRUD+校验（quantity≤0/非字典 card_type/日期格式 400）+审计 CREATE/UPDATE/DELETE；损耗 CRUD 同款；inventory-stats 造双卡类型采购+发卡批次+损耗 → byType/byYear/totals 全对、未知类型桶、未知年份桶、**负库存如实显示（不 clamp）**、空库全 0、散卡（batch_id=NULL）不计入发放口径、q 搜索与日期倒序；权限（operator/viewer 写 403、未登录 401、viewer 读 200）。
+
+### 变更 Changed: FTA 管理页签由 9 个变 10 个（「库存」插在「归档」之后——库存与归档同属「卡去哪了」的收尾语义）；前端版本号三处同步 1.12.0
+
+### 修复 Fixed: 无
+
+### 待办 TODO: F1–F8 全部完成；遗留见 `TODO-收尾.md`
+
+---
+
 ## [1.11.0] - 2026-11-13
 ### 新增 Added: 归档盒可视化（FTA 卡工作流升级 F7）
 - **共享服务** `server/src/services/fta-archive.js`（新）：`resolveCardLocation`（卡归档位置解析：挂孔位→取所属盒、直接挂盒→盒级挂卡、误挂层/设备的脏数据尽力向上归盒，孤儿节点返回 null 不报错）、`archiveBoxes`（只列有卡归档的盒，聚合 `capacity/used(已挂卡的不同孔位)/cards(挂卡总数，含盒级)/free`）、`archiveBoxDetail`（盒网格：孔位按 A1.. 行列序、rows/cols 由孔名推导（非规则命名 null 前端流式排）、一孔多卡取 card_no 最小者展示、盒级挂卡进 `unpositioned`）、`cardSamples`、`locateCard`（定位引擎）。复用 storage_node 既有树与 `fta-dna.js` 的 parseWell/sortSlots/nodePath，不加表不加列（`fta_card.storage_node_id` 已存在）。
