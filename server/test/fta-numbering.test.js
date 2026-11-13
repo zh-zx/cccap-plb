@@ -106,6 +106,10 @@ test('POST /api/fta/registries + 预览路由：建卡建样/return流水/CN省�
   assert.equal((await app.inject({ url: '/api/fta/numbering/preview?country=TH&year=2026&sample_count=9&quantity=2', headers: H })).statusCode, 400);
   assert.equal((await app.inject({ url: '/api/fta/numbering/preview?country=TH&year=2026&sample_count=2&quantity=300', headers: H })).statusCode, 400);
   assert.equal((await app.inject({ url: '/api/fta/numbering/preview?country=CN&year=2026&sample_count=2&quantity=1', headers: H })).statusCode, 400);
+  // 国家码统一 2 位（ISO 3166-1 alpha-2）：3 位码拒绝（防 IDN/GEO/IND 类旧码再犯）
+  const p3 = await app.inject({ url: '/api/fta/numbering/preview?country=IDN&year=2026&sample_count=2&quantity=2', headers: H });
+  assert.equal(p3.statusCode, 400);
+  assert.match(p3.json().error, /2 位字母/);
 
   // 登记 TH 2卡×2样 + 快递信息
   const r = await app.inject({ method: 'POST', url: '/api/fta/registries', headers: H, payload: {
@@ -148,9 +152,13 @@ test('POST /api/fta/registries + 预览路由：建卡建样/return流水/CN省�
   assert.deepEqual(cnSamples.map(s => s.sample_no), ['CN-2019-5301', 'CN-2019-5302']);
   assert.equal(cnSamples[0].province, '53 云南省');
 
-  // 校验失败：CN 缺省份 400 / 非法年份 400
+  // 校验失败：CN 缺省份 400 / 非法年份 400 / 3 位国家码 400
   assert.equal((await app.inject({ method: 'POST', url: '/api/fta/registries', headers: H, payload: { year: '2026', country: 'CN', sample_count: 2, quantity: 1 } })).statusCode, 400);
   assert.equal((await app.inject({ method: 'POST', url: '/api/fta/registries', headers: H, payload: { year: '26', country: 'TH', sample_count: 2, quantity: 1 } })).statusCode, 400);
+  const r3 = await app.inject({ method: 'POST', url: '/api/fta/registries', headers: H, payload: { year: '2026', country: 'IDN', sample_count: 2, quantity: 1 } });
+  assert.equal(r3.statusCode, 400);
+  assert.match(r3.json().error, /2 位字母/);
+  assert.equal(get('SELECT COUNT(*) c FROM fta_sample WHERE country=\'IDN\'').c, 0); // 未写入任何 3 位码数据
 
   // operator 403
   const opTok = await makeUserAndToken(app, { username: 'op1', password: 'p', role: 'operator' });

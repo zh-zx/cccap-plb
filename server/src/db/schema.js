@@ -278,7 +278,7 @@ function seedDict() {
   const ins = (g, code, zh, en = '', order = 0) =>
     run('INSERT OR IGNORE INTO code_value (id, group_code, code, title_zh, title_en, sort_order) VALUES (?,?,?,?,?,?)',
       [crypto.randomUUID(), g, code, zh, en, order]);
-  const countries = [['CN','中国'],['JP','日本'],['KR','韩国'],['VN','越南'],['BD','孟加拉国'],['PK','巴基斯坦'],['KZ','哈萨克斯坦'],['KG','吉尔吉斯斯坦'],['PH','菲律宾'],['NP','尼泊尔'],['BT','不丹'],['LA','老挝'],['TH','泰国'],['IDN','印度尼西亚'],['GEO','格鲁吉亚'],['IND','印度'],['UZ','乌兹别克斯坦'],['TW','台湾'],['MY','马来西亚'],['IR','伊朗'],['IQ','伊拉克']];
+  const countries = [['CN','中国'],['JP','日本'],['KR','韩国'],['VN','越南'],['BD','孟加拉国'],['PK','巴基斯坦'],['KZ','哈萨克斯坦'],['KG','吉尔吉斯斯坦'],['PH','菲律宾'],['NP','尼泊尔'],['BT','不丹'],['LA','老挝'],['TH','泰国'],['ID','印度尼西亚'],['GE','格鲁吉亚'],['IN','印度'],['UZ','乌兹别克斯坦'],['TW','台湾'],['MY','马来西亚'],['IR','伊朗'],['IQ','伊拉克']];
   countries.forEach(([code, zh], i) => ins('country', code, zh, code, i));
   const provinces = ['北京市','天津市','河北省','山西省','内蒙古自治区','辽宁省','吉林省','黑龙江省','上海市','江苏省','浙江省','安徽省','福建省','江西省','山东省','河南省','湖北省','湖南省','广东省','广西壮族自治区','海南省','重庆市','四川省','贵州省','云南省','西藏自治区','陕西省','甘肃省','青海省','宁夏回族自治区','新疆维吾尔自治区'];
   provinces.forEach((zh, i) => ins('province', String(i + 1), zh, '', i));

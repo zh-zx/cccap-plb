@@ -19,6 +19,8 @@ function like(v) { return `%${String(v ?? '')}%`; }
 function validateRegistry(input = {}) {
   const country = String(input.country || '').trim().toUpperCase();
   if (!country) return { error: '来源国家必填' };
+  // 国家码统一 ISO 3166-1 alpha-2（2 位字母）；3 位码防再犯（2026-11-13 字典 IDN/GEO/IND 曾混 3 位）
+  if (!/^[A-Z]{2}$/.test(country)) return { error: '国家码必须是 2 位字母（ISO 3166-1 alpha-2，如 ID、TH、CN）' };
   const year = String(input.year ?? '').trim();
   if (!/^\d{4}$/.test(year)) return { error: '样品年份必须是 4 位数字（如 2026）' };
   const sampleCount = input.sample_count === undefined || input.sample_count === '' ? 2 : Number(input.sample_count);

@@ -16,6 +16,21 @@
 
 ---
 
+## [1.14.0] - 2026-11-13
+### 新增 Added: 国家码统一 ISO 3166-1 alpha-2（2 位字母）——真实使用反馈整改 A 项
+- **入口防线**：`server/src/routes/fta.js` `validateRegistry()` 加 2 位字母校验（`/^[A-Z]{2}$/`），3 位码报错「国家码必须是 2 位字母（ISO 3166-1 alpha-2，如 ID、TH、CN）」；preview 与 POST `/api/fta/registries` 共用同一校验点，一处覆盖两路。
+- **存量迁移（生产库，事务）**：字典种子与数据 `IDN→ID`、`GEO→GE`、`IND→IN`（code + title_en 同步）；`fta_sample` 14 条 country + 样品号 `IDN-2026-xx→ID-2026-xx`；`fta_card` 7 条 country + 卡号同款；`fta_return` 2 条 country；`fta_no_counter` scope `IDN-2026→ID-2026`（next_no=15 不丢号）。迁移前 `VACUUM INTO` 快照备份至 `server/data/backups/pre-iso-alpha2-20261113.db`；GEO/IND 存量先核实为 0 才执行；审计快照按惯例不改写。迁移后全库 3 位码残留归零（sample/card/return/isolate 四表复查）。
+- **种子防线**：`server/src/db/schema.js` 国家字典 21 国种子全部改 2 位码（新库不再产出 3 位码）。
+- **测试**：`fta-numbering.test.js` 补 3 位码拒绝用例（preview 400 + 错误文案 + POST 400 + 验证不落库）；npm test 134/134。
+
+### 变更 Changed: 版本号三处同步 1.14.0；`parseSampleNo` 保持兼容 3 位解析（历史/导入解析容错，写入入口已收口）
+
+### 修复 Fixed: 印尼 14 样品/7 卡编号由 IDN-2026-xx 修正为 ID-2026-xx（用户拍板「已分配的印尼样品 iso 代码从 idn 修改」）
+
+### 待办 TODO: B 项（样品筛选增强：进度筛选+计数）、C 项（收样台账+流程串联）、D 项（FTA DNA 与菌株存储分域）进行中
+
+---
+
 ## [1.13.0] - 2026-11-13
 ### 新增 Added: 用户裁决落实三件套（F5 DNA 盒 st001 同修 + FTA 页签归纳分组 + 库存图表与可排序表）
 - **DNA 盒 st001 同修（裁决①）**：`server/src/routes/fta.js` DNA 盒详情路由 rows/cols 推导加单字母行名限制（`/^([A-Za-z])(\d+)$/` 全部孔位满足才矩阵化），st001 类历史前缀命名（如 box01–07 的 st001..st004）退回**流式排**（rows/cols=null，前端 layoutCells 兜底），与 F7 归档侧同款修复对齐；`fta-dna-load.test.js` 补非规则命名盒测试例（npm test 134/134）。UI 目检：box01 流式排正常、HAAS* 无孔位盒显示空态引导。
