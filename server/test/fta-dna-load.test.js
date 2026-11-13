@@ -21,8 +21,9 @@ async function boot() {
   return { app, H, token };
 }
 
-// 造存储树：设备 → 层(可选) → 盒 → rows×cols 个 slot（A1..H12 行列序命名，与 locations ensureSlots 同规则）
-function makeBox({ rows = 8, cols = 12, withLevel = true, boxName } = {}) {
+// 造存储树：设备 → 层(可选) → 盒 → slot 列表（缺省 rows×cols 个 A1..H12 行列序命名，
+// 与 locations ensureSlots 同规则；传 names 可造 st001 一类非规则命名的盒）
+function makeBox({ rows = 8, cols = 12, withLevel = true, boxName, names } = {}) {
   const devId = uuid();
   run(`INSERT INTO storage_node (id, kind, name) VALUES (?, 'device', ?)`, [devId, `货架${devId.slice(0, 4)}`]);
   let parentId = devId;
@@ -34,9 +35,10 @@ function makeBox({ rows = 8, cols = 12, withLevel = true, boxName } = {}) {
   }
   const boxId = uuid();
   run(`INSERT INTO storage_node (id, parent_id, kind, name) VALUES (?, ?, 'box', ?)`, [boxId, parentId, boxName || `DNA-${boxId.slice(0, 4)}`]);
-  for (let r = 0; r < rows; r++) for (let c = 1; c <= cols; c++) {
+  const slotNames = names || Array.from({ length: rows * cols }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / cols))}${(i % cols) + 1}`);
+  for (const n of slotNames) {
     run(`INSERT INTO storage_node (id, parent_id, kind, name) VALUES (?, ?, 'slot', ?)`,
-      [uuid(), boxId, `${String.fromCharCode(65 + r)}${c}`]);
+      [uuid(), boxId, n]);
   }
   const slots = all(`SELECT * FROM storage_node WHERE parent_id=? AND kind='slot'`, [boxId]);
   return { devId, boxId, slots };
@@ -213,6 +215,25 @@ test('dna-boxes 清单：容量/占用/空孔数正确；网格按 A1..H12 排�
 
   // 404：非盒 / 不存在
   assert.equal((await app.inject({ url: `/api/fta/dna-boxes/${uuid()}`, headers: H })).statusCode, 404);
+});
+
+test('非规则命名盒（st001 历史前缀）：网格退回流式排 rows/cols=null，cells 保持原序', async () => {
+  const { app, H } = await boot();
+  // st001 是「前缀+数字」，parseWell 会宽容解析成「第 S 行」→ 矩阵推导失真，必须退回 null
+  const { boxId } = makeBox({ names: ['st001', 'st002', 'st003'], boxName: 'DNA-ST' });
+
+  const grid = (await app.inject({ url: `/api/fta/dna-boxes/${boxId}`, headers: H })).json();
+  assert.equal(grid.rows, null);
+  assert.equal(grid.cols, null);
+  assert.equal(grid.capacity, 3);
+  assert.deepEqual(grid.cells.map(c => c.well), ['st001', 'st002', 'st003']); // 原序，不做行列矩阵
+
+  // 对照：规则命名（单字母行+数字列）仍正常推导 rows/cols
+  const { boxId: regId } = makeBox({ rows: 2, cols: 3, boxName: 'DNA-REG' });
+  const reg = (await app.inject({ url: `/api/fta/dna-boxes/${regId}`, headers: H })).json();
+  assert.equal(reg.rows, 2);
+  assert.equal(reg.cols, 3);
+  assert.deepEqual(reg.cells.map(c => c.well)[0], 'A1');
 });
 
 test('样品详情返回完整位置路径；列表带孔位列数据；未入盒为 null', async () => {

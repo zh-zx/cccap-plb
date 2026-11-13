@@ -16,6 +16,7 @@ export function useChartTheme() {
   return {
     dark: root.getAttribute('data-theme') === 'dark',
     accent: cssv('--accent') || '#2F7A3A', ok: cssv('--ok') || '#1E8A46',
+    info: cssv('--info') || '#2563A8',
     warn: cssv('--warn') || '#C77800', danger: cssv('--danger') || '#C62828',
     text: cssv('--text') || '#14150F', dim: cssv('--text-dim') || '#7C7B70',
     border: cssv('--border') || '#E7E4D8', surface: cssv('--surface') || '#FCFBF7',

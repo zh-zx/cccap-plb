@@ -459,7 +459,9 @@ export default async function ftaRoutes(fastify) {
     });
     let rows = null, cols = null;
     const parsed = st.slots.map(s => parseWell(s.name));
-    if (st.slots.length && parsed.every(Boolean)) {
+    // 矩阵化只在「单字母行 + 数字列」的规则命名下进行；st001 这类历史前缀名 parseWell 会宽容解析成
+    // 「第 S 行」，推导出的行列矩阵失真 → 退回流式排（cells 原序，前端按 rows/cols=null 走 flow）。
+    if (st.slots.length && parsed.every(Boolean) && st.slots.every(s => /^([A-Za-z])(\d+)$/.test(String(s.name || '').trim()))) {
       rows = Math.max(...parsed.map(p => p.row)) + 1;
       cols = Math.max(...parsed.map(p => p.col)) + 1;
     }

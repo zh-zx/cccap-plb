@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { ClipboardList, Package, Pencil, Plus, Trash2, Wrench } from 'lucide-react';
 import { api, qs } from '../../api';
 import { EmptyState, Modal, SectionCard, SkeletonLines, StatCard, toast } from '../../components/ui';
+
+// 图表懒加载为独立 chunk：echarts 绝不能进 FtaHub 主块（主包瘦身硬约束），未就绪时骨架占位
+const InventoryChart = lazy(() => import('./InventoryChart'));
 
 // F8 库存采购统计：库存 = 采购 − 发放 − 损耗。
 // 采购/损耗在本页登记（流水表）；发放 = 发卡批次 quantity 之和（存量历史散卡未挂批次，不计入，避免双算）。
@@ -13,6 +16,36 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 // 损耗原因常用建议（datalist：既能点选也能自由输入）
 const LOSS_REASONS = ['破损', '过期', '写废', '丢失', '其他'];
 
+// ---- 分表排序（纯前端，每表 ≤ 十几行）：null = 服务端默认序 ----
+type SortState = { key: string; dir: 1 | -1 } | null;
+// 数字列按数值、文本列按显示名（zh 拼音）；桶行（未知年份/未记类型）没有真实键，无论升降恒垫底
+function sortStatRows(rows: any[], sort: SortState, textOf: (r: any) => string, bucket: (r: any) => boolean): any[] {
+  if (!sort) return rows;
+  return [...rows].sort((a, b) => {
+    const ba = bucket(a), bb = bucket(b);
+    if (ba !== bb) return ba ? 1 : -1;
+    const va = a[sort.key], vb = b[sort.key];
+    if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * sort.dir;
+    return textOf(a).localeCompare(textOf(b), 'zh-Hans-CN') * sort.dir;
+  });
+}
+// 点同列在升/降间翻转（降序 ▼）；点新列先升序（▲）
+const flipSort = (cur: SortState, key: string): { key: string; dir: 1 | -1 } =>
+  cur && cur.key === key ? { key, dir: cur.dir === 1 ? -1 : 1 } : { key, dir: 1 };
+
+// 可排序列头：hover 高亮 + 「点击排序」提示，激活列带 ▲/▼ 指示
+function SortTh({ label, num, col, sort, onSort }: { label: string; num?: boolean; col: string; sort: { key: string; dir: 1 | -1 } | null; onSort: (col: string) => void }) {
+  const active = sort?.key === col;
+  return (
+    <th className={`th-sort${num ? ' num' : ''}`} title="点击排序"
+      aria-sort={active ? (sort!.dir === 1 ? 'ascending' : 'descending') : 'none'}
+      onClick={() => onSort(col)}>
+      {label}
+      {active && <span aria-hidden style={{ color: 'var(--accent)', marginLeft: 2 }}>{sort!.dir === 1 ? '▲' : '▼'}</span>}
+    </th>
+  );
+}
+
 type Stats = { byType: any[]; byYear: any[]; totals: { purchased: number; issued: number; lost: number; stock: number } };
 
 export default function Inventory() {
@@ -22,6 +55,9 @@ export default function Inventory() {
   const [typeFilter, setTypeFilter] = useState(''); // '' = 全部类型
   const [role, setRole] = useState('');
   const canWrite = role === 'admin' || role === 'editor';
+  // 两张分表（按卡类型/按年份）的排序状态：null = 服务端默认序（年份升序未知垫底 / 字典序未记类型垫底）
+  const [typeSort, setTypeSort] = useState<SortState>(null);
+  const [yearSort, setYearSort] = useState<SortState>(null);
 
   // 卡类型字典（下拉选项：title_zh）
   const [types, setTypes] = useState<any[]>([]);
@@ -75,6 +111,16 @@ export default function Inventory() {
     return t?.title_zh || code;
   };
   const typeOptions = [...types.map(t => ({ code: t.code, title: t.title_zh || t.code })), { code: '', title: '未记类型（不知道规格选这个）' }];
+
+  // 排序后的分表行：未排序时保持服务端序（年份升序/未知垫底；卡类型字典序/未记类型垫底）
+  const typeRows = useMemo(
+    () => sortStatRows(stats?.byType ?? [], typeSort, (r: any) => r.title_zh || String(r.card_type ?? ''), (r: any) => r.card_type == null),
+    [stats, typeSort]);
+  const yearRows = useMemo(
+    () => sortStatRows(stats?.byYear ?? [], yearSort, (r: any) => r.year, (r: any) => r.year === '未知年份'),
+    [stats, yearSort]);
+  const sortType = (col: string) => setTypeSort(flipSort(typeSort, col));
+  const sortYear = (col: string) => setYearSort(flipSort(yearSort, col));
 
   // 概览数字：全部 → totals；单类型 → byType 对应行（无记录行给全 0）
   const filteredCell = (): { purchased: number; issued: number; lost: number; stock: number } => {
@@ -178,23 +224,32 @@ export default function Inventory() {
       {/* 按卡类型 */}
       <SectionCard eyebrow="统计" title="按卡类型">
         {statsLoading ? <SkeletonLines rows={4} /> : (
-          stats && stats.byType.length > 0 ? (
-            <div style={{ overflow: 'auto' }}>
-              <table className="table">
-                <thead><tr><th>卡类型</th><th className="num">采购</th><th className="num">发放</th><th className="num">损耗</th><th className="num">剩余库存</th></tr></thead>
-                <tbody>
-                  {stats.byType.map((t, i) => (
-                    <tr key={t.card_type ?? '__unset'}>
-                      <td>{t.title_zh}{t.card_type == null && <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>（card_type 空的历史记录）</span>}</td>
-                      <td className="num">{t.purchased}</td>
-                      <td className="num">{t.issued}</td>
-                      <td className="num">{t.lost}</td>
-                      <td className="num">{t.stock < 0 ? <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{t.stock}</span> : t.stock}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          stats && typeRows.length > 0 ? (
+            <>
+              <div className="muted" style={{ fontSize: 'var(--fs-xs)', padding: '0 0 var(--sp-3)' }}>点列头可按该列排序（多维表格用法）。</div>
+              <div style={{ overflow: 'auto' }}>
+                <table className="table">
+                  <thead><tr>
+                    <SortTh label="卡类型" col="title_zh" sort={typeSort} onSort={sortType} />
+                    <SortTh label="采购" num col="purchased" sort={typeSort} onSort={sortType} />
+                    <SortTh label="发放" num col="issued" sort={typeSort} onSort={sortType} />
+                    <SortTh label="损耗" num col="lost" sort={typeSort} onSort={sortType} />
+                    <SortTh label="剩余库存" num col="stock" sort={typeSort} onSort={sortType} />
+                  </tr></thead>
+                  <tbody>
+                    {typeRows.map(t => (
+                      <tr key={t.card_type ?? '__unset'}>
+                        <td>{t.title_zh}{t.card_type == null && <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>（card_type 空的历史记录）</span>}</td>
+                        <td className="num">{t.purchased}</td>
+                        <td className="num">{t.issued}</td>
+                        <td className="num">{t.lost}</td>
+                        <td className="num">{t.stock < 0 ? <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{t.stock}</span> : t.stock}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           ) : (
             <EmptyState icon={<Package size={20} />} title="还没有任何采购/发放记录"
               hint="先在下方「采购批次」补录历史采购、在「发卡批次」确认历史发放，这里就会出现按卡类型的库存表。" />
@@ -202,26 +257,41 @@ export default function Inventory() {
         )}
       </SectionCard>
 
-      {/* 按年份 */}
+      {/* 按年份：年份图（独立懒加载 chunk，传服务端原始序保持时间轴升序）+ 可排序分表 */}
       <SectionCard eyebrow="统计" title="按年份">
         {statsLoading ? <SkeletonLines rows={4} /> : (
-          stats && stats.byYear.length > 0 ? (
-            <div style={{ overflow: 'auto' }}>
-              <table className="table">
-                <thead><tr><th>年份</th><th className="num">采购</th><th className="num">发放</th><th className="num">损耗</th><th className="num">剩余库存</th></tr></thead>
-                <tbody>
-                  {stats.byYear.map(y => (
-                    <tr key={y.year}>
-                      <td>{y.year === '未知年份' ? <span className="muted">未知年份（日期没填的记录）</span> : <span className="num">{y.year}</span>}</td>
-                      <td className="num">{y.purchased}</td>
-                      <td className="num">{y.issued}</td>
-                      <td className="num">{y.lost}</td>
-                      <td className="num">{y.stock < 0 ? <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{y.stock}</span> : y.stock}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          stats && yearRows.length > 0 ? (
+            <>
+              <div className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.6, padding: '0 0 var(--sp-3)' }}>
+                图为全部卡类型合计；上方『看哪种卡』筛选只切换总览数字。
+              </div>
+              <Suspense fallback={<SkeletonLines rows={5} />}>
+                <InventoryChart byYear={stats.byYear} />
+              </Suspense>
+              <div className="muted" style={{ fontSize: 'var(--fs-xs)', padding: 'var(--sp-3) 0 var(--sp-2)' }}>点列头可按该列排序（多维表格用法）。</div>
+              <div style={{ overflow: 'auto' }}>
+                <table className="table">
+                  <thead><tr>
+                    <SortTh label="年份" col="year" sort={yearSort} onSort={sortYear} />
+                    <SortTh label="采购" num col="purchased" sort={yearSort} onSort={sortYear} />
+                    <SortTh label="发放" num col="issued" sort={yearSort} onSort={sortYear} />
+                    <SortTh label="损耗" num col="lost" sort={yearSort} onSort={sortYear} />
+                    <SortTh label="剩余库存" num col="stock" sort={yearSort} onSort={sortYear} />
+                  </tr></thead>
+                  <tbody>
+                    {yearRows.map(y => (
+                      <tr key={y.year}>
+                        <td>{y.year === '未知年份' ? <span className="muted">未知年份（日期没填的记录）</span> : <span className="num">{y.year}</span>}</td>
+                        <td className="num">{y.purchased}</td>
+                        <td className="num">{y.issued}</td>
+                        <td className="num">{y.lost}</td>
+                        <td className="num">{y.stock < 0 ? <span style={{ color: 'var(--danger)', fontWeight: 600 }}>{y.stock}</span> : y.stock}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           ) : (
             <EmptyState icon={<ClipboardList size={20} />} title="还没有可按年份统计的记录"
               hint="采购/损耗登记时填了日期、发卡批次带发放年份后，这里会按年汇总。" />

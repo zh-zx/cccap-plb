@@ -132,6 +132,17 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   white-space:nowrap; transition:background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-base) var(--ease); }
 .tab:hover{ color:var(--text); }
 .tab.active{ background:var(--accent); color:var(--accent-contrast); box-shadow:var(--shadow-1); }
+/* 二级页签条：组签（.tabs）下方的组内页签，下划线式、弱化 */
+.subtab{ font-family:var(--font-ui); font-size:var(--fs-xs); font-weight:600; color:var(--text-dim);
+  background:transparent; border:none; border-bottom:2px solid transparent; cursor:pointer;
+  padding:var(--sp-2) var(--sp-3); white-space:nowrap;
+  transition:color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease); }
+.subtab:hover{ color:var(--text); }
+.subtab.active{ color:var(--accent-strong); border-bottom-color:var(--accent); }
+
+/* 可排序列头（库存分表等）：hover 提示可点击 */
+.th-sort{ cursor:pointer; user-select:none; }
+.th-sort:hover{ color:var(--text); background:var(--surface-2); }
 
 /* ---- 卡片 ---- */
 .card{ background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
