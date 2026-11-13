@@ -10,6 +10,7 @@ import { PROVINCE_CODE, allocateMany, previewAllocation } from '../services/fta-
 import { analyzeSampling, confirmSampling, uploadDir } from '../services/fta-sampling-import.js';
 import { analyzeSsr, confirmSsr } from '../services/fta-ssr-import.js';
 import { nodePath, dnaBoxStats, parseWell } from '../services/fta-dna.js';
+import { archiveBoxes, archiveBoxDetail, cardSamples, resolveCardLocation, locateCard } from '../services/fta-archive.js';
 
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
@@ -638,5 +639,40 @@ export default async function ftaRoutes(fastify) {
       after: { batch_no: batch.batch_no, result_file_path: p, count: targets.length, sample_nos: targets.map(t => t.sample_no) },
     });
     return { bound: targets.length, result_file_path: p, sample_nos: targets.map(t => t.sample_no) };
+  });
+
+  // ---- F7 归档盒可视化（纯只读，全部登录即可）----
+  // 卡的归档位置 = fta_card.storage_node_id（盒内孔位或直接挂盒）；盒清单只列有卡归档的盒，空态由前端引导去建盒。
+  fastify.get('/api/fta/archive-boxes', { preHandler: [authMiddleware] }, async () => ({ rows: archiveBoxes() }));
+
+  // 盒详情 = 孔位网格：cells 按 A1.. 行列序，card=该孔上的卡（挂卡总数/盒级挂卡见 cards/unpositioned）
+  fastify.get('/api/fta/archive-boxes/:id', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const detail = archiveBoxDetail(req.params.id);
+    if (!detail) return reply.status(404).send({ error: '未找到该存储盒（或该节点不是盒）' });
+    return detail;
+  });
+
+  // 点卡看卡上样品：卡须确实在此盒（挂盒本身或盒内孔位），防跨盒取数
+  fastify.get('/api/fta/archive-boxes/:id/cards/:cardId', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const card = get('SELECT * FROM fta_card WHERE id=?', [req.params.cardId]);
+    if (!card) return reply.status(404).send({ error: '未找到该卡片' });
+    const loc = resolveCardLocation(card.storage_node_id);
+    if (!loc || loc.box.id !== req.params.id) return reply.status(404).send({ error: '该卡不在该盒内' });
+    return {
+      card: { id: card.id, card_no: card.card_no, sample_count: card.sample_count, country: card.country, sample_year: card.sample_year, province: card.province, return_date: card.return_date, note: card.note },
+      well: loc.slot ? (loc.slot.name || loc.slot.code || null) : null,
+      samples: cardSamples(card),
+    };
+  });
+
+  // 卡号定位：容忍有无连字符等写法差异（normalizeNo 双向归一），顺序 = 卡号 → 样品号 → 老卡号
+  fastify.get('/api/fta/archive-locate', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const q = String(req.query.q ?? '').trim();
+    if (!q) return reply.status(400).send({ error: '请输入卡号或样品号（如 BD-2024-01 或 BD202401）' });
+    const r = locateCard(q);
+    if (r.notFound) {
+      return reply.status(404).send({ error: '没有找到该卡号/样品号的归档位置。可试试不带连字符的写法（如 BD202401），或到「样品」页确认编号。' });
+    }
+    return r.hit;
   });
 }

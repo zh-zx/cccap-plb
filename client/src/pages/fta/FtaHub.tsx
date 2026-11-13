@@ -7,9 +7,10 @@ import SsrImport from './SsrImport';
 import SeqBatches from './SeqBatches';
 import Samples from './Samples';
 import DnaBoxes from './DnaBoxes';
+import ArchiveBoxes from './ArchiveBoxes';
 import Import from './Import';
 
-const TABS: [string, string][] = [['batches', '发卡批次'], ['registry', '收样登记'], ['sampling', '采样信息'], ['ssr', 'SSR 结果'], ['seq', '送测'], ['samples', '样品'], ['dna', 'DNA 盒'], ['import', '结果导入']];
+const TABS: [string, string][] = [['batches', '发卡批次'], ['registry', '收样登记'], ['sampling', '采样信息'], ['ssr', 'SSR 结果'], ['seq', '送测'], ['samples', '样品'], ['dna', 'DNA 盒'], ['archive', '归档'], ['import', '结果导入']];
 
 // 深链：#/fta?tab=xxx 直落指定页签（收样登记成功页跳样品列表等场景）
 function tabFromHash(): string | null {
@@ -39,6 +40,7 @@ export default function FtaHub() {
         {tab === 'seq' && <SeqBatches />}
         {tab === 'samples' && <Samples />}
         {tab === 'dna' && <DnaBoxes />}
+        {tab === 'archive' && <ArchiveBoxes />}
         {tab === 'import' && <Import />}
       </div>
     </div>

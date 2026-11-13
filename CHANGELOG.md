@@ -16,6 +16,21 @@
 
 ---
 
+## [1.11.0] - 2026-11-13
+### 新增 Added: 归档盒可视化（FTA 卡工作流升级 F7）
+- **共享服务** `server/src/services/fta-archive.js`（新）：`resolveCardLocation`（卡归档位置解析：挂孔位→取所属盒、直接挂盒→盒级挂卡、误挂层/设备的脏数据尽力向上归盒，孤儿节点返回 null 不报错）、`archiveBoxes`（只列有卡归档的盒，聚合 `capacity/used(已挂卡的不同孔位)/cards(挂卡总数，含盒级)/free`）、`archiveBoxDetail`（盒网格：孔位按 A1.. 行列序、rows/cols 由孔名推导（非规则命名 null 前端流式排）、一孔多卡取 card_no 最小者展示、盒级挂卡进 `unpositioned`）、`cardSamples`、`locateCard`（定位引擎）。复用 storage_node 既有树与 `fta-dna.js` 的 parseWell/sortSlots/nodePath，不加表不加列（`fta_card.storage_node_id` 已存在）。
+- **新路由**（`server/src/routes/fta.js`，纯只读、全部登录即可读）：①`GET /api/fta/archive-boxes`：有卡盒清单 `{node_id,name,title,capacity,used,cards,free}`，无数据返回空 rows（前端空态引导建盒）；②`GET /api/fta/archive-boxes/:id`：盒网格 `{box,capacity,used,cards,free,rows,cols,cells:[{slot_id,well,card:{card_id,card_no,sample_count,country,sample_year}|null}],unpositioned}`；③`GET /api/fta/archive-boxes/:id/cards/:cardId`：卡上样品清单（样品号/寄主/品种/结果状态/well_no/采样年月日），卡须确实在该盒（挂盒本身或盒内孔位），跨盒取数 404；④`GET /api/fta/archive-locate?q=`：卡号定位——`normalizeNo` 双向归一匹配（SQL 端 `UPPER(REPLACE(...))` 同口径，剥 `- 空格 _ . \t \n \r \f \v`），匹配顺序 **卡号 → 样品号 → 老卡号 old_card_no**；命中返回 `{card_id,card_no,box:{node_id,name,title},well(挂孔位时),path(设备/层/盒/孔完整路径),unpositioned(挂盒不挂孔=true),duplicates(归一后同号的其他记录，防重提示返回第一个)}`；未命中 404 中文引导（提示无连字符写法），空 q 400。
+- **前端「归档」页**（`client/src/pages/fta/ArchiveBoxes.tsx` 新；FTA 页签顺序 batches/registry/sampling/ssr/seq/samples/dna/**archive**/import）：顶部搜索定位框（placeholder「输入卡号或样品号，如 BD-2024-01 / BD202401」，回车/按钮触发，白话说明「有无连字符都可以」）→ 命中自动选中该盒 + 高亮孔位（accent-2 双环 + 自动滚进视野，tooltip 显示卡号与样品数）+ toast「已定位到 XX 盒 A3 · 完整路径」；未命中 toast 引导换写法；卡没归档/样品没挂卡分别给下一步引导。选盒下拉（盒名（设备/层路径）· 剩 N 位）→ 网格热力（绿=已挂卡、灰=空位，复用 `.well` 类与 layoutCells 规则）→ 点卡抽屉：卡号/样品数/归档位置/来源年份/回收日期/省份 + 样品清单表（样品号可跳样品页）+「在样品列表打开」；整盒挂卡在网格下方单独列出（ghost 按钮，点击同样开抽屉）。空态：无盒→建盒引导、盒无孔位→去存储模块填行列。全页只读无写按钮。
+- 测试 `server/test/fta-archive.test.js`（新，12 例）：盒清单聚合（只列有卡盒/孤立卡忽略/盒级挂卡不占孔）、盒详情网格（rows/cols 推导/A1.. 行列序/卡映射/unpositioned/404/**st001 类历史前缀名不矩阵化退流式**）、点卡样品（清单字段/跨盒 404/整盒挂卡 well=null）、定位（连字符/无连字符/空格下划线点写法/样品号/散样未挂卡引导/老卡号多样品归并一卡/多命中 duplicates/未命中 404/空 q 400/卡号优先于样品号）、权限（未登录 401/viewer 200）。
+
+### 变更 Changed: FTA 管理页签由 8 个变 9 个（「归档」插在「DNA 盒」之后——卡的归档位置与 DNA 孔位同属存储语义，两视图相邻）；前端版本号三处同步 1.11.0
+
+### 修复 Fixed: 无
+
+### 待办 TODO: F8 库存采购统计，见 `docs/plans/2026-11-11-FTA工作流升级-F1-F8.md`
+
+---
+
 ## [1.10.0] - 2026-11-12
 ### 新增 Added: 送测批次 + 结果文件（FTA 卡工作流升级 F6）
 - **新表 `fta_seq_batch`**（`schema.js` 幂等建表）：`id, batch_no(唯一), sent_date(业务日期，非实时补录), lab, note, created_by, created_at`；`fta_sample` 幂等加列 `seq_batch_id`（一个样品同一时间只属一个送测批次，重新送测=改列+审计留痕，轻量关联不建流转表）与 `result_file_path`（测序实验室返回的结果文件下载到本机后的保存路径，独立列）。
