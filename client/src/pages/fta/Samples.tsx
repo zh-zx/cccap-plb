@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
-import { Download, FlaskConical, Grid3x3, ScanLine, Upload } from 'lucide-react';
+import { Download, FlaskConical, Grid3x3, ScanLine, Send, Upload } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
 import { StatusPill, STAGE_TONE, RESULT_TONE, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -123,6 +123,13 @@ export default function Samples() {
   const [dnaGrid, setDnaGrid] = useState<any>(null); // 选中盒的孔位网格（算第一个空孔 / 剩余数）
   const [dnaStart, setDnaStart] = useState('');
   const [dnaBusy, setDnaBusy] = useState(false);
+  // F6 批量送测：勾选样品 → 选送测批次 → 确认（已属其他批的样品会改挂到选中批次，原批次留审计）
+  const [seqOpen, setSeqOpen] = useState(false);
+  const [seqBatches, setSeqBatches] = useState<any[]>([]);
+  const [seqBatchId, setSeqBatchId] = useState('');
+  const [seqBusy, setSeqBusy] = useState(false);
+  // F6 详情抽屉只读展示：样品所属送测批次号（按 id 从批次清单换算）
+  const [seqBatchLabel, setSeqBatchLabel] = useState('');
 
   async function load() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: size, offset: (page - 1) * size })); setRows(r.rows); setTotal(r.total); setChecked([]); }
   async function loadCards() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: 200, offset: 0 })); setCardRows(r.rows); }
@@ -194,6 +201,29 @@ export default function Samples() {
     finally { setDnaBusy(false); }
   }
 
+  // F6 批量送测：拉批次清单（默认选第一个），确认后勾选样品全部挂到选中批次
+  async function openSeqModal() {
+    setSeqOpen(true); setSeqBatchId('');
+    try {
+      const r = await api('/api/fta/seq-batches' + qs({ limit: 500 }));
+      const list: any[] = r.rows || [];
+      setSeqBatches(list);
+      setSeqBatchId(list[0] ? list[0].id : '');
+    } catch (e: any) { toast(e.message || '读取送测批次失败', 'danger'); }
+  }
+  async function submitSeqAdd() {
+    if (!checked.length || !seqBatchId) return;
+    setSeqBusy(true);
+    try {
+      const r = await api(`/api/fta/seq-batches/${seqBatchId}/samples`, { method: 'POST', body: JSON.stringify({ ids: checked }) });
+      const moved = (r.moved || []).length;
+      toast(`已把 ${r.added} 个样品加入批次 ${r.batch_no}${moved ? `（其中 ${moved} 个原属其他批次，已改挂本批）` : ''}`, 'ok');
+      setSeqOpen(false); setChecked([]);
+      load(); if (view === 'card') loadCards();
+    } catch (e: any) { toast(e.message || '送测入批失败', 'danger'); }
+    finally { setSeqBusy(false); }
+  }
+
   // 位置树扁平化（设备 / 盒 / 孔位，最多 3 层）
   async function flatLocsDeep() {
     const roots = (await api('/api/locations?root=1')).rows; const out: any[] = [];
@@ -217,6 +247,11 @@ export default function Samples() {
     setDnaPath(full.dna_location?.path || '');
     // 兜底：老客户端/异常情况没有 dna_location.path 时仍走原 path 接口
     if (!full.dna_location?.path && full.dna_location_node_id) { try { const p = await api(`/api/locations/${full.dna_location_node_id}/path`); setDnaPath(p.path || ''); } catch { setDnaPath(''); } }
+    // F6 只读展示：按批次详情换算批次号（批次被删时提示）
+    if (full.seq_batch_id) {
+      try { const r = await api(`/api/fta/seq-batches/${full.seq_batch_id}`); setSeqBatchLabel(r.batch?.batch_no || ''); }
+      catch { setSeqBatchLabel('批次已删除'); }
+    } else setSeqBatchLabel('');
     setLocOpts(await flatLocsDeep());
   }
   // 关联菌株搜索（防抖）
@@ -327,9 +362,14 @@ export default function Samples() {
               )}
               <div style={{ marginLeft: 'auto', alignSelf: 'flex-end', display: 'flex', gap: 8 }}>
                 {(role === 'admin' || role === 'editor') && (
-                  <button className="btn btn-ghost" onClick={openDnaModal} title="把勾选样品批量放进 DNA 盒的空孔里（提取完成与否都可以入盒占位）">
-                    <Grid3x3 size={16} />入 DNA 盒
-                  </button>
+                  <>
+                    <button className="btn btn-ghost" onClick={openSeqModal} title="把勾选样品编入一个送测批次（结果回来后在「送测」页绑结果文件路径）">
+                      <Send size={16} />送测
+                    </button>
+                    <button className="btn btn-ghost" onClick={openDnaModal} title="把勾选样品批量放进 DNA 盒的空孔里（提取完成与否都可以入盒占位）">
+                      <Grid3x3 size={16} />入 DNA 盒
+                    </button>
+                  </>
                 )}
                 <button className="btn btn-primary" onClick={submitBatch} disabled={batchBusy}>{batchBusy ? '更新中…' : `更新 ${checked.length} 个样品`}</button>
               </div>
@@ -419,6 +459,16 @@ export default function Samples() {
                 <AlleleChips j={draft.alleles_json} />
               </div>
             )}
+            <div>
+              <span className="label">送测批次 / 结果文件路径（只读）</span>
+              <span className="muted" style={{ display: 'block', fontSize: 'var(--fs-xs)', lineHeight: 1.5, margin: '2px 0 4px' }}>该样品编入的送测批次、测序结果文件在本机的保存路径。绑定/修改到「送测」页做（整批绑或单个绑，这里只看）。</span>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span className="pill mono">{seqBatchLabel || '未入送测批次'}</span>
+                {sel.result_file_path
+                  ? <span className="mono" style={{ fontSize: 'var(--fs-xs)', wordBreak: 'break-all' }}>{sel.result_file_path}</span>
+                  : <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>未绑定结果文件路径</span>}
+              </div>
+            </div>
             <div className="label" style={{ marginTop: 'var(--sp-3)' }}>DNA 五阶段（业务日期，可后补）</div>
             {[
               ['提取', 'extract_status', 'extract_date', 'extract_operator'],
@@ -524,6 +574,28 @@ export default function Samples() {
                 </div>
               )}
             </>
+          )}
+        </div>
+      </Modal>
+
+      {/* F6 批量送测：选批次 → 确认入批；无批次时空态引导先去「送测」页建批 */}
+      <Modal open={seqOpen} onClose={() => setSeqOpen(false)} title={`送测（${checked.length} 个样品）`}
+        footer={<><button className="btn btn-ghost" onClick={() => setSeqOpen(false)}>取消</button><button className="btn btn-primary" onClick={submitSeqAdd} disabled={seqBusy || !seqBatchId}>{seqBusy ? '入批中…' : `加入批次 ${checked.length} 个`}</button></>}>
+        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>
+            送测：把勾选样品编入同一个送测批次（一次寄出测序的样品组）。已属其他批次的样品会改挂到本批，原批次号保留在审计日志里可追溯。
+          </div>
+          {seqBatches.length === 0 ? (
+            <EmptyState icon={<Send size={20} />} title="还没有送测批次"
+              hint="先到「FTA 卡管理 → 送测」页点「新建批次」建一个批次（批次号自动生成，如 SEQ-2026-001），再回来这里勾选样品入批。" />
+          ) : (
+            <div className="field" style={{ minWidth: 320 }}>
+              <span className="label">加入哪个批次</span>
+              <select className="select" value={seqBatchId} onChange={e => setSeqBatchId(e.target.value)}>
+                {seqBatches.map((b: any) => <option key={b.id} value={b.id}>{b.batch_no}（送测 {b.sent_date || '未记日期'} · 已有 {b.sample_count} 个样品）</option>)}
+              </select>
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>括号里是送测日期与该批已有样品数；没有合适的批次就到「送测」页新建一个。结果文件回来后在「送测」页绑路径。</span>
+            </div>
           )}
         </div>
       </Modal>

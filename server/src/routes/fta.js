@@ -122,10 +122,21 @@ export default async function ftaRoutes(fastify) {
       [id, s.sample_no, s.card_id || null, s.well_no, s.host || null, s.variety || null, s.sampler || null, s.collect_year || null, s.collect_month || null, s.collect_day || null, s.nearby_town || null, s.longitude, s.latitude, s.country || null, s.province || null, s.old_card_no || null, s.note || null, s.extract_status || '未开始', s.extract_date || null, s.extract_operator || null, s.dna_location_node_id || null, s.pcr_status || '未开始', s.pcr_date || null, s.seq_status || '未开始', s.seq_date || null, s.result_status, s.genotype_json, s.isolate_id || null, req.user.id]);
     return { id };
   });
-  fastify.patch('/api/fta/samples/:id', { preHandler: [authMiddleware, canEdit] }, async (req) => {
-    const allowed = ['host','variety','sampler','collect_year','collect_month','collect_day','nearby_town','longitude','latitude','country','province','old_card_no','note','extract_status','extract_date','extract_operator','dna_location_node_id','pcr_status','pcr_date','seq_status','seq_date','result_status','genotype_json','isolate_id','well_no'];
+  fastify.patch('/api/fta/samples/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const allowed = ['host','variety','sampler','collect_year','collect_month','collect_day','nearby_town','longitude','latitude','country','province','old_card_no','note','extract_status','extract_date','extract_operator','dna_location_node_id','pcr_status','pcr_date','seq_status','seq_date','result_status','genotype_json','isolate_id','well_no','seq_batch_id','result_file_path'];
     const body = { ...req.body };
     if ('genotype' in body) { const n = normalizeSample({ genotype: body.genotype, result_status: body.result_status }); body.genotype_json = n.genotype_json; body.result_status = n.result_status; delete body.genotype; }
+    // F6：seq_batch_id 非空时必须是真实存在的送测批次（空/null = 移出批次）；result_file_path 限长
+    if ('seq_batch_id' in body && body.seq_batch_id != null && String(body.seq_batch_id).trim() !== '') {
+      const bid = String(body.seq_batch_id).trim();
+      if (!get('SELECT id FROM fta_seq_batch WHERE id=?', [bid])) return reply.status(400).send({ error: '送测批次不存在，请刷新送测批次列表后重试' });
+      body.seq_batch_id = bid;
+    }
+    if ('result_file_path' in body && body.result_file_path != null) {
+      const p = String(body.result_file_path).trim();
+      if (p.length > 500) return reply.status(400).send({ error: '结果文件路径过长（最多 500 个字符）' });
+      body.result_file_path = p || null;
+    }
     const cols = Object.keys(body).filter(k => allowed.includes(k));
     if (cols.length) run(`UPDATE fta_sample SET ${cols.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
     writeAudit({ table: 'fta_sample', recordId: req.params.id, action: 'UPDATE', req, after: body });
@@ -456,5 +467,176 @@ export default async function ftaRoutes(fastify) {
       capacity: st.capacity, used: st.used, free: st.free, fta_used: st.fta_used, tube_used: st.tube_used,
       rows, cols, cells,
     };
+  });
+
+  // ---- F6 送测批次 + 结果文件 ----
+  // 批次号计数器：复用 fta_no_counter，scope='SEQ-<年>'，格式 SEQ-2026-001（三位补零）。
+  // 年取送测业务日期的年（非实时补录原则），缺省落当年。手填号被占用时自动编号跳过不撞车。
+  function nextSeqBatchNo(sentDate) {
+    const year = /^\d{4}-/.test(String(sentDate || '')) ? String(sentDate).slice(0, 4) : String(new Date().getFullYear());
+    const scope = `SEQ-${year}`;
+    return tx((h) => {
+      const row = h.get('SELECT next_no FROM fta_no_counter WHERE scope=?', [scope]);
+      let n = row ? row.next_no : 1;
+      if (!row) h.run('INSERT INTO fta_no_counter (scope, next_no) VALUES (?,?)', [scope, n]);
+      let batchNo = '';
+      for (;;) {
+        batchNo = `SEQ-${year}-${String(n).padStart(3, '0')}`;
+        if (!h.get('SELECT 1 x FROM fta_seq_batch WHERE batch_no=?', [batchNo])) break;
+        n++; // 手填批次占了这个号：跳到下一个
+      }
+      h.run('UPDATE fta_no_counter SET next_no=? WHERE scope=?', [n + 1, scope]);
+      return batchNo;
+    });
+  }
+  function validateSeqBatch(input = {}) {
+    if ('batch_no' in input && input.batch_no != null && String(input.batch_no).trim() !== '') {
+      const no = String(input.batch_no).trim();
+      if (no.length > 50) return { error: '批次号不超过 50 个字符' };
+      return { v: { batchNo: no, auto: false } };
+    }
+    const sent = input.sent_date == null || String(input.sent_date).trim() === '' ? null : String(input.sent_date).trim();
+    if (sent && !/^\d{4}-\d{2}-\d{2}$/.test(sent)) return { error: '送测日期格式须为 YYYY-MM-DD（如 2026-11-12），或留空' };
+    return { v: { batchNo: null, auto: true, sentDate: sent } };
+  }
+
+  // 建批次：batch_no 留空自动生成（SEQ-年-序号，年取送测日期）；手填须唯一
+  fastify.post('/api/fta/seq-batches', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const chk = validateSeqBatch(req.body || {});
+    if (chk.error) return reply.status(400).send({ error: chk.error });
+    const d = req.body || {};
+    const lab = d.lab == null ? null : String(d.lab).trim().slice(0, 100) || null;
+    const note = d.note == null ? null : String(d.note).trim().slice(0, 1000) || null;
+    let sentDate = d.sent_date == null || String(d.sent_date).trim() === '' ? null : String(d.sent_date).trim();
+    if (sentDate && !/^\d{4}-\d{2}-\d{2}$/.test(sentDate)) return reply.status(400).send({ error: '送测日期格式须为 YYYY-MM-DD（如 2026-11-12），或留空' });
+    let batchNo;
+    if (chk.v.auto) {
+      batchNo = nextSeqBatchNo(sentDate);
+    } else {
+      batchNo = chk.v.batchNo;
+      if (get('SELECT id FROM fta_seq_batch WHERE batch_no=?', [batchNo])) return reply.status(400).send({ error: `批次号 ${batchNo} 已存在，请换一个（或留空自动生成）` });
+    }
+    const id = uuid();
+    run(`INSERT INTO fta_seq_batch (id, batch_no, sent_date, lab, note, created_by) VALUES (?,?,?,?,?,?)`,
+      [id, batchNo, sentDate, lab, note, req.user.id]);
+    writeAudit({ table: 'fta_seq_batch', recordId: id, action: 'CREATE', req, after: { batch_no: batchNo, sent_date: sentDate, lab, auto: chk.v.auto } });
+    return { id, batch_no: batchNo };
+  });
+
+  // 批次列表（带每批样品数），q 搜批次号/实验室
+  fastify.get('/api/fta/seq-batches', { preHandler: [authMiddleware] }, async (req) => {
+    const { q, limit = 100, offset = 0 } = req.query;
+    const where = q ? 'WHERE b.batch_no LIKE ? OR b.lab LIKE ?' : '';
+    const params = q ? [like(q), like(q)] : [];
+    const rows = all(`SELECT b.*, (SELECT COUNT(*) FROM fta_sample f WHERE f.seq_batch_id=b.id) AS sample_count
+      FROM fta_seq_batch b ${where} ORDER BY b.created_at DESC, b.rowid DESC LIMIT ? OFFSET ?`, [...params, +limit, +offset]);
+    const total = get(`SELECT COUNT(*) c FROM fta_seq_batch b ${where}`, params).c;
+    return { rows, total };
+  });
+
+  // 批次详情：含样品清单（送测阶段状态/结果状态/已绑结果文件路径）
+  fastify.get('/api/fta/seq-batches/:id', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const batch = get('SELECT * FROM fta_seq_batch WHERE id=?', [req.params.id]);
+    if (!batch) return reply.status(404).send({ error: '未找到该送测批次' });
+    const samples = all(`SELECT id, sample_no, country, host, variety, seq_status, seq_date, result_status, result_file_path
+      FROM fta_sample WHERE seq_batch_id=? ORDER BY sample_no`, [req.params.id]);
+    return { batch, samples };
+  });
+
+  // 样品入批：覆盖语义——已属其他批的样品直接改挂到本批（原批次号记入审计留痕），一次送测以最后入批为准
+  fastify.post('/api/fta/seq-batches/:id/samples', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const batch = get('SELECT * FROM fta_seq_batch WHERE id=?', [req.params.id]);
+    if (!batch) return reply.status(404).send({ error: '未找到该送测批次' });
+    const b = req.body || {};
+    if (!Array.isArray(b.ids) || b.ids.length === 0) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+    const ids = [...new Set(b.ids.map((x) => String(x ?? '').trim()).filter(Boolean))];
+    if (!ids.length) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+    if (ids.length > 500) return reply.status(400).send({ error: '一次最多入批 500 个样品' });
+    const phIds = ids.map(() => '?').join(',');
+    const sampleRows = all(`SELECT id, sample_no, seq_batch_id FROM fta_sample WHERE id IN (${phIds})`, ids);
+    const found = new Map(sampleRows.map(r => [r.id, r]));
+    const missing = ids.filter(id => !found.has(id));
+    if (missing.length) return reply.status(400).send({ error: `有 ${missing.length} 个样品 id 不存在（如 ${missing[0]}），请刷新列表后重试` });
+    // 覆盖：先记原批次号（审计留痕），再统一改挂本批
+    const fromIds = [...new Set(sampleRows.map(r => r.seq_batch_id).filter(v => v && v !== batch.id))];
+    const fromNoOf = new Map(fromIds.map(fid => [fid, (get('SELECT batch_no FROM fta_seq_batch WHERE id=?', [fid]) || {}).batch_no || fid]));
+    const added = tx((h) => {
+      for (const id of ids) h.run(`UPDATE fta_sample SET seq_batch_id=?, updated_at=datetime('now') WHERE id=?`, [batch.id, id]);
+      return ids.length;
+    });
+    const moved = sampleRows.filter(r => r.seq_batch_id && r.seq_batch_id !== batch.id)
+      .map(r => ({ sample_no: r.sample_no, from_batch_id: r.seq_batch_id, from_batch_no: fromNoOf.get(r.seq_batch_id) || null }));
+    writeAudit({
+      table: 'fta_sample', recordId: `seq-batch-add:${batch.id}`, action: 'SEQ_BATCH_ADD', req,
+      after: { batch_no: batch.batch_no, ids, count: added, moved_from: fromIds.map(f => fromNoOf.get(f)) },
+    });
+    return { added, ids, batch_no: batch.batch_no, moved };
+  });
+
+  // 样品移出批次：仅对属于本批的样品生效；不存在 id 拒绝，属其他批的忽略并回报
+  fastify.delete('/api/fta/seq-batches/:id/samples', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const batch = get('SELECT * FROM fta_seq_batch WHERE id=?', [req.params.id]);
+    if (!batch) return reply.status(404).send({ error: '未找到该送测批次' });
+    const b = req.body || {};
+    if (!Array.isArray(b.ids) || b.ids.length === 0) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+    const ids = [...new Set(b.ids.map((x) => String(x ?? '').trim()).filter(Boolean))];
+    if (!ids.length) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+    const phIds = ids.map(() => '?').join(',');
+    const sampleRows = all(`SELECT id, sample_no, seq_batch_id FROM fta_sample WHERE id IN (${phIds})`, ids);
+    const found = new Map(sampleRows.map(r => [r.id, r]));
+    const missing = ids.filter(id => !found.has(id));
+    if (missing.length) return reply.status(400).send({ error: `有 ${missing.length} 个样品 id 不存在（如 ${missing[0]}），请刷新列表后重试` });
+    const ignored = sampleRows.filter(r => r.seq_batch_id !== batch.id).map(r => ({
+      sample_no: r.sample_no,
+      reason: r.seq_batch_id ? '属于其他送测批次' : '不属于任何送测批次',
+    }));
+    const removedIds = sampleRows.filter(r => r.seq_batch_id === batch.id).map(r => r.id);
+    let removed = 0;
+    if (removedIds.length) {
+      tx((h) => {
+        for (const id of removedIds) h.run(`UPDATE fta_sample SET seq_batch_id=NULL, updated_at=datetime('now') WHERE id=?`, [id]);
+        removed = removedIds.length;
+      });
+    }
+    writeAudit({
+      table: 'fta_sample', recordId: `seq-batch-remove:${batch.id}`, action: 'SEQ_BATCH_REMOVE', req,
+      after: { batch_no: batch.batch_no, ids: removedIds, count: removed, ignored: ignored.map(i => i.sample_no) },
+    });
+    return { removed, ignored };
+  });
+
+  // 结果文件路径整批绑定：同一本地文件路径绑到批次样品。ids 省略 = 全批；指定 ids 时必须都属于本批
+  fastify.post('/api/fta/seq-batches/:id/results', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const batch = get('SELECT * FROM fta_seq_batch WHERE id=?', [req.params.id]);
+    if (!batch) return reply.status(404).send({ error: '未找到该送测批次' });
+    const b = req.body || {};
+    const p = String(b.result_file_path ?? '').trim();
+    if (!p) return reply.status(400).send({ error: 'result_file_path 必填（测序实验室返回的结果文件在本机的保存路径）' });
+    if (p.length > 500) return reply.status(400).send({ error: '结果文件路径过长（最多 500 个字符）' });
+    let targets;
+    if (b.ids == null) {
+      targets = all('SELECT id, sample_no FROM fta_sample WHERE seq_batch_id=? ORDER BY sample_no', [batch.id]);
+      if (!targets.length) return reply.status(400).send({ error: '该批次还没有样品，先把样品加入批次再绑定结果文件' });
+    } else {
+      if (!Array.isArray(b.ids) || b.ids.length === 0) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+      const ids = [...new Set(b.ids.map((x) => String(x ?? '').trim()).filter(Boolean))];
+      if (!ids.length) return reply.status(400).send({ error: 'ids 必须是非空的样品 id 数组' });
+      const phIds = ids.map(() => '?').join(',');
+      const rows = all(`SELECT id, sample_no, seq_batch_id FROM fta_sample WHERE id IN (${phIds})`, ids);
+      const found = new Map(rows.map(r => [r.id, r]));
+      const missing = ids.filter(id => !found.has(id));
+      if (missing.length) return reply.status(400).send({ error: `有 ${missing.length} 个样品 id 不存在（如 ${missing[0]}），请刷新列表后重试` });
+      const notInBatch = rows.filter(r => r.seq_batch_id !== batch.id).map(r => r.sample_no);
+      if (notInBatch.length) return reply.status(400).send({ error: `样品 ${notInBatch.join('、')} 不属于该送测批次，不能按本批次绑定结果文件` });
+      targets = rows;
+    }
+    tx((h) => {
+      for (const t of targets) h.run(`UPDATE fta_sample SET result_file_path=?, updated_at=datetime('now') WHERE id=?`, [p, t.id]);
+    });
+    writeAudit({
+      table: 'fta_sample', recordId: `seq-results:${batch.id}`, action: 'SEQ_RESULTS_BIND', req,
+      after: { batch_no: batch.batch_no, result_file_path: p, count: targets.length, sample_nos: targets.map(t => t.sample_no) },
+    });
+    return { bound: targets.length, result_file_path: p, sample_nos: targets.map(t => t.sample_no) };
   });
 }

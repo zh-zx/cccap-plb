@@ -16,6 +16,23 @@
 
 ---
 
+## [1.10.0] - 2026-11-12
+### 新增 Added: 送测批次 + 结果文件（FTA 卡工作流升级 F6）
+- **新表 `fta_seq_batch`**（`schema.js` 幂等建表）：`id, batch_no(唯一), sent_date(业务日期，非实时补录), lab, note, created_by, created_at`；`fta_sample` 幂等加列 `seq_batch_id`（一个样品同一时间只属一个送测批次，重新送测=改列+审计留痕，轻量关联不建流转表）与 `result_file_path`（测序实验室返回的结果文件下载到本机后的保存路径，独立列）。
+- **新路由**（`server/src/routes/fta.js`，写 canEdit / 读 authMiddleware，全部 writeAudit）：①`POST /api/fta/seq-batches`：batch_no 留空自动生成（`SEQ-2026-001`，复用 `fta_no_counter`，scope=`SEQ-<年>`，年取送测业务日期，留空落当年；手填号占用时自动编号跳过不撞车；手填须唯一）；②`GET /api/fta/seq-batches`：列表带每批样品数，q 搜批次号/实验室；③`GET /api/fta/seq-batches/:id`：详情含样品清单（样品号/国别/寄主/送测阶段/结果状态/已绑结果文件路径），不存在 404；④`POST /api/fta/seq-batches/:id/samples`：样品入批，ids 去重 ≤500、不存在 id 400；**覆盖语义**——已属其他批的样品直接改挂本批，响应报 `moved`（原批次号），审计 `SEQ_BATCH_ADD` 记 `moved_from`；⑤`DELETE /api/fta/seq-batches/:id/samples`：移出批次，仅对属本批样品生效，属其他批/无批的进 `ignored` 回报，不存在 id 400，审计 `SEQ_BATCH_REMOVE`；⑥`POST /api/fta/seq-batches/:id/results`：结果文件路径整批绑定（ids 省略=全批，指定 ids 时限本批样品，空批 400），审计 `SEQ_RESULTS_BIND` 记路径与样品清单。
+- **样品 PATCH 白名单扩列**（`PATCH /api/fta/samples/:id`）：加入 `seq_batch_id`（非空须为真实批次，null/空=移出批次）与 `result_file_path`（≤500 字符，空串=清除）——单样品改绑批次/结果文件走既有接口。
+- **前端「送测」页**（`client/src/pages/fta/SeqBatches.tsx` 新；FTA 页签顺序 batches/registry/sampling/ssr/**seq**/samples/dna/import）：批次列表（批次号/送测日期/实验室/样品数/备注，搜索，空态给「新建批次→样品页勾选入批」引导）+ 新建批次弹层（批次号留空自动生成、送测日期默认今天、实验室/备注可选，每个字段白话说明）+ 批次详情抽屉（批次信息、整批绑定结果文件路径、搜样品加候选 chips 入批、样品清单含结果文件路径与「绑路径/改路径/移出」）；写按钮按角色隐藏（admin/editor，后端 403 兜底）。
+- **样品页增强**（`client/src/pages/fta/Samples.tsx`）：批量条新增「送测」按钮（editor/admin，紧邻「入 DNA 盒」）→ 弹层选批次（送测日期+已有样品数）确认入批，无批次时空态引导先建批；详情抽屉新增「送测批次 / 结果文件路径」只读展示（批次被删提示「批次已删除」，编辑引导到送测页，避免抽屉过挤）。
+- 测试 `server/test/fta-seq-batch.test.js`（新，9 例）：自动编号递增/年取业务日期/跨年独立计数、手填唯一+自动编号跳过手填占用、列表带样品数+详情清单+404、入批 ids 校验（空/不存在/去重）、覆盖语义（改挂+审计 moved_from）、移出（属他批/无批 ignored+不存在 400）、PATCH 绑/清路径与批次存在校验、整批绑定（全批/子集/非本批 400/空批 400）、权限 operator/viewer 403 未登录 401。
+
+### 变更 Changed: FTA 管理页签由 7 个变 8 个（「送测」插在「SSR 结果」之后——送测页登记结果文件路径、SSR 结果页消费这些文件导入数据，两环节相邻切换最短）；样品详情抽屉多一块只读展示（送测批次/结果文件路径）
+
+### 修复 Fixed: 无
+
+### 待办 TODO: F7 归档盒可视化 → F8 库存采购统计，见 `docs/plans/2026-11-11-FTA工作流升级-F1-F8.md`
+
+---
+
 ## [1.9.0] - 2026-11-12
 ### 新增 Added: DNA 96 孔盒（FTA 卡工作流升级 F5）
 - **共享服务** `server/src/services/fta-dna.js`（新）：`parseWell/wellKey/sortSlots`（孔名 `A1..H12` 按行列序排序，A2 在 A10 前；兼容非 8×12 盒与多字母行）、`ftaBySlot(slotIds)`（slotId→样品占用映射，同孔多样品按 `updated_at` 取最新一条）、`tubeOccupiedSlots`（在存冻存管占用的孔集合）、`dnaBoxStats(boxId)`（容量/已用=FTA∪管/空孔/fta_used/tube_used/ftaMap/tubeSet）、`nodePath`（设备 / 层 / 盒 / 孔 完整路径）。复用 storage_node 既有树与 `ensureSlots` 命名规则，不加表不加列（`fta_sample.dna_location_node_id` 已存在）。

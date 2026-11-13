@@ -174,6 +174,18 @@ export function runMigrations() {
   for (const [tbl, col] of [
     ['fta_sample', 'alleles_json'], ['fta_sample', 'sampling_json'], ['fta_card', 'return_id'],
   ]) { try { db.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} TEXT`); } catch (e) { /* 已存在 */ } }
+  // F6 送测批次 + 结果文件：轻量关联（一个样品同一时间只属一个送测批次，重新送测=改列+审计留痕；
+  // 结果文件路径绑在样品上，可整批同一路径也可单样独立路径）
+  for (const [tbl, col, ddl] of [
+    ['fta_sample', 'seq_batch_id', 'TEXT'], ['fta_sample', 'result_file_path', 'TEXT'],
+  ]) { try { db.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ } }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS fta_seq_batch (
+      id TEXT PRIMARY KEY, batch_no TEXT UNIQUE NOT NULL, sent_date TEXT, lab TEXT, note TEXT,
+      created_by TEXT, created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_sample_seq_batch ON fta_sample(seq_batch_id);
+  `);
   cleanTrailingWs(); // 脏编号清洗必须在计数器播种之前（播种按清洗后的值解析）
   seedCounters();
   seedLabelPresets();
