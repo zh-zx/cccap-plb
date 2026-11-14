@@ -86,14 +86,15 @@ export default function DnaBoxes() {
       <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6, marginBottom: 'var(--sp-4)' }}>
         提取好的 DNA 会放进 96 孔盒的一个孔里（在「样品」页勾选后点「入 DNA 盒」，系统自动找空孔）。
         这里选一个盒就能看到它每个孔的占用情况：绿色是已经放了 DNA 的孔，点它可以看是哪个样品。
+        这里只显示 FTA DNA 域的盒——DNA 与菌株分开存放，建新盒请到「存储位置」页切到 FTA DNA 域。
       </div>
 
       {loading ? (
         <div className="card card-pad"><SkeletonLines rows={6} /></div>
       ) : boxes.length === 0 ? (
         <div className="card card-pad">
-          <EmptyState icon={<Boxes size={20} />} title="还没有存储盒"
-            hint="先到「晚疫病菌库 → 冻存管与位置」建一台设备（可选设层），在设备/层下新建冻存盒并填行列数（如 8×12 自动生成 96 个孔位）；建好后这里就能选盒入样。" />
+          <EmptyState icon={<Boxes size={20} />} title="还没有 FTA DNA 保存盒"
+            hint="DNA 与菌株分开存放：到「存储位置」页，切到「FTA DNA 域」页签，建一台设备（可选设层），在设备/层下新建保存盒并填行列数（如 8×12 自动生成 96 个孔位）；建好后这里就能选盒入样。" />
         </div>
       ) : (
         <>

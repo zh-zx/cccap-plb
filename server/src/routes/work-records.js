@@ -25,6 +25,12 @@ export default async function workRecordsRoutes(fastify) {
       if (!get('SELECT id FROM isolate WHERE id=?', [id])) return reply.status(400).send({ error: `菌株不存在：${id}` });
     }
 
+    // 存储分域守卫：转管入盒的盒必须在菌域（isolate）——FTA DNA 域的盒不收菌株冻存管。
+    if (opType === 'tube' && d.box_id) {
+      const boxDomain = (get('SELECT domain FROM storage_node WHERE id=?', [d.box_id]) || {}).domain || 'isolate';
+      if (boxDomain !== 'isolate') return reply.status(400).send({ error: '该盒在 FTA DNA 域。菌株与 FTA DNA 分开存放，请选择菌域的冻存盒' });
+    }
+
     const opDate = d.op_date || todayISO();
     const operator = req.user.display_name || req.user.username;
     const wrId = uuid();

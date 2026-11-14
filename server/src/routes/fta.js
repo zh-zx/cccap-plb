@@ -456,6 +456,8 @@ export default async function ftaRoutes(fastify) {
     if (!boxNodeId) return reply.status(400).send({ error: 'box_node_id 必填（要放入的存储盒）' });
     const box = get('SELECT * FROM storage_node WHERE id=?', [boxNodeId]);
     if (!box || box.kind !== 'box') return reply.status(400).send({ error: 'box_node_id 必须是存储盒（kind=box）节点' });
+    // 分域守卫（最终防线）：FTA DNA 只能入 FTA DNA 域的盒——防止前端筛选失效或旧缓存把 DNA 放进菌域盒。
+    if ((box.domain || 'isolate') !== 'fta_dna') return reply.status(400).send({ error: '该盒不在 FTA DNA 域。FTA DNA 与菌株分开存放，请到「存储位置」切到 FTA DNA 域后选择或新建保存盒' });
     // 样品存在性：不存在的 id 拒绝（避免静默漏放）
     const phIds = ids.map(() => '?').join(',');
     const sampleRows = all(`SELECT id, sample_no FROM fta_sample WHERE id IN (${phIds})`, ids);
@@ -504,10 +506,10 @@ export default async function ftaRoutes(fastify) {
     };
   });
 
-  // 可用 DNA 盒清单：全部 kind=box 节点（含空盒——空盒才能作为入盒目标），带容量/占用/空孔数。
+  // 可用 DNA 盒清单：只列 FTA DNA 域的盒（用户裁决：FTA DNA 与菌株分开存放，不混域；含空盒——空盒才能作为入盒目标）。
   // title=「设备 / 层 / 盒」完整路径；fta_used=已有 FTA DNA 的孔数；tube_used=被在存冻存管占的孔数。
   fastify.get('/api/fta/dna-boxes', { preHandler: [authMiddleware] }, async () => {
-    const boxes = all("SELECT * FROM storage_node WHERE kind='box' ORDER BY name");
+    const boxes = all("SELECT * FROM storage_node WHERE kind='box' AND COALESCE(domain,'isolate')='fta_dna' ORDER BY name");
     const rows = boxes.map(bx => {
       const st = dnaBoxStats(bx.id);
       return {

@@ -60,19 +60,36 @@ export default async function isolatesRoutes(fastify) {
       after: { ids, patch: Object.fromEntries(fields.map(f => [f, patch[f] ?? null])) } });
     return { updated };
   });
-  fastify.post('/api/isolates/:id/tubes', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+  // 存储分域守卫：菌株冻存管只能放菌域（isolate）位置，放进 FTA DNA 域一律拒绝（用户裁决：分开存放）。
+  // nodeId 是 slot/盒/层任一节点；空 = 未定位置，放行；历史 NULL 按菌域处理。
+  function tubeDomainError(nodeId) {
+    if (!nodeId) return null;
+    const d = (get('SELECT domain FROM storage_node WHERE id=?', [nodeId]) || {}).domain || 'isolate';
+    return d === 'isolate' ? null : '该位置在 FTA DNA 域。菌株与 FTA DNA 分开存放，冻存管请选择菌域的位置';
+  }
+  fastify.post('/api/isolates/:id/tubes', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const d = req.body; const id = uuid();
+    const domErr = tubeDomainError(d.storage_node_id);
+    if (domErr) return reply.status(400).send({ error: domErr });
     run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status,note) VALUES (?,?,?,?,?,?,?)',
       [id, req.params.id, d.storage_node_id || null, d.medium || 'water', d.filled_date || null, d.status || '在存', d.note || null]);
     return { id };
   });
-  fastify.patch('/api/tubes/:id', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+  fastify.patch('/api/tubes/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const body = req.body; const cols = Object.keys(body).filter(k => ['storage_node_id','medium','filled_date','status','note'].includes(k));
+    if (cols.includes('storage_node_id')) {
+      const domErr = tubeDomainError(body.storage_node_id);
+      if (domErr) return reply.status(400).send({ error: domErr });
+    }
     if (cols.length) run(`UPDATE tube SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
     return { success: true };
   });
-  fastify.post('/api/isolates/:id/subcultures', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+  fastify.post('/api/isolates/:id/subcultures', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const d = req.body; const iid = req.params.id; const eid = uuid(); let tubeId = null;
+    if (d.new_tube) {
+      const domErr = tubeDomainError(d.new_tube.storage_node_id);
+      if (domErr) return reply.status(400).send({ error: domErr });
+    }
     const clock = d.return_date || d.activation_date;
     // 操作人一律归属登录用户（忽略客户端传入的 operator）
     const operator = req.user.display_name || req.user.username;

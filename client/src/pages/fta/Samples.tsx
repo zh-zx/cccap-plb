@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
-import { Download, FlaskConical, Grid3x3, ScanLine, Send, Upload } from 'lucide-react';
+import { Download, FlaskConical, Grid3x3, ScanLine, Send, Upload, X } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
 import { StatusPill, STAGE_TONE, RESULT_TONE, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -328,7 +328,8 @@ export default function Samples() {
 
   return (
     <div>
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--sp-4)' }}>
+      {/* 工具栏拆两行：行1 = 视图切换 + 搜索 + 高频动作；行2 = 全部筛选下拉（太挤时收成第二行，一眼看清） */}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--sp-2)' }}>
         <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-pill)', overflow: 'hidden', background: 'var(--surface)' }}>
           {VIEWS.map(([v, label]) => {
             const on = view === v;
@@ -338,27 +339,37 @@ export default function Samples() {
         </div>
         {view !== 'map' && (<>
           <input className="input" style={{ width: 220 }} placeholder="搜索 样品号/品种/采样人" value={filters.q} onChange={e => upd('q', e.target.value)} />
-          <select className="select" style={{ width: 130 }} value={filters.country} onChange={e => upd('country', e.target.value)}><option value="">国别 全部</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-          <select className="select" style={{ width: 120 }} value={filters.host} onChange={e => upd('host', e.target.value)}><option value="">寄主 全部</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-          <input className="input" style={{ width: 110 }} placeholder="采集年份" title="样品实际采集的年份（Excel 里的采集日期，散样也适用）" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
-          <select className="select" style={{ width: 120 }} value={filters.year} title="样品所属卡片的采样年份（不是采集日期，散样不按年份筛）"
+          {view === 'card' && <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>共 {total} 条{cardRows.length < total ? ` · 显示前 ${cardRows.length} 条` : ''}</span>}
+          <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
+          <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配样品（Excel）" onClick={exportXlsx}><Download size={16} />导出</button>
+          <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入样品（按样品编号新增/更新）" onClick={() => setImpOpen(true)}><Upload size={16} />导入</button>
+          <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
+        </>)}
+      </div>
+      {view !== 'map' && (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--sp-4)' }}>
+          <span className="muted" style={{ fontSize: 'var(--fs-xs)', letterSpacing: 1 }}>筛选</span>
+          <select className="select" style={{ width: 100 }} value={filters.country} onChange={e => upd('country', e.target.value)}><option value="">国别 全部</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+          <select className="select" style={{ width: 100 }} value={filters.year} title="样品所属卡片的采样年份（不是采集日期，散样不按年份筛）"
             onChange={e => upd('year', e.target.value)}>
-            <option value="">样品年份 全部</option>
+            <option value="">样品年份</option>
             {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
           </select>
-          <select className="select" style={{ width: 130 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-          <select className="select" style={{ width: 150 }} value={filters.progress} title="按工作流进度筛选：提取→PCR→测序→结果 走到哪一步了"
+          <select className="select" style={{ width: 130 }} value={filters.progress} title="按工作流进度筛选：提取→PCR→测序→结果 走到哪一步了"
             onChange={e => upd('progress', e.target.value)}>
             <option value="">进度 全部</option>
             {PROGRESS_STAGES.map(p => <option key={p} value={p}>{p}{progressCounts ? ` (${progressCounts[p] ?? 0})` : ''}</option>)}
           </select>
-          <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
-          <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配样品（Excel）" onClick={exportXlsx}><Download size={16} />导出</button>
-          <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入样品（按样品编号新增/更新）" onClick={() => setImpOpen(true)}><Upload size={16} />导入</button>
-          {view === 'card' && <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>共 {total} 条{cardRows.length < total ? ` · 显示前 ${cardRows.length} 条` : ''}</span>}
-          <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
-        </>)}
-      </div>
+          <select className="select" style={{ width: 110 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+          <select className="select" style={{ width: 100 }} value={filters.host} onChange={e => upd('host', e.target.value)}><option value="">寄主 全部</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+          <input className="input" style={{ width: 96 }} placeholder="采集年份" title="样品实际采集的年份（Excel 里的采集日期，散样也适用）" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
+          {['country', 'host', 'collect_year', 'result_status', 'progress', 'year'].some(k => filters[k]) && (
+            <button className="btn btn-ghost btn-sm" title="清空以上筛选条件（保留搜索框里的词）" onClick={() => ['country', 'host', 'collect_year', 'result_status', 'progress', 'year'].forEach(k => upd(k, ''))}>
+              <X size={14} />清空筛选
+            </button>
+          )}
+        </div>
+      )}
 
       {view === 'list' && <>
         {checked.length > 0 && (
@@ -422,6 +433,9 @@ export default function Samples() {
             </div>
           </div>
         )}
+        <div className="muted" style={{ fontSize: 'var(--fs-sm)', margin: '0 0 var(--sp-2) 2px' }}>
+          看某个样品的完整信息：<b>点它那一行</b>（或行尾「详情」）——寄主 / 采样人 / 检测进度 / 基因型与结果 / DNA 保存位置都在详情里。
+        </div>
         <div className="card" style={{ overflow: 'auto' }}>
           <table className="table">
             <thead><tr>
@@ -432,7 +446,7 @@ export default function Samples() {
               {rows.map(s => (
                 <tr key={s.id} style={{ cursor: 'pointer' }} onClick={() => open(s)}>
                   <td onClick={e => e.stopPropagation()}><input type="checkbox" style={{ accentColor: 'var(--accent)', cursor: 'pointer' }} checked={checked.includes(s.id)} onChange={() => toggleOne(s.id)} title="勾选后可批量更新该样品" /></td>
-                  <td className="mono">{s.sample_no}</td>
+                  <td className="mono" style={{ color: 'var(--accent)', fontWeight: 600 }} title="点击行查看样品完整信息（寄主、采样人、检测进度、基因型与结果、DNA 保存位置）">{s.sample_no}</td>
                   <td className="mono">{s.country}</td>
                   <td>{s.host || '—'}</td>
                   <td>{s.variety || '—'}</td>

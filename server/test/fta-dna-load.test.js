@@ -22,23 +22,24 @@ async function boot() {
 }
 
 // 造存储树：设备 → 层(可选) → 盒 → slot 列表（缺省 rows×cols 个 A1..H12 行列序命名，
-// 与 locations ensureSlots 同规则；传 names 可造 st001 一类非规则命名的盒）
-function makeBox({ rows = 8, cols = 12, withLevel = true, boxName, names } = {}) {
+// 与 locations ensureSlots 同规则；传 names 可造 st001 一类非规则命名的盒）。
+// 默认域 fta_dna（dna-boxes 只列 FTA DNA 域盒）；domain='isolate' 造分域负例用的菌域盒。
+function makeBox({ rows = 8, cols = 12, withLevel = true, boxName, names, domain = 'fta_dna' } = {}) {
   const devId = uuid();
-  run(`INSERT INTO storage_node (id, kind, name) VALUES (?, 'device', ?)`, [devId, `货架${devId.slice(0, 4)}`]);
+  run(`INSERT INTO storage_node (id, kind, name, domain) VALUES (?, 'device', ?, ?)`, [devId, `货架${devId.slice(0, 4)}`, domain]);
   let parentId = devId;
   if (withLevel) {
     const lvlId = uuid();
-    run(`INSERT INTO storage_node (id, parent_id, kind, name, meta_json) VALUES (?, ?, 'level', ?, ?)`,
-      [lvlId, devId, '层2', JSON.stringify({ level: 2 })]);
+    run(`INSERT INTO storage_node (id, parent_id, kind, name, meta_json, domain) VALUES (?, ?, 'level', ?, ?, ?)`,
+      [lvlId, devId, '层2', JSON.stringify({ level: 2 }), domain]);
     parentId = lvlId;
   }
   const boxId = uuid();
-  run(`INSERT INTO storage_node (id, parent_id, kind, name) VALUES (?, ?, 'box', ?)`, [boxId, parentId, boxName || `DNA-${boxId.slice(0, 4)}`]);
+  run(`INSERT INTO storage_node (id, parent_id, kind, name, domain) VALUES (?, ?, 'box', ?, ?)`, [boxId, parentId, boxName || `DNA-${boxId.slice(0, 4)}`, domain]);
   const slotNames = names || Array.from({ length: rows * cols }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / cols))}${(i % cols) + 1}`);
   for (const n of slotNames) {
-    run(`INSERT INTO storage_node (id, parent_id, kind, name) VALUES (?, ?, 'slot', ?)`,
-      [uuid(), boxId, n]);
+    run(`INSERT INTO storage_node (id, parent_id, kind, name, domain) VALUES (?, ?, 'slot', ?, ?)`,
+      [uuid(), boxId, n, domain]);
   }
   const slots = all(`SELECT * FROM storage_node WHERE parent_id=? AND kind='slot'`, [boxId]);
   return { devId, boxId, slots };
@@ -280,4 +281,22 @@ test('存储 3D 视图数据链路：locations 网格带 FTA 占用者，overvie
   const box = ov.tree[0].boxes.find(b => b.id === boxId);
   assert.equal(box.totalSlots, 96);
   assert.equal(box.occupied, 2); // 管 1 + DNA 1
+});
+
+test('分域（用户裁决：FTA DNA 与菌株分开存放）：dna-boxes 只列 FTA DNA 域盒；往菌域盒入 DNA 被 400 拒绝', async () => {
+  const { app, H } = await boot();
+  makeBox({ boxName: 'DNA盒-域内' });
+  const isoBox = makeBox({ boxName: '菌域盒', domain: 'isolate' });
+
+  const list = (await app.inject({ url: '/api/fta/dna-boxes', headers: H })).json();
+  const names = list.rows.map(r => r.name);
+  assert.ok(names.includes('DNA盒-域内'), 'FTA DNA 域盒应在清单里');
+  assert.ok(!names.includes('菌域盒'), '菌域盒不应出现在 DNA 盒清单');
+
+  const id = await mk(app, H, 'TH-2026-99');
+  const r = await LOAD(app, H, { ids: [id], box_node_id: isoBox.boxId });
+  assert.equal(r.statusCode, 400);
+  assert.match(r.json().error, /FTA DNA 域/);
+  // 未落库：dna_location_node_id 保持空
+  assert.equal(get('SELECT COUNT(*) c FROM fta_sample WHERE id=? AND dna_location_node_id IS NOT NULL', [id]).c, 0);
 });
