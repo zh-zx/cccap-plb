@@ -157,6 +157,33 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
 .input:focus,.select:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
 .field{ display:flex; flex-direction:column; gap:var(--sp-2); }
 
+/* ---- 筛选带（Samples 工具栏第二行）：ghost 筛选器 + 亮起 chip ---- */
+.fbar{ display:flex; align-items:center; gap:2px; flex-wrap:wrap; border:1px solid var(--border);
+  border-radius:999px; background:var(--surface); padding:3px 12px 3px 8px; }
+.fbar-label{ display:inline-flex; align-items:center; gap:6px; font-family:var(--font-mono); font-size:var(--fs-xs);
+  text-transform:uppercase; letter-spacing:.12em; color:var(--text-dim); padding:0 10px 0 8px; user-select:none; }
+.fbar-sep{ width:1px; height:16px; background:var(--border-strong); margin:0 4px; flexShrink:0; }
+.fsel{ position:relative; display:inline-flex; align-items:center; border-radius:999px;
+  transition:background var(--t-fast) var(--ease), box-shadow var(--t-fast) var(--ease); }
+.fsel:hover{ background:var(--surface-2); }
+.fsel:focus-within{ box-shadow:0 0 0 3px var(--accent-soft); }
+.fsel[data-on='1']{ background:var(--accent-soft); }
+.fsel[data-on='1']::before{ content:''; position:absolute; left:9px; top:50%; width:5px; height:5px; border-radius:50%;
+  background:var(--accent-strong); transform:translateY(-50%); }
+.fsel::after{ content:''; width:5px; height:5px; border-right:1.5px solid var(--text-dim); border-bottom:1.5px solid var(--text-dim);
+  transform:rotate(45deg) translateY(-1px); margin:0 10px 0 4px; pointer-events:none; opacity:.75; flex-shrink:0; }
+.fsel[data-on='1']::after{ border-color:var(--accent-strong); opacity:1; }
+.fsel[data-text='1']::after{ display:none; }
+.fsel-in{ appearance:none; -webkit-appearance:none; border:none; background:transparent; box-shadow:none;
+  font-family:var(--font-ui); font-size:var(--fs-sm); color:var(--text-dim); padding:7px 2px 7px 10px; cursor:pointer;
+  max-width:168px; text-overflow:ellipsis; transition:color var(--t-fast) var(--ease); }
+.fsel-in:focus{ outline:none; }
+.fsel[data-on='1'] .fsel-in{ color:var(--accent-strong); font-weight:600; padding-left:19px; }
+.fsel[data-text='1'] .fsel-in{ padding-right:12px; }
+.fsel-in option{ color:var(--text); background:var(--surface); }
+.fbar-count{ margin-left:auto; font-family:var(--font-mono); font-variant-numeric:tabular-nums; font-size:var(--fs-xs);
+  color:var(--text-dim); padding:0 4px 0 8px; white-space:nowrap; }
+
 /* ---- 徽标/pill ---- */
 .pill{ display:inline-flex; align-items:center; gap:6px; font-family:var(--font-mono); font-size:var(--fs-xs);
   font-weight:500; letter-spacing:.06em; text-transform:uppercase; padding:3px 9px; border-radius:var(--radius-pill);

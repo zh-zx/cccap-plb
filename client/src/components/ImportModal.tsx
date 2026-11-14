@@ -5,6 +5,11 @@ import { Modal, toast } from './ui';
 
 // 通用 Excel 批量导入弹窗：选 .xlsx → 客户端解析预览（前 5 行）→ 下载模板 → POST /api/excel/import。
 // 由 target 决定服务端 upsert 目标（isolate / fta_batch / fta_sample …）。
+// per-target 情境提示：讲清楚「已存在的记录只补本次非空列」，fta_sample 特别说明可补 GPS。
+const TARGET_HINTS: Record<string, string> = {
+  fta_sample: '补录旧样品信息（如经纬度 GPS、寄主、采样人）：只需「样品编号」+ 要补的列，其他列留空不会改动原值；新样品把整行填全即可创建。',
+  fta_batch: '按「批次号」新增或补录批次：已存在的批次只更新本次填写的列。',
+};
 export default function ImportModal({ open, onClose, target, title, onDone }: {
   open: boolean; onClose: () => void; target: string; title: string; onDone?: () => void;
 }) {
@@ -50,6 +55,11 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
     <Modal open={open} onClose={close} title={title} wide
       footer={<><button className="btn btn-ghost" onClick={close} disabled={busy}>关闭</button><button className="btn btn-primary" disabled={busy || !rows.length} onClick={run}>{busy ? '导入中…' : '开始导入'}</button></>}>
       <p className="muted" style={{ marginTop: 0 }}>按关键列（批次号 / 样品编号）新增或更新：已存在则更新本次提供的字段，不存在则新增；仅覆盖本次非空列，未提供的字段保持不变。</p>
+      {TARGET_HINTS[target] && (
+        <div className="card card-pad" style={{ padding: '10px 14px', background: 'var(--accent-soft)', borderColor: 'transparent', marginBottom: 'var(--sp-3)' }}>
+          <span style={{ fontSize: 'var(--fs-sm)' }}>{TARGET_HINTS[target]}</span>
+        </div>
+      )}
       <div className="field" style={{ marginBottom: 'var(--sp-4)' }}>
         <span className="label">① 选择 Excel 文件（.xlsx）</span>
         <input type="file" accept=".xlsx,.xls" onChange={onFile} style={{ marginTop: 8 }} />

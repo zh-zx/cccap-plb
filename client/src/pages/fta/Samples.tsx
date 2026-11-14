@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
-import { Download, FlaskConical, Grid3x3, ScanLine, Send, Upload, X } from 'lucide-react';
+import { Download, Filter, FlaskConical, Grid3x3, ScanLine, Send, Upload, X } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
 import { StatusPill, STAGE_TONE, RESULT_TONE, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -328,7 +328,7 @@ export default function Samples() {
 
   return (
     <div>
-      {/* 工具栏拆两行：行1 = 视图切换 + 搜索 + 高频动作；行2 = 全部筛选下拉（太挤时收成第二行，一眼看清） */}
+      {/* 工具栏：行1 = 视图 + 搜索 + 高频动作；行2 = 胶囊筛选带（ghost 筛选器，激活亮起为 accent chip） */}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--sp-2)' }}>
         <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-pill)', overflow: 'hidden', background: 'var(--surface)' }}>
           {VIEWS.map(([v, label]) => {
@@ -339,35 +339,56 @@ export default function Samples() {
         </div>
         {view !== 'map' && (<>
           <input className="input" style={{ width: 220 }} placeholder="搜索 样品号/品种/采样人" value={filters.q} onChange={e => upd('q', e.target.value)} />
-          {view === 'card' && <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>共 {total} 条{cardRows.length < total ? ` · 显示前 ${cardRows.length} 条` : ''}</span>}
           <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
           <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配样品（Excel）" onClick={exportXlsx}><Download size={16} />导出</button>
-          <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入样品（按样品编号新增/更新）" onClick={() => setImpOpen(true)}><Upload size={16} />导入</button>
+          <button className="btn btn-ghost btn-sm" title="Excel 批量导入 / 补录样品信息：新样品批量建，旧样品可只填编号+要补的列（如经纬度 GPS），其他列留空不动原值" onClick={() => setImpOpen(true)}><Upload size={16} />批量导入</button>
           <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
         </>)}
       </div>
       {view !== 'map' && (
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--sp-4)' }}>
-          <span className="muted" style={{ fontSize: 'var(--fs-xs)', letterSpacing: 1 }}>筛选</span>
-          <select className="select" style={{ width: 100 }} value={filters.country} onChange={e => upd('country', e.target.value)}><option value="">国别 全部</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-          <select className="select" style={{ width: 100 }} value={filters.year} title="样品所属卡片的采样年份（不是采集日期，散样不按年份筛）"
-            onChange={e => upd('year', e.target.value)}>
-            <option value="">样品年份</option>
-            {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
-          </select>
-          <select className="select" style={{ width: 130 }} value={filters.progress} title="按工作流进度筛选：提取→PCR→测序→结果 走到哪一步了"
-            onChange={e => upd('progress', e.target.value)}>
-            <option value="">进度 全部</option>
-            {PROGRESS_STAGES.map(p => <option key={p} value={p}>{p}{progressCounts ? ` (${progressCounts[p] ?? 0})` : ''}</option>)}
-          </select>
-          <select className="select" style={{ width: 110 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}><option value="">结果 全部</option>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-          <select className="select" style={{ width: 100 }} value={filters.host} onChange={e => upd('host', e.target.value)}><option value="">寄主 全部</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-          <input className="input" style={{ width: 96 }} placeholder="采集年份" title="样品实际采集的年份（Excel 里的采集日期，散样也适用）" value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
+        <div className="fbar" style={{ marginBottom: 'var(--sp-4)' }}>
+          <span className="fbar-label"><Filter size={12} />筛选</span>
+          <span className="fbar-sep" />
+          <span className="fsel" data-on={filters.country ? '1' : undefined}>
+            <select className="fsel-in" style={{ width: 96 }} value={filters.country} onChange={e => upd('country', e.target.value)}>
+              <option value="">国别 · 全部</option>
+              {(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}
+            </select>
+          </span>
+          <span className="fsel" data-on={filters.year ? '1' : undefined} title="样品所属卡片的采样年份（不是采集日期，散样不按年份筛）">
+            <select className="fsel-in" style={{ width: 104 }} value={filters.year} onChange={e => upd('year', e.target.value)}>
+              <option value="">样品年份 · 全部</option>
+              {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </span>
+          <span className="fsel" data-on={filters.progress ? '1' : undefined} title="按工作流进度筛选：提取→PCR→测序→结果 走到哪一步了">
+            <select className="fsel-in" style={{ width: 148 }} value={filters.progress} onChange={e => upd('progress', e.target.value)}>
+              <option value="">进度 · 全部</option>
+              {PROGRESS_STAGES.map(p => <option key={p} value={p}>{p}{progressCounts ? ` (${progressCounts[p] ?? 0})` : ''}</option>)}
+            </select>
+          </span>
+          <span className="fsel" data-on={filters.result_status ? '1' : undefined}>
+            <select className="fsel-in" style={{ width: 106 }} value={filters.result_status} onChange={e => upd('result_status', e.target.value)}>
+              <option value="">结果 · 全部</option>
+              {(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}
+            </select>
+          </span>
+          <span className="fsel" data-on={filters.host ? '1' : undefined}>
+            <select className="fsel-in" style={{ width: 96 }} value={filters.host} onChange={e => upd('host', e.target.value)}>
+              <option value="">寄主 · 全部</option>
+              {(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}
+            </select>
+          </span>
+          <span className="fsel" data-text="1" data-on={filters.collect_year ? '1' : undefined}>
+            <input className="fsel-in" style={{ width: 86, minWidth: 0 }} placeholder="采集年份" title="样品实际采集的年份（Excel 里的采集日期，散样也适用）"
+              value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
+          </span>
           {['country', 'host', 'collect_year', 'result_status', 'progress', 'year'].some(k => filters[k]) && (
-            <button className="btn btn-ghost btn-sm" title="清空以上筛选条件（保留搜索框里的词）" onClick={() => ['country', 'host', 'collect_year', 'result_status', 'progress', 'year'].forEach(k => upd(k, ''))}>
-              <X size={14} />清空筛选
+            <button className="btn btn-ghost btn-sm" style={{ borderRadius: 999 }} title="清空以上筛选条件（保留搜索框里的词）" onClick={() => ['country', 'host', 'collect_year', 'result_status', 'progress', 'year'].forEach(k => upd(k, ''))}>
+              <X size={13} />清空
             </button>
           )}
+          <span className="fbar-count">共 {total} 条</span>
         </div>
       )}
 
@@ -505,6 +526,39 @@ export default function Samples() {
         footer={<><button className="btn btn-ghost" onClick={() => setSel(null)}>关闭</button><button className="btn btn-primary" onClick={save}>保存补录</button></>}>
         {sel && (
           <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+            {/* 样品档案卡：先一眼看清这份样品是什么、在哪；检测进度与补录在下方 */}
+            <div className="card card-pad" style={{ background: 'var(--surface-2)' }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
+                <span className="mono" style={{ fontSize: 'var(--fs-lg)', fontWeight: 700, letterSpacing: '-.02em', color: 'var(--accent-strong)' }}>{sel.sample_no}</span>
+                <span className="pill">{sel.country || '国别未填'}</span>
+                <StatusPill status={sel.result_status} />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px 18px', marginTop: 'var(--sp-3)' }}>
+                {([
+                  ['寄主', sel.host], ['品种', sel.variety], ['采样人', sel.sampler],
+                  ['采集日期', [sel.collect_year, sel.collect_month, sel.collect_day].filter(Boolean).join('-')],
+                  ['省份', sel.province], ['邻近城镇', sel.nearby_town],
+                  ['经纬度（GPS）', sel.latitude != null || sel.longitude != null ? `${sel.latitude ?? '—'}, ${sel.longitude ?? '—'}` : ''],
+                  ['旧卡片编号', sel.old_card_no],
+                ] as any[]).map(([k, v]) => (
+                  <div key={k}>
+                    <div className="label" style={{ marginBottom: 2 }}>{k}</div>
+                    <div style={{ fontSize: 'var(--fs-sm)' }}>{v || '—'}</div>
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'var(--sp-3)' }}>
+                {draft.card && <span className="pill">卡 {draft.card.card_no}{sel.well_no ? ` · 孔 ${sel.well_no}` : ''}</span>}
+                {sel.dna_location_node_id && <span className="pill ok">DNA 保存 {dnaPath || `${sel.dna_box || ''}${sel.dna_well ? ' / ' + sel.dna_well : ''}` || '已入盒'}</span>}
+                {seqBatchLabel && <span className="pill">送测 {seqBatchLabel}</span>}
+                {isoLabel && <span className="pill">菌株 {isoLabel}</span>}
+              </div>
+              {!sel.host && !sel.sampler && sel.latitude == null && (
+                <div className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 'var(--sp-2)' }}>
+                  这份样品还没有采样信息（寄主/采样人/经纬度都是空的）。用工具栏「批量导入」上传 Excel（模板里有经度/纬度列）即可一次补全。
+                </div>
+              )}
+            </div>
             <div>
               <span className="label">流程时间线</span>
               <span className="muted" style={{ display: 'block', fontSize: 'var(--fs-xs)', lineHeight: 1.5, margin: '2px 0 4px' }}>收样→提取→PCR→测序→结果，按业务日期回看；收样日期来自卡片回收登记，其余环节在下方补录后点「保存补录」。</span>
@@ -556,7 +610,7 @@ export default function Samples() {
               {draft.dna_location_node_id && <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>当前：{dnaPath || `${String(draft.dna_location_node_id).slice(0, 8)}…（路径未知）`}</span>}
               {locOpts.length === 0 && (
                 <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>
-                  还没有 FTA DNA 保存设备。到「晚疫病菌库 → 冻存管与位置」页，顶部切换到「FTA DNA 域」后新建设备与盒。
+                  还没有 FTA DNA 保存设备。到「存储位置」页，顶部切换到「FTA DNA 域」后新建设备与盒。
                 </span>
               )}
               <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>这里选的是 FTA 卡提取的 DNA 存放孔位，与菌（冻存管）的存放位置分开管理。批量入盒更快：回到列表勾选样品点「入 DNA 盒」，系统自动找空孔连续排（没提取完也能先入盒占位）。</span>
@@ -614,7 +668,7 @@ export default function Samples() {
           </div>
           {dnaBoxes.length === 0 ? (
             <EmptyState icon={<Grid3x3 size={20} />} title="还没有 FTA DNA 保存盒"
-              hint="先到「晚疫病菌库 → 冻存管与位置」页，顶部切换到「FTA DNA 域」后新建设备（可设层），在设备/层下新建冻存盒并填行列数（如 8×12 自动生成 96 个孔位）；建好后回来这里入盒。" />
+              hint="DNA 与菌株分开存放：到「存储位置」页，顶部切换到「FTA DNA 域」后新建设备（可设层），在设备/层下新建保存盒并填行列数（如 8×12 自动生成 96 个孔位）；建好后回来这里入盒。" />
           ) : (
             <>
               <div className="field" style={{ minWidth: 320 }}>
