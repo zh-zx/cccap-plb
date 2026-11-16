@@ -16,7 +16,14 @@
 
 ---
 
-## [1.15.5] - 2026-11-16
+## [1.15.6] - 2026-11-16
+### 新增 Added: 应用图标 ICO（网页 favicon + 桌面快捷方式图标）
+- 设计第二版图标（用户否决第一版「只有 FTA 卡」后重做）：苔绿渐变圆角底 + **左上 FTA 卡（白卡 2×2 孔位，墨绿）+ 右下培养皿（白圆盘，菌落斑两绿一黄 acid 色）**双元素叠层构图，同时覆盖平台两类资源（FTA 卡 + 晚疫病菌）。canvas 矢量绘制按比例几何生成 16/32/48/64/128/256 六尺寸 PNG，组装 PNG-in-ICO（ICONDIR+ICONDIRENTRY）成 `app.ico`（仓库根，72.9KB）。
+- 网页侧：`client/public/favicon.ico` + `client/public/apple-touch-icon.png`（256 PNG），`index.html` head 加 `<link rel="icon">` 与 `<link rel="apple-touch-icon">`；8443 验证 `/favicon.ico` 200（image/x-icon）、`/apple-touch-icon.png` 200、页面 head link 生效。
+### 变更 Changed: 桌面快捷方式启用新图标
+- `创建桌面快捷方式.bat` 的 IconLocation 从系统 `shell32.dll,21` 改为仓库根 `app.ico`；已重新生成桌面「CCCAP 晚疫病菌平台.lnk」（目标仍指向 `启动系统.bat`，无任何开机自启）。Windows 资源管理器图标缓存可能延迟，重开桌面/资源管理器后刷新。
+
+
 ### 新增 Added: 样品详情抽屉「原始采样表」只读展示（用户：想看原始的样品信息）
 - F2 采样信息导入本就把原表整行（21+ 列）原值无损存进样品的 `sampling_json`，但 UI 一直没有查看入口。现在详情抽屉**底部**新增「查看原始采样表（整行存档）」折叠块：默认收起，点按钮**动画展开**后按原表列名对照中文标签展示**全部有值列**——包括没映射进主字段的列（所属机构、地区/省州、生长阶段、采样场所、病害程度、用药情况、表内序号等），列名标签覆盖 AsiaBlight 21 列与 ABN 总表（Sample code 等）两种表头，未收录键直接用原名；值 mono 显示、超 260px 高度内滚动。展开/收起偏好记入 localStorage（点过一次展开=以后默认全展开，再点按钮收起即恢复默认收起）。
 ### 变更 Changed: 样品详情抽屉信息去重（用户反馈：上中下三处重复出现样品信息）
