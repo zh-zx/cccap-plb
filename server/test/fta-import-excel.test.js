@@ -69,6 +69,19 @@ test('FTA 批次/样品 Excel 导入：upsert + 模板 + 打印数据源', async
   const badSample = await app.inject({ method: 'POST', url: '/api/excel/import', headers: H, payload: { target: 'fta_sample', mapping: {}, rows: [{ 国别: 'CN' }] } });
   assert.equal(badSample.statusCode, 400);
 
+  // ── 行级错误带 Excel 行号（第 1 行是表头，数据从第 2 行起）+ 保留原始行 ──
+  const errRun = await app.inject({ method: 'POST', url: '/api/excel/import', headers: H, payload: {
+    target: 'fta_sample', mapping: {},
+    rows: [{ 样品编号: 'S-ERR-A', 寄主: 'potato' }, { 样品编号: '' }, { 样品编号: 'S-ERR-B', 寄主: 'tomato' }],
+  } });
+  assert.equal(errRun.statusCode, 200);
+  const errs = errRun.json().errors;
+  assert.equal(errs.length, 1);
+  assert.equal(errs[0].rowNo, 3);            // 第 3 行（表头 1 行 + 前两行数据）
+  assert.equal(errs[0].error, '缺少样品编号');
+  assert.equal(errs[0].row?.样品编号 ?? '', '');
+  assert.equal(errRun.json().updated, 2);    // 其余两行正常写入
+
   // ── 模板下载：两目标均 200 + xlsx 非空 ──
   for (const t of ['fta_batch', 'fta_sample']) {
     const tpl = await app.inject({ url: `/api/excel/template/${t}`, headers: H });

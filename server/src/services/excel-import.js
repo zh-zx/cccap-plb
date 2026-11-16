@@ -16,11 +16,14 @@ export function importRows({ filename, target, rows, mapping, mode, userId, appl
     [uploadId, filename, rows.length, mode, target, JSON.stringify(headers), JSON.stringify(rows), JSON.stringify(mapping || {}), userId || '']);
   const results = { inserted: 0, skipped: 0, errors: [] };
   tx(() => {
-    for (const row of rows) {
+    for (let i = 0; i < rows.length; i++) {
       try {
-        const r = applyRow(row);
+        const r = applyRow(rows[i]);
         if (r === 'skipped') results.skipped++; else results.inserted++;
-      } catch (e) { results.errors.push({ row, error: e.message }); }
+      } catch (e) {
+        // rowNo 按 Excel 行号（第 1 行是表头，数据从第 2 行起），用户能直接对照原文件找到
+        results.errors.push({ rowNo: i + 2, row: rows[i], error: e.message });
+      }
     }
   });
   return { uploadId, ...results };

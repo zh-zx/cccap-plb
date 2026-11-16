@@ -89,9 +89,25 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
             </div>
           )}
           {res.errors?.length > 0 && (
-            <details style={{ marginTop: 12 }}><summary className="muted">查看错误行</summary>
-              <pre className="mono" style={{ fontSize: 'var(--fs-xs)', whiteSpace: 'pre-wrap', marginTop: 8 }}>{JSON.stringify(res.errors.slice(0, 20), null, 1)}</pre>
-            </details>
+            <div style={{ marginTop: 12 }}>
+              <div className="label" style={{ marginBottom: 6 }}>
+                出错的行（错误 {res.errors.length} 行
+                {(() => { const hidden = rows.length - (res.updated || 0) - (res.skipped || 0) - res.errors.length; return hidden > 0 ? `，另有 ${hidden} 行错误未逐条列出` : ''; })()}
+                ）
+              </div>
+              <div className="card" style={{ overflow: 'auto', maxHeight: 240 }}>
+                <table className="table">
+                  <thead><tr><th style={{ width: 90 }}>Excel 行号</th><th style={{ width: 160 }}>样品/批次编号</th><th>问题</th></tr></thead>
+                  <tbody>{res.errors.slice(0, 50).map((e: any, i: number) => (
+                    <tr key={i}>
+                      <td className="num">{e.rowNo ? `第 ${e.rowNo} 行` : '—'}</td>
+                      <td className="mono">{e.row?.['样品编号'] || e.row?.['批次号'] || e.row?.['菌株号'] || '—'}</td>
+                      <td>{e.error}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            </div>
           )}
         </div>
       )}
