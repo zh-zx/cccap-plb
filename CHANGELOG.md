@@ -16,6 +16,13 @@
 
 ---
 
+## [1.15.3] - 2026-11-16
+### 修复 Fixed: 每日自动备份断档（PM 体检 P0）——旧机制在每天关机场景下一次都不会触发
+- **根因**：旧 `startAutoBackup` 用内存变量 `last` 记上次备份时间、要求「距上次 ≥ `backup.interval_hours`（24h）」才备份。笔记本每天关机/合盖 → 进程往往活不满 24 小时 → **一次都不会触发**（真实库备份停在 2026-10-20，断档 24 天）；且进程重启后 `last` 归零，即使断档多日也要重新等满 24 小时。
+- **新机制**（`server/src/services/backup.js` 的 `ensureDailyBackup`）：**按备份文件判断**——今天（本地 0 点起）还没有 `plb-backup-*.db` 就立即备份一次；进程启动时马上检查（每天开机必有一次备份）；过期清理（`backup.retention_days`，默认 30 天）每次检查都执行，不再依赖触发新备份；`backup.enabled` 开关保留。`backup.interval_hours` 设置不再生效（跨天语义取代小时门槛）。
+- 清理范围收窄为 `plb-backup-*.db`（此前 `endsWith('.db')` 会把手动备份/迁移快照一并删除，现手动备份不受自动清理影响）。
+- 帮助文案同步（系统设置 → 帮助说明 · 数据库备份）；新增测试 `test/backup-daily.test.js`（首次备份 / 同日不重复 / 跨天立即补 / 过期清理）。后端 142/142 绿；前端仅 version 与 Help 文案改动。
+
 ## [1.15.2] - 2026-11-14
 ### 变更 Changed: 样品页二轮打磨——筛选带重设计 + 详情档案卡 + 批量导入补录 GPS 引导（用户反馈：两行太丑、样品信息不清晰、想批量补 GPS）
 - **筛选带（filter bar）重设计**：第二行改为一条胶囊筛选带（`.fbar`）：左侧「筛选」mono 标签 + 分隔线，筛选器全部 ghost 化（透明无框、hover 浮底、focus 光环）；**激活的筛选亮起为 accent-soft 胶囊 chip**（accent 圆点 + accent-strong 加粗文字，亮暗两主题自适配），未激活呈 text-dim 灰——一眼看到哪些筛选在生效；带尾「共 N 条」计数（全部视图可见，此前只有卡片视图显示）；任一筛选生效才出现「清空」。样式全部走设计令牌（新增 `.fbar/.fsel/.fbar-count` 到 theme.css），chevron 用 CSS border 画（不引第三方图标进 select）。

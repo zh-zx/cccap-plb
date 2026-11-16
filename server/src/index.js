@@ -9,9 +9,10 @@ import fs from 'fs';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { fileURLToPath } from 'url';
-import { initDb, backupDb, get, run } from './db/connection.js';
+import { initDb, get, run } from './db/connection.js';
 import { authMiddleware } from './middleware/auth.js';
 import { ensureCerts, lanIp } from './services/tls.js';
+import { ensureDailyBackup } from './services/backup.js';
 import { runMigrations } from './db/schema.js';
 import { getSettingBool, getSettingInt } from './db/settings.js';
 import { postDueReminders } from './services/reminders.js';
@@ -57,25 +58,16 @@ function seedAdmin() {
 }
 
 function startAutoBackup() {
-  let last = Date.now();
-  setInterval(() => {
+  const dir = path.join(__dirname, '../data/backups');
+  const tick = () => {
     try {
       if (!getSettingBool('backup.enabled', true)) return;
-      const hours = Math.max(1, getSettingInt('backup.interval_hours', 24));
-      if (Date.now() - last < hours * 3600000) return;
-      last = Date.now();
-      const dir = path.join(__dirname, '../data/backups');
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const file = `plb-backup-${Date.now()}.db`;
-      backupDb(path.join(dir, file));
-      const keep = Math.max(1, getSettingInt('backup.retention_days', 30));
-      const cutoff = Date.now() - keep * 86400000;
-      for (const f of fs.readdirSync(dir)) {
-        if (f.endsWith('.db') && fs.statSync(path.join(dir, f)).mtimeMs < cutoff) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
-      }
-      console.log(`[auto-backup] ${file}`);
+      const r = ensureDailyBackup(dir, { retentionDays: getSettingInt('backup.retention_days', 30) });
+      if (r) console.log(`[auto-backup] 每日备份完成：${r.file}`);
     } catch (e) { console.error('[auto-backup]', e.message); }
-  }, 60000);
+  };
+  tick(); // 启动即检查：若今天还没备份过，立即补上
+  setInterval(tick, 60000);
 }
 
 // 到期提醒自动投递：启动时投递一次，之后每分钟检查（内部按天去重）

@@ -293,7 +293,7 @@ export default function Help() {
         <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
           <ul style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
             <li><b>立即备份</b>：基本设置页一键生成数据库快照，列表按时间倒序展示。</li>
-            <li><b>自动备份</b>：服务端默认开启，每 24 小时一次、保留 30 天（由设置项 <M>backup.interval_hours</M> / <M>backup.retention_days</M> 控制）。</li>
+            <li><b>自动备份</b>：服务端<b>每天自动备份一次</b>——今天还没备份过就自动生成快照（开机启动时若今天没备过会立即补上），保留 30 天（由设置项 <M>backup.enabled</M> / <M>backup.retention_days</M> 控制）。</li>
             <li>备份保存在服务器 <M>server/data/backups/</M>；建议定期把该目录拷到别的电脑 / U 盘，别把鸡蛋放在一个篮子里。</li>
           </ul>
         </div>
