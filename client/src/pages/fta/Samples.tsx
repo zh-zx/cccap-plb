@@ -1,5 +1,5 @@
 import { Fragment, lazy, Suspense, useEffect, useState } from 'react';
-import { Download, Filter, FlaskConical, Grid3x3, ScanLine, Send, Upload, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Download, Filter, FlaskConical, Grid3x3, ScanLine, Send, Upload, X } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
 import { StatusPill, STAGE_TONE, RESULT_TONE, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -326,6 +326,78 @@ export default function Samples() {
     return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>{arr.map((g: any, i: number) => <span key={i} className="pill mono" style={{ fontSize: 'var(--fs-xs)' }}>{g.marker}: {(g.alleles || []).join(',')}</span>)}</div>;
   };
 
+  // F2 采样信息导入时把原表整行（21+ 列）原值无损存进 sampling_json——这里对照中文标签只读展示，
+  // 覆盖 AsiaBlight 21 列与 ABN 总表（Sample code 等）两种表头；未收录的键直接用原名。
+  const SAMPLING_COL_LABELS: Record<string, string> = {
+    'No.': '表内序号', 'Owner': '归属', 'Sample code': '样品编号', 'FTA Card No.': 'FTA 卡编号（表内原值）',
+    'Submitter': '提交人', 'email address': '邮箱', 'Sample type': '样品类型',
+    'Collection year': '采集年', 'Collection month': '采集月', 'Collection day': '采集日',
+    'Collector': '采集人', 'Institution': '所属机构', 'Host': '寄主', 'Cultivar': '品种',
+    'Growth stage': '生长阶段', 'Country': '国别', 'Region': '地区/省州', 'Location': '具体地点',
+    'Latitude': '纬度', 'Longitude': '经度', 'Altitude': '海拔', 'Site': '采样场所',
+    'Comment': '备注', 'Comment: Disease level at sampling': '备注：采样时病害程度',
+    'Fungicide used or none': '杀菌剂使用情况', 'Products used': '用药情况',
+  };
+  const SamplingArchive = ({ j }: { j?: string | null }) => {
+    let sj: Record<string, any> | null = null;
+    try { const p = JSON.parse(j || 'null'); if (p && typeof p === 'object' && !Array.isArray(p)) sj = p; } catch { sj = null; }
+    if (!sj) return null;
+    const entries = Object.entries(sj).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '');
+    if (!entries.length) return null;
+    return (
+      <div className="card" style={{ padding: '10px 14px', overflow: 'auto', maxHeight: 260 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: '8px 16px' }}>
+          {entries.map(([k, v]) => (
+            <div key={k}>
+              <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>{SAMPLING_COL_LABELS[k] || k}</div>
+              <div className="mono" style={{ fontSize: 'var(--fs-sm)', wordBreak: 'break-all' }}>{String(v)}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  };
+
+  // 抽屉底部折叠块：默认收起，点按钮动画展开整表；展开/收起偏好记入 localStorage（展开过一次=默认全展开，再点收起）。
+  const SAMPLING_ARCHIVE_OPEN_KEY = 'plb_fta_sampling_archive_open';
+  const SamplingArchiveSection = ({ j }: { j?: string | null }) => {
+    const [open, setOpen] = useState(() => { try { return localStorage.getItem(SAMPLING_ARCHIVE_OPEN_KEY) === '1'; } catch { return false; } });
+    let has = false;
+    try {
+      const p = JSON.parse(j || 'null');
+      has = !!p && typeof p === 'object' && !Array.isArray(p) &&
+        Object.values(p).some(v => v !== null && v !== undefined && String(v).trim() !== '');
+    } catch { has = false; }
+    if (!has) return null;
+    const toggle = () => {
+      const next = !open;
+      setOpen(next);
+      try { localStorage.setItem(SAMPLING_ARCHIVE_OPEN_KEY, next ? '1' : '0'); } catch { /* 隐私模式等存不上就只当次生效 */ }
+    };
+    return (
+      <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-ghost btn-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+            onClick={toggle} aria-expanded={open}
+            title={open ? '收起原始采样表（下次打开默认收起）' : '展开原始采样表（下次打开默认展开）'}>
+            {open ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+            {open ? '收起原始采样表' : '查看原始采样表（整行存档）'}
+          </button>
+          <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>
+            导入 Excel 时每个样品把原表整行留档——含没进主字段的列（所属机构/地区/病害程度/用药等）；要改数据请在原表改后重新导入。
+          </span>
+        </div>
+        <div style={{ display: 'grid', gridTemplateRows: open ? '1fr' : '0fr', opacity: open ? 1 : 0, transition: 'grid-template-rows var(--t-base) var(--ease), opacity var(--t-base) var(--ease)' }}>
+          <div style={{ overflow: 'hidden', minHeight: 0 }}>
+            <div style={{ paddingTop: open ? 'var(--sp-2)' : 0 }}>
+              <SamplingArchive j={j} />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div>
       {/* 工具栏：行1 = 视图 + 搜索 + 高频动作；行2 = 胶囊筛选带（ghost 筛选器，激活亮起为 accent chip） */}
@@ -635,12 +707,7 @@ export default function Samples() {
               )}
               {!isoBusy && isoQuery.trim() && isoMatches.length === 0 && <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>无匹配菌株</span>}
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }} className="muted">
-              <div>经纬度：<span className="num">{sel.longitude ?? '—'}, {sel.latitude ?? '—'}</span></div>
-              <div>邻近城镇：{sel.nearby_town || '—'}</div>
-              <div>寄主/品种：{sel.host || '—'} / {sel.variety || '—'}</div>
-              <div>采样人：{sel.sampler || '—'}</div>
-            </div>
+            <SamplingArchiveSection j={draft.sampling_json} />
           </div>
         )}
       </Drawer>
