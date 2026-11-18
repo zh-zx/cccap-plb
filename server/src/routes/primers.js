@@ -9,10 +9,12 @@ import { normalizeSequence, calcTm, calcMW } from '../services/primer.js';
 // 读=登录、写=canEdit，写操作进审计。序列存库前大写归一；MW/Tm 未显式提供时按序列自动算，
 // 显式带值视为手改覆盖直接存（显式传空 = 清除手改、回到自动算值）。
 const PRIMER_COLS = ['name', 'sequence', 'mod_5p', 'mod_3p', 'purity', 'form', 'scale_nmol', 'od260', 'mw', 'tm',
-  'conc', 'conc_unit', 'remaining', 'remaining_unit', 'low_threshold', 'location', 'supplier', 'order_no', 'order_date', 'note'];
-const NUMERIC_COLS = new Set(['scale_nmol', 'od260', 'mw', 'tm', 'conc', 'remaining', 'low_threshold']);
+  'conc', 'conc_unit', 'remaining', 'remaining_unit', 'low_threshold', 'tubes_remaining', 'location', 'supplier', 'order_no', 'order_date', 'note'];
+const NUMERIC_COLS = new Set(['scale_nmol', 'od260', 'mw', 'tm', 'conc', 'remaining', 'low_threshold', 'tubes_remaining']);
 
 const numOrNull = (v) => (v === null || v === undefined || v === '' ? null : +v);
+// 预期产物大小可填范围（如 450-500），按文本原样存；空串归 null
+const strOrNull = (v) => { const s = String(v ?? '').trim(); return s === '' ? null : s; };
 const sendSeqError = (reply, e) => reply.status(e.statusCode || 400).send({ error: e.message });
 
 function validatePairIds(reply, forwardId, reverseId) {
@@ -59,7 +61,7 @@ export default async function primerRoutes(fastify) {
     run(`INSERT INTO primer (id, ${PRIMER_COLS.join(',')}) VALUES (?, ${PRIMER_COLS.map(() => '?').join(',')})`,
       [id, String(b.name).trim(), seq, b.mod_5p || null, b.mod_3p || null, b.purity || null, b.form || null,
         numOrNull(b.scale_nmol), numOrNull(b.od260), mw, tm,
-        numOrNull(b.conc), b.conc_unit || null, numOrNull(b.remaining), b.remaining_unit || null, numOrNull(b.low_threshold),
+        numOrNull(b.conc), b.conc_unit || null, numOrNull(b.remaining), b.remaining_unit || null, numOrNull(b.low_threshold), numOrNull(b.tubes_remaining),
         b.location || null, b.supplier || null, b.order_no || null, b.order_date || null, b.note || null]);
     writeAudit({ table: 'primer', recordId: id, action: 'CREATE', after: { name: b.name, sequence: seq }, req });
     return { id };
@@ -86,7 +88,7 @@ export default async function primerRoutes(fastify) {
     run(`UPDATE primer SET ${PRIMER_COLS.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`,
       [name, seq, val('mod_5p'), val('mod_3p'), val('purity'), val('form'),
         val('scale_nmol'), val('od260'), mw, tm,
-        val('conc'), val('conc_unit'), val('remaining'), val('remaining_unit'), val('low_threshold'),
+        val('conc'), val('conc_unit'), val('remaining'), val('remaining_unit'), val('low_threshold'), val('tubes_remaining'),
         val('location'), val('supplier'), val('order_no'), val('order_date'), val('note'), cur.id]);
     writeAudit({ table: 'primer', recordId: cur.id, action: 'UPDATE',
       before: { sequence: cur.sequence, tm: cur.tm, mw: cur.mw }, after: { sequence: seq, tm, mw }, req });
@@ -132,7 +134,7 @@ export default async function primerRoutes(fastify) {
     const id = crypto.randomUUID();
     run('INSERT INTO primer_pair (id,name,forward_id,reverse_id,target,marker,expected_size,note) VALUES (?,?,?,?,?,?,?,?)',
       [id, String(b.name).trim(), b.forward_id, b.reverse_id, b.target || null, b.marker || null,
-        numOrNull(b.expected_size), b.note || null]);
+        strOrNull(b.expected_size), b.note || null]);
     writeAudit({ table: 'primer_pair', recordId: id, action: 'CREATE', after: { name: b.name }, req });
     return { id };
   });
@@ -150,7 +152,7 @@ export default async function primerRoutes(fastify) {
       [name, forward_id, reverse_id,
         b.target !== undefined ? (b.target || null) : cur.target,
         b.marker !== undefined ? (b.marker || null) : cur.marker,
-        b.expected_size !== undefined ? numOrNull(b.expected_size) : cur.expected_size,
+        b.expected_size !== undefined ? strOrNull(b.expected_size) : cur.expected_size,
         b.note !== undefined ? (b.note || null) : cur.note,
         cur.id]);
     writeAudit({ table: 'primer_pair', recordId: cur.id, action: 'UPDATE', req });

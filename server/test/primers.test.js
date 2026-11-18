@@ -113,7 +113,7 @@ test('引物对 CRUD：join 字段与 PATCH', async () => {
   assert.equal(pair.forward_name, 'Fwd1');
   assert.equal(pair.reverse_name, 'Rev1');
   assert.equal(pair.forward_mod, 'FAM');
-  assert.equal(pair.expected_size, 180);
+  assert.equal(pair.expected_size, '180');
   // PATCH：换反向引物 + 改名
   const f2 = (await app.inject({ method: 'POST', url: '/api/primers', headers: auth, payload: { name: 'Fwd2', sequence: 'GGGGGGGGGGGGGGGGGGGG' } })).json();
   const patch = await app.inject({ method: 'PATCH', url: `/api/primer-pairs/${pair.id}`, headers: auth, payload: { name: 'Pi02_1b', forward_id: f2.id } });
@@ -122,6 +122,30 @@ test('引物对 CRUD：join 字段与 PATCH', async () => {
   assert.equal(after.name, 'Pi02_1b');
   assert.equal(after.forward_name, 'Fwd2');
   assert.equal(after.reverse_name, 'Rev1');
+});
+
+test('预期产物大小支持范围文本；剩余几管可登记', async () => {
+  const { app, auth } = await setup();
+  const f = (await app.inject({ method: 'POST', url: '/api/primers', headers: auth, payload: { name: 'RF', sequence: 'ACGTACGTACGTACGTACGT' } })).json();
+  const r = (await app.inject({ method: 'POST', url: '/api/primers', headers: auth, payload: { name: 'RR', sequence: 'TTTTTTTTTTTTTTTTTTTT' } })).json();
+  // 范围文本原样入库（v1.19.1 修复：此前 numOrNull 把 450-500 变 NaN 丢失）
+  const add = await app.inject({ method: 'POST', url: '/api/primer-pairs', headers: auth, payload: { name: 'P1', forward_id: f.id, reverse_id: r.id, expected_size: '450-500' } });
+  assert.equal(add.statusCode, 200);
+  const pair = (await app.inject({ url: '/api/primer-pairs', headers: auth })).json().rows[0];
+  assert.equal(pair.expected_size, '450-500');
+  // PATCH 改回单值 / 清空
+  await app.inject({ method: 'PATCH', url: `/api/primer-pairs/${pair.id}`, headers: auth, payload: { expected_size: '180' } });
+  assert.equal((await app.inject({ url: '/api/primer-pairs', headers: auth })).json().rows[0].expected_size, '180');
+  await app.inject({ method: 'PATCH', url: `/api/primer-pairs/${pair.id}`, headers: auth, payload: { expected_size: '' } });
+  assert.equal((await app.inject({ url: '/api/primer-pairs', headers: auth })).json().rows[0].expected_size, null);
+  // 剩余几管：POST 入库、PATCH 修改与清空
+  const p = await app.inject({ method: 'POST', url: '/api/primers', headers: auth, payload: { name: 'T1', sequence: 'ACGTACGTACGTACGTACGT', remaining: 45, tubes_remaining: 3 } });
+  const row = (await app.inject({ url: `/api/primers/${p.json().id}`, headers: auth })).json();
+  assert.equal(row.tubes_remaining, 3);
+  await app.inject({ method: 'PATCH', url: `/api/primers/${p.json().id}`, headers: auth, payload: { tubes_remaining: 2 } });
+  assert.equal((await app.inject({ url: `/api/primers/${p.json().id}`, headers: auth })).json().tubes_remaining, 2);
+  await app.inject({ method: 'PATCH', url: `/api/primers/${p.json().id}`, headers: auth, payload: { tubes_remaining: '' } });
+  assert.equal((await app.inject({ url: `/api/primers/${p.json().id}`, headers: auth })).json().tubes_remaining, null);
 });
 
 test('引物对外键负例：不存在 / 同 id / 缺失 → 400', async () => {

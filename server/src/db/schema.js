@@ -211,13 +211,13 @@ export function runMigrations() {
       id TEXT PRIMARY KEY, name TEXT NOT NULL, sequence TEXT NOT NULL,
       mod_5p TEXT, mod_3p TEXT, purity TEXT, form TEXT,
       scale_nmol REAL, od260 REAL, mw REAL, tm REAL,
-      conc REAL, conc_unit TEXT, remaining REAL, remaining_unit TEXT, low_threshold REAL,
+      conc REAL, conc_unit TEXT, remaining REAL, remaining_unit TEXT, low_threshold REAL, tubes_remaining INTEGER,
       location TEXT, supplier TEXT, order_no TEXT, order_date TEXT, note TEXT,
       created_at TEXT DEFAULT (datetime('now')), updated_at TEXT
     );
     CREATE TABLE IF NOT EXISTS primer_pair (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, forward_id TEXT, reverse_id TEXT,
-      target TEXT, marker TEXT, expected_size INTEGER, note TEXT,
+      target TEXT, marker TEXT, expected_size TEXT, note TEXT,
       created_at TEXT DEFAULT (datetime('now')), updated_at TEXT,
       FOREIGN KEY (forward_id) REFERENCES primer(id),
       FOREIGN KEY (reverse_id) REFERENCES primer(id)
@@ -226,6 +226,9 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_pair_forward ON primer_pair(forward_id);
     CREATE INDEX IF NOT EXISTS idx_pair_reverse ON primer_pair(reverse_id);
   `);
+  // 存量库补列：v1.19.1 引物「剩余几管」（expected_size 改 TEXT 只影响新库，
+  // SQLite 亲和规则下旧 INTEGER 列存范围文本值无损，无需迁移）。
+  try { db.exec('ALTER TABLE primer ADD COLUMN tubes_remaining INTEGER'); } catch (e) { /* 已存在 */ }
   // C 阶段（文件库，link-first）：库根目录 + 文件索引。文件本体留在原位置（含 OneDrive 路径），
   // 系统只存索引；可选上传模式的副本存 data/uploads/files/ 目录，库里只加索引行不进 blob。
   // 唯一性只约束 link 模式（upload 记录无根目录概念，rel_path 存原始文件名仅用于展示）。

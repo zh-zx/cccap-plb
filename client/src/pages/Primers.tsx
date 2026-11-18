@@ -39,7 +39,7 @@ function calcMW(seq: string): number | null {
 const EMPTY_PRIMER = {
   name: '', sequence: '', mod_5p: '', mod_3p: '', purity: '', form: '',
   scale_nmol: '', od260: '', mw: '', tm: '', conc: '', conc_unit: '', remaining: '', remaining_unit: '',
-  low_threshold: '', location: '', supplier: '', order_no: '', order_date: '', note: '',
+  low_threshold: '', tubes_remaining: '', location: '', supplier: '', order_no: '', order_date: '', note: '',
 };
 const EMPTY_PAIR = { name: '', forward_id: '', reverse_id: '', target: '', marker: '', expected_size: '', note: '' };
 
@@ -231,7 +231,7 @@ export default function Primers() {
                       <td>{r.purity || '—'}</td>
                       <td className="num">{r.tm == null ? '—' : r.tm}{isManual(r, 'tm', calcTm) && <span title="此值手动修改过，未跟随序列自动计算" style={{ color: 'var(--warn)' }}> ✎</span>}</td>
                       <td className="num" style={isLow(r) ? { color: 'var(--danger)', fontWeight: 700 } : undefined}>
-                        {r.remaining == null ? '—' : `${r.remaining}${r.remaining_unit || ''}`}{isLow(r) && ' ⚠'}
+                        {r.remaining == null ? '—' : `${r.remaining}${r.remaining_unit || ''}`}{r.tubes_remaining != null && ` / 剩${r.tubes_remaining}管`}{isLow(r) && ' ⚠'}
                       </td>
                       <td>{r.location || '—'}</td>
                       <td>{r.supplier || '—'}</td>
@@ -368,6 +368,10 @@ export default function Primers() {
             <input className="input" type="number" value={form.low_threshold} onChange={ef('low_threshold')} placeholder="如 10" />
             <span className="muted" style={hintStyle}>剩余量低于这个数 → 消息中心自动提醒「引物低量」。留空 = 这条引物不参与低量提醒。</span>
           </div>
+          <div className="field"><span className="label">剩余几管（可选）</span>
+            <input className="input" type="number" value={form.tubes_remaining} onChange={ef('tubes_remaining')} placeholder="如 3" />
+            <span className="muted" style={hintStyle}>引物常分装成好几管（母液 + 工作液）。填还剩几管，心里有数；留空不填也行。</span>
+          </div>
           <div className="field"><span className="label">存放位置</span>
             <input className="input" value={form.location} onChange={ef('location')} placeholder="如 2号冰箱-上层-抽屉3" />
             <span className="muted" style={hintStyle}>自由填写，不用从系统里选，写清楚能找到就行。</span>
@@ -396,8 +400,8 @@ export default function Primers() {
             <span className="muted" style={hintStyle}>这对引物扩哪个目标的编号，一般取位点编号。</span>
           </div>
           <div className="field"><span className="label">预期产物 bp</span>
-            <input className="input" type="number" value={pairForm.expected_size} onChange={pf('expected_size')} placeholder="如 180" />
-            <span className="muted" style={hintStyle}>理论扩增片段长度（碱基数），电泳时对照条带位置。</span>
+            <input className="input" inputMode="decimal" value={pairForm.expected_size} onChange={pf('expected_size')} placeholder="如 180，范围可写 450-500" />
+            <span className="muted" style={hintStyle}>产物大小可能是个范围，直接写 450-500 即可；单个值写 180。</span>
           </div>
           <div className="field"><span className="label">正向引物 *</span>
             <select className="input" value={pairForm.forward_id} onChange={pf('forward_id')}>
