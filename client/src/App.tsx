@@ -68,20 +68,22 @@ function ThemeControls() {
 
 type NavItem = { href: string; label: string; live?: boolean; adminOnly?: boolean; icon: LucideIcon };
 const NAV: { section: string; items: NavItem[] }[] = [
-  { section: '概览', items: [
+  { section: '总览', items: [
     { href: '#/dashboard', label: '工作台', live: true, icon: LayoutDashboard },
-    { href: '#/scan', label: '扫码登记', live: true, icon: QrCode },
+    { href: '#/stats', label: '分析 · 地图', live: true, icon: Map },
     { href: '#/messages', label: '消息中心', live: true, icon: Bell },
   ]},
   { section: '资源', items: [
     { href: '#/fta', label: 'FTA 卡管理', live: true, icon: Fingerprint },
     { href: '#/isolate', label: '晚疫病菌库', live: true, icon: Microscope },
-    { href: '#/dict', label: '字典管理', live: true, icon: BookMarked },
   ]},
-  { section: '系统', items: [
+  { section: '作业', items: [
+    { href: '#/scan', label: '扫码登记', live: true, icon: QrCode },
     { href: '#/oplog', label: '操作记录', live: true, icon: ClipboardList },
     { href: '#/print', label: '标签打印', live: true, icon: Printer },
-    { href: '#/stats', label: '分析 · 地图', live: true, icon: Map },
+  ]},
+  { section: '系统', items: [
+    { href: '#/dict', label: '字典管理', live: true, icon: BookMarked },
     { href: '#/settings', label: '系统设置', live: true, adminOnly: true, icon: SettingsIcon },
   ]},
 ];

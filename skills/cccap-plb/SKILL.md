@@ -11,25 +11,25 @@ CCCAP 平台内置 **REST AI 网关**（`/api/ai/tools` + `/api/ai/invoke`）与
 
 ## 1. 能做什么
 
-**查询类（只看 viewer 即可）**
+**查询类（只读 viewer 即可）**
 - `search_samples` — 按国别/结果/年份/关键词检索样品（FTA 卡）
 - `stats_summary` — 总体统计：KPI、国别、基因型、结果、年份、寄主
 - `map_points` — 地图点位（`bucket` 网格聚合，0/省略=原始点位）
 - `search_isolates` — 菌株检索
 - `due_list` — 到期/传代提醒
 
-**录入类（能手 editor 起）**
+**录入类（编辑者 editor 起）**
 - `create_sample` — 新增样品（`sample_no` 必填）
 - `print_labels` — 提交标签打印任务（`items:[{id,code}]`）
 
-**迁移类（总管 admin）**
+**迁移类（管理员 admin）**
 - `import_results` — 按样品号批量回填基因型/结果（`rows` + `mapping:{key,genotype,date}`）
 
 ## 2. 角色权限矩阵
 
-平台角色顺序：**只看 viewer < 能手 editor < 总管 admin**（中文名与系统设置一致）。
+平台角色顺序：**只读 viewer < 编辑者 editor < 管理员 admin**（中文名与系统设置一致）。
 
-| 工具 | 只看 viewer | 能手 editor | 总管 admin |
+| 工具 | 只读 viewer | 编辑者 editor | 管理员 admin |
 |---|---|---|---|
 | search_samples / stats_summary / map_points | ✅ | ✅ | ✅ |
 | search_isolates / due_list | ✅ | ✅ | ✅ |
@@ -37,7 +37,7 @@ CCCAP 平台内置 **REST AI 网关**（`/api/ai/tools` + `/api/ai/invoke`）与
 | import_results（批量迁移/导入） | — | — | ✅ |
 | 令牌管理 / 用户管理 | — | — | —（不开放给 AI，仅网页端管理员操作） |
 
-> - 令牌还可能带 `no-migrate` 附加限制：即使角色是总管，迁移/导入也会被服务端拒绝。
+> - 令牌还可能带 `no-migrate` 附加限制：即使角色是管理员，迁移/导入也会被服务端拒绝。
 > - MCP Server 启动时会请求 `GET /api/ai/tools`，**只注册当前令牌作用域内的工具**；作用域外的工具对 AI 不可见。
 
 ## 3. 硬性规则（务必遵守）
@@ -46,7 +46,7 @@ CCCAP 平台内置 **REST AI 网关**（`/api/ai/tools` + `/api/ai/invoke`）与
 2. **不得越权**：只使用当前令牌可见的工具；若返回“权限不足”或 403，向用户说明该操作需更高角色，请管理员在「系统设置 → AI 接入」签发对应角色的令牌，不得尝试绕过。
 3. **数据以中文展示**：国别、寄主、结果状态等用中文；样品与菌株一律用**编号**（如 FTA-2026-0001、ISL-025）指代，不臆造名称或 ID。
 4. **基因型是多值**：`genotype` 为逗号分隔/数组多值（如 `US-23,US-8`，一个样品可携带多个基因型）；伪值 **`Failed`** 表示检测失败（非真实基因型），**`存疑`** 表示结果存疑，展示与统计时应区别说明。
-5. **批量迁移/导入仅总管**：`import_results` 会批量改写样品结果，除角色要求外，还需逐条核对 `mapping` 列映射与行数，经用户明确确认后方可执行。
+5. **批量迁移/导入仅管理员**：`import_results` 会批量改写样品结果，除角色要求外，还需逐条核对 `mapping` 列映射与行数，经用户明确确认后方可执行。
 
 ## 4. 连接方式（四种，按环境选一种）
 
@@ -135,6 +135,6 @@ plb import-results --file rows.json --key 样品编号 --genotype 基因型 --da
 |---|---|---|
 | `401 无效令牌` | 令牌错误、已过期或被吊销 | 到「系统设置 → AI 接入」重新创建令牌，更新 PLB_TOKEN |
 | `权限不足：xxx 需 editor/admin` | 当前令牌角色不够 | 向管理员申请更高角色令牌；令牌/用户管理不开放给 AI |
-| 该令牌被禁用迁移 | 令牌带 `no-migrate` 限制 | 请求管理员更换不带该限制的总管令牌 |
+| 该令牌被禁用迁移 | 令牌带 `no-migrate` 限制 | 请求管理员更换不带该限制的管理员令牌 |
 | `无法连接 CCCAP 服务器` / 超时 | 服务器未启动或 PLB_URL 不可达 | 确认服务已启动；局域网用服务器 IP，不用 localhost |
 | MCP 客户端里工具缺失 | 该令牌作用域不含这些工具 | 正常现象（按角色注册）；换用所需角色的令牌 |

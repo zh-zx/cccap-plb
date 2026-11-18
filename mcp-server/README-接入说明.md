@@ -8,7 +8,7 @@ AI 助手 ──stdio──▶ cccap-plb-mcp ──HTTP(Bearer 令牌)──▶ 
 ```
 
 - Server 不直接读数据库，全部转发到 HTTP 网关，保证读到实时数据。
-- 启动时请求 `GET /api/ai/tools`，**只注册当前令牌作用域内的工具**——工具可见性跟随令牌角色（只看 viewer=只读；能手 editor=+录入/打印；总管 admin=+批量迁移/导入）。
+- 启动时请求 `GET /api/ai/tools`，**只注册当前令牌作用域内的工具**——工具可见性跟随令牌角色（只读 viewer=只读；编辑者 editor=+录入/打印；管理员 admin=+批量迁移/导入）。
 
 ## 1. 安装
 
@@ -65,14 +65,14 @@ npm install
 
 | 工具 | 说明 | 最低角色 |
 |---|---|---|
-| `search_samples` | 按国别/结果/年份/关键词检索样品 | 只看 |
-| `stats_summary` | 总体统计（KPI/国别/基因型/结果/年份/寄主） | 只看 |
-| `map_points` | 地图点位（可网格聚合） | 只看 |
-| `search_isolates` | 菌株检索 | 只看 |
-| `due_list` | 到期/传代提醒 | 只看 |
-| `create_sample` | 新增样品（`sample_no` 必填） | 能手 |
-| `print_labels` | 提交标签打印（`items:[{id,code}]`） | 能手 |
-| `import_results` | 批量回填基因型/结果（`rows`+`mapping`） | 总管 |
+| `search_samples` | 按国别/结果/年份/关键词检索样品 | 只读 |
+| `stats_summary` | 总体统计（KPI/国别/基因型/结果/年份/寄主） | 只读 |
+| `map_points` | 地图点位（可网格聚合） | 只读 |
+| `search_isolates` | 菌株检索 | 只读 |
+| `due_list` | 到期/传代提醒 | 只读 |
+| `create_sample` | 新增样品（`sample_no` 必填） | 编辑者 |
+| `print_labels` | 提交标签打印（`items:[{id,code}]`） | 编辑者 |
+| `import_results` | 批量回填基因型/结果（`rows`+`mapping`） | 管理员 |
 
 ## 5. 常见问题
 

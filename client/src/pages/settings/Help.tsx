@@ -91,8 +91,8 @@ export default function Help() {
         <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
           <div>
             <SubTitle>登录与改密</SubTitle>
-            在浏览器打开服务器地址（见 基本设置 → 服务器地址），用用户名 / 密码登录。首次部署自带总管 <M>admin</M>（初始密码 <M>admin123</M>），请尽快改掉。
-            改密目前由总管在 用户管理 → 改密码 里重置；忘记密码就找另一位总管。
+            在浏览器打开服务器地址（见 基本设置 → 服务器地址），用用户名 / 密码登录。首次部署自带管理员 <M>admin</M>（初始密码 <M>admin123</M>），请尽快改掉。
+            改密目前由管理员在 用户管理 → 改密码 里重置；忘记密码就找另一位管理员。
           </div>
 
           <div>
@@ -100,9 +100,9 @@ export default function Help() {
             <table className="table">
               <thead><tr><th style={{ width: 110 }}>角色</th><th>能做什么</th></tr></thead>
               <tbody>
-                <tr><td><span className="pill">只看</span></td><td>只读：查询 / 看 / 统计 / 地图；不能改任何数据</td></tr>
-                <tr><td><span className="pill">能手</span></td><td>再 + 录入、修改、登记、打印；不能批量迁移</td></tr>
-                <tr><td><span className="pill">总管</span></td><td>全部能力，含批量迁移 / 结果导入、用户管理与系统设置</td></tr>
+                <tr><td><span className="pill">只读</span></td><td>查询 / 看 / 统计 / 地图；不能改任何数据</td></tr>
+                <tr><td><span className="pill">编辑者</span></td><td>再 + 录入、修改、登记、打印；不能批量迁移</td></tr>
+                <tr><td><span className="pill">管理员</span></td><td>全部能力，含批量迁移 / 结果导入、用户管理与系统设置</td></tr>
               </tbody>
             </table>
           </div>
@@ -223,7 +223,7 @@ export default function Help() {
       <Section id="h-ai" eyebrow="设置 · AI 接入" title="给 AI 开一把「钥匙」">
         <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
           <div>
-            总管在 系统设置 → AI 接入 →「发一把钥匙」：填给谁、选权限档（三档角色）、可选有效期。钥匙明文<b>只显示这一次</b>，请立刻保存；
+            管理员在 系统设置 → AI 接入 →「发一把钥匙」：填给谁、选权限档（三档角色）、可选有效期。钥匙明文<b>只显示这一次</b>，请立刻保存；
             后续可随时<b>禁用</b>（临时）或<b>吊销</b>（永久）。每次调用都会进审计，页下方「AI 干了什么」可查。
           </div>
 
@@ -239,9 +239,9 @@ export default function Help() {
           <div>
             <SubTitle>作用域＝钥匙的权限档</SubTitle>
             <ul style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
-              <li><b>只看</b>：只读（检索、统计、地图、到期提醒）。</li>
-              <li><b>能手</b>：再 + 录入样品、提交打印。</li>
-              <li><b>总管</b>：再 + 批量迁移 / 结果导入——<b>迁移与批量导入仅总管</b>可用。</li>
+              <li><b>只读</b>：只读（检索、统计、地图、到期提醒）。</li>
+              <li><b>编辑者</b>：再 + 录入样品、提交打印。</li>
+              <li><b>管理员</b>：再 + 批量迁移 / 结果导入——<b>迁移与批量导入仅管理员</b>可用。</li>
               <li>写操作（录入 / 打印 / 迁移）AI 会先向你<b>完整复述将要提交的内容并征得确认</b>，确认前不会提交。</li>
             </ul>
             <div className="muted" style={{ marginTop: 6, fontSize: 'var(--fs-sm)' }}>
@@ -312,7 +312,7 @@ export default function Help() {
             Windows 下已知问题（打印机名编码），不影响打印能力；如只是显示问题可忽略，或改用「默认打印机」打印。
           </Fold>
           <Fold title="忘记密码？">
-            找另一位总管：系统设置 → 用户管理 → 改密码 重置。
+            找另一位管理员：系统设置 → 用户管理 → 改密码 重置。
           </Fold>
           <Fold title="任务一直「待派发」？">
             代理不在线而已——上线后会自动补发，不用取消重发。

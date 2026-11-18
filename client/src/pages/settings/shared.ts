@@ -1,7 +1,7 @@
 import { toast } from '../../components/ui';
 
 /* 系统设置三标签共用的「大白话」词汇表与工具（把术语藏在背后） */
-export const ROLE_WORD: Record<string, string> = { viewer: '只看', editor: '能手', admin: '总管' };
+export const ROLE_WORD: Record<string, string> = { viewer: '只读', editor: '编辑者', admin: '管理员' };
 export const ROLE_DESC: Record<string, string> = {
   viewer: '只能查询 / 看 / 统计 / 地图',
   editor: '能录入 / 改 / 打印；不能批量迁移',

@@ -77,7 +77,7 @@ export default function Users() {
 
   return (
     <div>
-      <SubHeader title="用户名单" hint="账号即「谁能登录这套系统、登录后能干什么」。三种角色：只看（查询/统计/地图）、能手（可录入/改/打印）、总管（全部，含批量迁移）。" actions={
+      <SubHeader title="用户名单" hint="账号即「谁能登录这套系统、登录后能干什么」。三种角色：只读（查询/统计/地图）、编辑者（可录入/改/打印）、管理员（全部，含批量迁移）。" actions={
         <>
           <button className="btn btn-ghost btn-sm" onClick={load}><RefreshCw size={14} /> 刷新</button>
           <button className="btn btn-primary btn-sm" onClick={openCreate}><Plus size={16} /> 新建用户</button>
@@ -133,7 +133,7 @@ export default function Users() {
       </div>
 
       <p className="muted" style={{ margin: 'var(--sp-4) 0 0', fontSize: 'var(--fs-sm)' }}>
-        提示：系统会<b>至少保留一个启用的总管（管理员）</b>；若你禁用 / 改角色 / 删除的是最后一位管理员，后端会拦下并把原因以提示浮层返回。
+        提示：系统会<b>至少保留一位启用的管理员</b>；若你禁用 / 改角色 / 删除的是最后一位管理员，后端会拦下并把原因以提示浮层返回。
       </p>
 
       {/* 新建用户 Modal */}
