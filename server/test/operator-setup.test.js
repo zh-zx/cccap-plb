@@ -23,8 +23,9 @@ test('阶段N：runMigrations 建表/字典组/阈值规则，且幂等（3 次�
   assert.equal(issues.length, 5, 'inspect_issue 字典 5 项');
 
   const rules = all('SELECT key FROM threshold_rule');
-  assert.equal(rules.length, 4, '阈值规则 4 条');
+  assert.equal(rules.length, 5, '阈值规则 5 条（4 条基础 + B 阶段 primer.low）');
   assert.ok(rules.some((r) => r.key === 'tube.ln2'));
+  assert.ok(rules.some((r) => r.key === 'primer.low'), '引物低量规则应存在');
 
   await app.close();
 });

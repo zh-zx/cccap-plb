@@ -204,6 +204,28 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_purchase_card_type ON fta_purchase(card_type);
     CREATE INDEX IF NOT EXISTS idx_loss_card_type ON fta_loss(card_type);
   `);
+  // B 阶段（引物库）：引物单体 + 引物对。位置为自由文本（用户裁决：不挂存储树、不精确到孔位）。
+  // MW/Tm 入库以保留手改覆盖值；自动算值在 services/primer.js，序列变更且未显式带 mw/tm 时重算。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS primer (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, sequence TEXT NOT NULL,
+      mod_5p TEXT, mod_3p TEXT, purity TEXT, form TEXT,
+      scale_nmol REAL, od260 REAL, mw REAL, tm REAL,
+      conc REAL, conc_unit TEXT, remaining REAL, remaining_unit TEXT, low_threshold REAL,
+      location TEXT, supplier TEXT, order_no TEXT, order_date TEXT, note TEXT,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT
+    );
+    CREATE TABLE IF NOT EXISTS primer_pair (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, forward_id TEXT, reverse_id TEXT,
+      target TEXT, marker TEXT, expected_size INTEGER, note TEXT,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT,
+      FOREIGN KEY (forward_id) REFERENCES primer(id),
+      FOREIGN KEY (reverse_id) REFERENCES primer(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_primer_name ON primer(name);
+    CREATE INDEX IF NOT EXISTS idx_pair_forward ON primer_pair(forward_id);
+    CREATE INDEX IF NOT EXISTS idx_pair_reverse ON primer_pair(reverse_id);
+  `);
   // 存储树分域：菌域(isolate) 与 FTA DNA 域(fta_dna) 分开互不混用；子节点强制继承上级 domain。
   // 存量树全部归菌域——FTA DNA 此前孔位 0 使用，用户已裁决存量归菌域（UPDATE 只补 NULL，幂等）。
   try { db.exec('ALTER TABLE storage_node ADD COLUMN domain TEXT'); } catch (e) { /* 已存在 */ }
@@ -216,6 +238,7 @@ export function runMigrations() {
   seedStatus();
   seedExtras();
   seedThresholdRules();
+  seedPrimerDict();
   run("INSERT INTO app_setting (key,value) VALUES ('version','1.0.0') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
 }
 
@@ -314,6 +337,21 @@ function seedExtras() {
     .forEach(([code, zh], i) => ins('op_type', code, zh, i));
   [['contaminated','污染'],['nogrowth','未生长'],['abnormal','形态/生长异常'],['suspect','疑似染菌'],['other','其他']]
     .forEach(([code, zh], i) => ins('inspect_issue', code, zh, i));
+}
+
+// 引物库（B 阶段）种子：三个新字典分组 + primer.low 阈值规则。
+// 走「始终 INSERT OR IGNORE」而非 seedDict 的整表 count-guard——这些是新分组，要给
+// 非空的存量库补种（code_value 非空时 count-guard 永不触发，见 CLAUDE.md 坑位）；
+// OR IGNORE 按 (group_code,code) 去重，不覆盖用户后续改动。
+function seedPrimerDict() {
+  const ins = (g, code, zh, order = 0) =>
+    run('INSERT OR IGNORE INTO code_value (id, group_code, code, title_zh, title_en, sort_order) VALUES (?,?,?,?,?,?)',
+      [crypto.randomUUID(), g, code, zh, '', order]);
+  ['无','FAM','HEX','VIC','NED','PET','BHQ1','MGB','M13 tail'].forEach((s, i) => ins('primer_mod', s, s, i));
+  ['desalt','HPLC','PAGE'].forEach((s, i) => ins('primer_purity', s, s, i));
+  ['干粉','液体'].forEach((s, i) => ins('primer_form', s, s, i));
+  run("INSERT OR IGNORE INTO threshold_rule (id, key, label_zh, days, ref, enabled) VALUES (?, 'primer.low', '引物低量提醒', 0, '', 1)",
+    [crypto.randomUUID()]);
 }
 
 // 阈值规则：仅当表为空时插入（不覆盖用户已有规则）

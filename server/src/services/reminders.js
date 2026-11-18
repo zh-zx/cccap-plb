@@ -46,5 +46,21 @@ export function postDueReminders() {
       n++;
     }
   }
+  // B 阶段（引物库）：低量提醒。状态扫描型规则 primer.low（threshold_rule 可停用，days 字段不参与）：
+  // remaining < low_threshold（两者都非空才判），同引物同标题 24h 只投一次。
+  const lowRule = get("SELECT enabled FROM threshold_rule WHERE key='primer.low'");
+  if (!lowRule || lowRule.enabled) {
+    for (const p of all('SELECT id, name, remaining, remaining_unit, low_threshold FROM primer WHERE remaining IS NOT NULL AND low_threshold IS NOT NULL')) {
+      if (!(p.remaining < p.low_threshold)) continue;
+      const unit = p.remaining_unit || '';
+      const title = `引物低量：${p.name}`;
+      const dup = get("SELECT id FROM sys_message WHERE type='due' AND ref_table='primer' AND ref_id=? AND title=? AND created_at > datetime('now','-1 day')", [p.id, title]);
+      if (dup) continue;
+      run('INSERT INTO sys_message (id,user_id,role,type,title,body,ref_table,ref_id) VALUES (?,?,?,?,?,?,?,?)',
+        [crypto.randomUUID(), null, null, 'due', title,
+          `剩余 ${p.remaining}${unit}，低于阈值 ${p.low_threshold}${unit}，建议补订`, 'primer', p.id]);
+      n++;
+    }
+  }
   return n;
 }
