@@ -98,11 +98,11 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
       {/* 筛选行 */}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <input className="input" style={{ width: 230 }} placeholder="搜索：寄件人 / 快递单号 / 国家"
+        <input className="input" style={{ width: 230 }} placeholder="搜索：寄件人 / 快递单号 / 地区"
           value={q} onChange={e => setQ(e.target.value)} />
-        <select className="select" style={{ width: 140 }} title="按样品来源国家筛选（登记时填的国家）"
+        <select className="select" style={{ width: 140 }} title="按样品来源地区筛选（登记时填的地区）"
           value={country} onChange={e => setCountry(e.target.value)}>
-          <option value="">国家 全部</option>
+          <option value="">地区 全部</option>
           {countries.map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}
         </select>
         <select className="select" style={{ width: 110 }} title="按该批回收登记时填的样品年份筛选（编号里的年份）"
@@ -137,7 +137,7 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
               <thead><tr>
                 <th title="卡片寄到的日期（可点「编辑」补改）">回收日期</th>
                 <th title="该批回收登记时填的样品年份（编号里的年份）">年份</th>
-                <th>国家</th>
+                <th>地区</th>
                 <th className="num" title="这次回收的卡片张数">卡数</th>
                 <th className="num" title="按每卡样品数折算出的样品总数">样品数</th>
                 <th title="本批分配的卡号范围；散卡回收（未关联卡片）显示提示">编号段</th>
@@ -163,9 +163,9 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
                     <td>{r.sender || '—'}</td>
                     <td>{[r.courier, r.tracking_no].filter(Boolean).join(' · ') || '—'}</td>
                     <td className="ta-r" style={{ whiteSpace: 'nowrap' }}>
-                      <button className="btn btn-ghost btn-sm" title="修改这条收样记录：日期 / 寄件人 / 数量 / 国家 / 省份 / 快递 / 单号 / 备注"
+                      <button className="btn btn-ghost btn-sm" title="修改这条收样记录：日期 / 寄件人 / 数量 / 地区 / 省份 / 快递 / 单号 / 备注"
                         onClick={() => openEdit(r)}>编辑</button>
-                      <button className="btn btn-ghost btn-sm" title="打开样品列表，并按该批的国家 / 年份预填筛选"
+                      <button className="btn btn-ghost btn-sm" title="打开样品列表，并按该批的地区 / 年份预填筛选"
                         onClick={() => viewSamples(r)}>查看样品</button>
                     </td>
                   </tr>
@@ -193,13 +193,13 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
             <Field label="卡片数量" hint="这次收到的卡片张数，即台账里的「卡数」列。">
               <input className="input" type="number" min={0} value={editForm.quantity} onChange={ef('quantity')} />
             </Field>
-            <Field label="来源国家" hint="样品来源国家，决定样品编号前缀（TH=泰国、CN=中国）。">
+            <Field label="来源地区" hint="样品来源地区，决定样品编号前缀（TH=泰国、CN=中国）。">
               <select className="select" value={editForm.country} onChange={ef('country')}>
                 <option value="">选择…</option>
                 {countries.map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}
               </select>
             </Field>
-            <Field label="省份" hint="中国样品填省份名（如 云南）；其他国家可留空。">
+            <Field label="省份" hint="中国样品填省份名（如 云南）；其他地区可留空。">
               <input className="input" value={editForm.province} onChange={ef('province')} />
             </Field>
             <Field label="快递公司" hint="选走件时的快递公司，可留空。">

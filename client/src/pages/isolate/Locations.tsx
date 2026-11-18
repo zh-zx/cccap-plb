@@ -188,7 +188,7 @@ export default function Locations() {
         {openIso && (
           <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div><div className="label">国别</div><div>{openIso.isolate.country || '—'}</div></div>
+              <div><div className="label">地区</div><div>{openIso.isolate.country || '—'}</div></div>
               <div><div className="label">最近活化</div><div className="num">{openIso.isolate.last_activation_date || '—'}</div></div>
               <div><div className="label">到期</div><div className="num">{openIso.due?.due_date || '—'}</div></div>
               <div><div className="label">状态</div><div><span className={`pill ${openIso.due?.overdue ? 'danger' : openIso.due?.due_soon ? 'warn' : 'ok'}`}>{openIso.due?.overdue ? '逾期' : openIso.due?.due_soon ? '临期' : '正常'}</span></div></div>

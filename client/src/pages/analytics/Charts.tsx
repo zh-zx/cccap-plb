@@ -179,7 +179,7 @@ export default function Charts() {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(330px,1fr))', gap: 'var(--sp-4)' }}>
-        {card('按国别 Top 10', s.by_country.length ? <Chart option={hbarOption(th, s.by_country, th.accent)} style={{ height: 300 }} /> : empty, `${s.by_country.length} 国`)}
+        {card('按地区 Top 10', s.by_country.length ? <Chart option={hbarOption(th, s.by_country, th.accent)} style={{ height: 300 }} /> : empty, `${s.by_country.length} 个地区`)}
         {card('按结果状态', s.by_result.length ? <Chart option={donutOption(th, s.by_result)} style={{ height: 300 }} /> : empty)}
         {card('按基因型 Top 10', s.by_genotype.length ? <Chart option={hbarOption(th, s.by_genotype, th.ok, true)} style={{ height: 300 }} /> : empty)}
         {card('按寄主', s.by_host.length ? <Chart option={pieOption(th, s.by_host)} style={{ height: 300 }} /> : empty)}

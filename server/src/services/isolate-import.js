@@ -7,8 +7,8 @@ import { get, run } from '../db/connection.js';
 // 字段 → 表头默认名（可被 mapping 覆盖）
 const FIELDS = {
   isolation_year: '分离年份',
-  country: '国别',
-  region: '地区',
+  country: '地区',
+  region: '省/州',
   host: '寄主',
   last_activation_date: '最近活化日期',
   note: '备注',
@@ -31,9 +31,13 @@ export function applyIsolateRow(row, mapping) {
   const key = String(row[mapping?.key || '菌株号'] ?? '').trim();
   if (!key) throw new Error('缺少菌株号');
 
+  // 列头双兼容：旧模板「国别」=地区、「地区」=省/州；新模板「地区」=地区、「省/州」=省/州。
+  // 行里出现「国别」列即按旧格式映射（新模板不产「国别」列头）。
+  const legacy = row['国别'] !== undefined;
+  const headers = legacy ? { country: '国别', region: '地区' } : {};
   const partial = {};
   for (const [col, def] of Object.entries(FIELDS)) {
-    let val = String(row[mapping?.[col] || def] ?? '').trim();
+    let val = String(row[mapping?.[col] || headers[col] || def] ?? '').trim();
     if (!val) continue;                                  // 只收非空值
     if (col === 'host') val = mapHost(val);
     else if (col === 'country') val = mapCountry(val);

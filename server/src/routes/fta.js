@@ -32,9 +32,9 @@ END`;
 // F1 收样登记参数校验（preview 与 registries 共用）；通过返回 v，失败返回 error（中文）
 function validateRegistry(input = {}) {
   const country = String(input.country || '').trim().toUpperCase();
-  if (!country) return { error: '来源国家必填' };
-  // 国家码统一 ISO 3166-1 alpha-2（2 位字母）；3 位码防再犯（2026-11-13 字典 IDN/GEO/IND 曾混 3 位）
-  if (!/^[A-Z]{2}$/.test(country)) return { error: '国家码必须是 2 位字母（ISO 3166-1 alpha-2，如 ID、TH、CN）' };
+  if (!country) return { error: '来源地区必填' };
+  // 地区码统一 ISO 3166-1 alpha-2（2 位字母）；3 位码防再犯（2026-11-13 字典 IDN/GEO/IND 曾混 3 位）
+  if (!/^[A-Z]{2}$/.test(country)) return { error: '地区码必须是 2 位字母（ISO 3166-1 alpha-2，如 ID、TH、CN）' };
   const year = String(input.year ?? '').trim();
   if (!/^\d{4}$/.test(year)) return { error: '样品年份必须是 4 位数字（如 2026）' };
   const sampleCount = input.sample_count === undefined || input.sample_count === '' ? 2 : Number(input.sample_count);
@@ -45,7 +45,7 @@ function validateRegistry(input = {}) {
   if (country === 'CN') {
     provName = String(input.province || '').trim();
     provCode = provName ? PROVINCE_CODE[provName] : null;
-    if (!provCode) return { error: '来源国家为中国时，省份必填且须在省码映射表内（请从下拉选择）' };
+    if (!provCode) return { error: '来源地区为中国时，省份必填且须在省码映射表内（请从下拉选择）' };
   }
   return { v: { country, year, sampleCount, quantity, provCode, provName } };
 }
@@ -53,10 +53,14 @@ function validateRegistry(input = {}) {
 export default async function ftaRoutes(fastify) {
   // ---- 批次 ----
   fastify.get('/api/fta/batches', { preHandler: [authMiddleware] }, async (req) => {
-    const { q, limit = 50, offset = 0 } = req.query;
+    const { q, limit = 50, offset = 0, sort, dir } = req.query;
     const where = q ? 'WHERE b.recipient LIKE ? OR b.batch_no LIKE ? OR b.country LIKE ?' : '';
     const params = q ? [like(q), like(q), like(q)] : [];
-    const rows = all(`SELECT b.*, (SELECT SUM(quantity) FROM fta_return WHERE batch_id=b.id) AS returned_qty FROM fta_batch b ${where} ORDER BY b.created_at DESC LIMIT ? OFFSET ?`, [...params, +limit, +offset]);
+    // 排序白名单（returned_qty 是聚合别名，ORDER BY 别名合法）；未指定 = 默认建批时间倒序（现行为）
+    const SORT_COLS = { batch_no: 'b.batch_no', card_no_start: 'b.card_no_start', send_date: 'b.send_date', send_year: 'b.send_year', card_type: 'b.card_type', quantity: 'b.quantity', returned_qty: 'returned_qty', recipient: 'b.recipient', country: 'b.country', tracking_no: 'b.tracking_no' };
+    const sortCol = SORT_COLS[sort] || 'b.created_at';
+    const sortDir = dir === 'asc' ? 'ASC' : 'DESC';
+    const rows = all(`SELECT b.*, (SELECT SUM(quantity) FROM fta_return WHERE batch_id=b.id) AS returned_qty FROM fta_batch b ${where} ORDER BY ${sortCol} ${sortDir}, b.created_at DESC LIMIT ? OFFSET ?`, [...params, +limit, +offset]);
     const total = get(`SELECT COUNT(*) c FROM fta_batch b ${where}`, params).c;
     return { rows, total };
   });

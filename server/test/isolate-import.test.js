@@ -52,6 +52,15 @@ test('菌株导入：按菌株号 upsert；模板下载返回 xlsx', async () =>
   } });
   assert.equal(bad.statusCode, 400);
 
+  // 新表头（v1.16 起）：行内无「国别」列 → 「地区」=国别、「省/州」=region（旧格式见上：有「国别」时「地区」=region）
+  const r3 = await app.inject({ method: 'POST', url: '/api/excel/import', headers: H, payload: {
+    target: 'isolate', mapping: {}, rows: [{ 菌株号: 'IMP-3', 地区: 'TW', '省/州': '南投' }],
+  } });
+  assert.equal(r3.statusCode, 200);
+  const imp3 = (await app.inject({ url: '/api/isolates?q=IMP-3', headers: H })).json().rows[0];
+  assert.equal(imp3.country, 'TW');
+  assert.equal(imp3.region, '南投');
+
   // 模板下载：200 + xlsx 非空
   const tpl = await app.inject({ url: '/api/excel/template/isolate', headers: H });
   assert.equal(tpl.statusCode, 200);

@@ -333,7 +333,7 @@ export default function Samples() {
     'Submitter': '提交人', 'email address': '邮箱', 'Sample type': '样品类型',
     'Collection year': '采集年', 'Collection month': '采集月', 'Collection day': '采集日',
     'Collector': '采集人', 'Institution': '所属机构', 'Host': '寄主', 'Cultivar': '品种',
-    'Growth stage': '生长阶段', 'Country': '国别', 'Region': '地区/省州', 'Location': '具体地点',
+    'Growth stage': '生长阶段', 'Country': '地区', 'Region': '省/州', 'Location': '具体地点',
     'Latitude': '纬度', 'Longitude': '经度', 'Altitude': '海拔', 'Site': '采样场所',
     'Comment': '备注', 'Comment: Disease level at sampling': '备注：采样时病害程度',
     'Fungicide used or none': '杀菌剂使用情况', 'Products used': '用药情况',
@@ -423,7 +423,7 @@ export default function Samples() {
           <span className="fbar-sep" />
           <span className="fsel" data-on={filters.country ? '1' : undefined}>
             <select className="fsel-in" style={{ width: 96 }} value={filters.country} onChange={e => upd('country', e.target.value)}>
-              <option value="">国别 · 全部</option>
+              <option value="">地区 · 全部</option>
               {(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}
             </select>
           </span>
@@ -533,7 +533,7 @@ export default function Samples() {
           <table className="table">
             <thead><tr>
               <th style={{ width: 36 }}><input type="checkbox" style={{ accentColor: 'var(--accent)', cursor: 'pointer' }} checked={allChecked} onChange={toggleAll} title="全选 / 取消本页" /></th>
-              <th>样品号</th><th>国别</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>进度</th><th>基因型</th><th>结果</th><th title="DNA 在 96 孔盒里的孔位（入盒后才有）">孔位</th><th className="ta-r">操作</th>
+              <th>样品号</th><th>地区</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>进度</th><th>基因型</th><th>结果</th><th title="DNA 在 96 孔盒里的孔位（入盒后才有）">孔位</th><th className="ta-r">操作</th>
             </tr></thead>
             <tbody>
               {rows.map(s => (
@@ -570,7 +570,7 @@ export default function Samples() {
                 <StatusPill status={s.result_status} />
               </div>
               <div style={{ display: 'grid', gap: 3, fontSize: 'var(--fs-sm)' }}>
-                <div><span className="muted">国别</span> <span className="mono">{s.country || '—'}</span></div>
+                <div><span className="muted">地区</span> <span className="mono">{s.country || '—'}</span></div>
                 <div><span className="muted">寄主·品种</span> {s.host || '—'} · {s.variety || '—'}</div>
                 <div><span className="muted">采样人</span> {s.sampler || '—'}</div>
                 <div><span className="muted">采集年份</span> <span className="num">{s.collect_year || '—'}</span></div>
@@ -602,7 +602,7 @@ export default function Samples() {
             <div className="card card-pad" style={{ background: 'var(--surface-2)' }}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
                 <span className="mono" style={{ fontSize: 'var(--fs-lg)', fontWeight: 700, letterSpacing: '-.02em', color: 'var(--accent-strong)' }}>{sel.sample_no}</span>
-                <span className="pill">{sel.country || '国别未填'}</span>
+                <span className="pill">{sel.country || '地区未填'}</span>
                 <StatusPill status={sel.result_status} />
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px 18px', marginTop: 'var(--sp-3)' }}>
@@ -716,7 +716,7 @@ export default function Samples() {
         footer={<><button className="btn btn-ghost" onClick={() => setAddOpen(false)}>取消</button><button className="btn btn-primary" onClick={create}>保存</button></>}>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-4)' }}>
           <div className="field"><span className="label">样品编号</span><input className="input" value={add.sample_no} onChange={e => setAdd((s: any) => ({ ...s, sample_no: e.target.value }))} /></div>
-          <div className="field"><span className="label">国别</span><select className="select" value={add.country} onChange={e => setAdd((s: any) => ({ ...s, country: e.target.value }))}><option value="">选择…</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
+          <div className="field"><span className="label">地区</span><select className="select" value={add.country} onChange={e => setAdd((s: any) => ({ ...s, country: e.target.value }))}><option value="">选择…</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
           <div className="field"><span className="label">寄主</span><select className="select" value={add.host} onChange={e => setAdd((s: any) => ({ ...s, host: e.target.value }))}><option value="">选择…</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
           <div className="field"><span className="label">品种</span><input className="input" value={add.variety} onChange={e => setAdd((s: any) => ({ ...s, variety: e.target.value }))} /></div>
           <div className="field"><span className="label">采样人</span><input className="input" value={add.sampler} onChange={e => setAdd((s: any) => ({ ...s, sampler: e.target.value }))} /></div>

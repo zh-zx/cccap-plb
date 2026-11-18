@@ -293,7 +293,7 @@ export default function SeqBatches() {
                 <div className="card" style={{ marginTop: 6, overflow: 'auto' }}>
                   <table className="table">
                     <thead><tr>
-                      <th>样品号</th><th>国别</th><th>寄主</th><th>结果</th><th>结果文件路径</th>
+                      <th>样品号</th><th>地区</th><th>寄主</th><th>结果</th><th>结果文件路径</th>
                       {canWrite && <th className="ta-r">操作</th>}
                     </tr></thead>
                     <tbody>

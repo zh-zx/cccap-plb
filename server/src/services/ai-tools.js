@@ -13,7 +13,7 @@ const T = [];
 const tool = (name, role, desc, params, fn) => T.push({ name, role, desc, params, fn });
 
 // —— 只读（viewer+）——
-tool('search_samples', 'viewer', '按国别/结果/年份/关键词检索样品',
+tool('search_samples', 'viewer', '按地区/结果/年份/关键词检索样品',
   { country: 'string?', result_status: 'string?', collect_year: 'string?', q: 'string?', limit: 'number?' },
   (a) => {
     const c = [], p = [];
@@ -25,7 +25,7 @@ tool('search_samples', 'viewer', '按国别/结果/年份/关键词检索样品'
     return { total: get(`SELECT COUNT(*) c FROM fta_sample ${where}`, p).c,
       rows: all(`SELECT sample_no,country,host,variety,sampler,collect_year,result_status,genotype_json,latitude,longitude FROM fta_sample ${where} LIMIT ?`, [...p, Math.min(+a.limit || 50, 200)]) };
   });
-tool('stats_summary', 'viewer', '总体统计 KPI/国别/基因型/结果/年份/寄主', {}, () => summary());
+tool('stats_summary', 'viewer', '总体统计 KPI/地区/基因型/结果/年份/寄主', {}, () => summary());
 tool('map_points', 'viewer', '地图点位(可网格聚合)', { bucket: 'number?' }, (a) => ({ ...mapPoints({ bucket: +a.bucket || 0 }), by_country: byCountry() }));
 tool('search_isolates', 'viewer', '菌株检索', { q: 'string?', country: 'string?', limit: 'number?' }, (a) => {
   const c = [], p = [];

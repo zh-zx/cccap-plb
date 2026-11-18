@@ -12,7 +12,7 @@ interface TemplateRow { id: string; name: string; type?: string; width?: number;
 // 可绑定字段（培养物）：value=引擎使用的 key，label=中文显示
 const BIND_FIELDS: [string, string][] = [
   ['isolate_no', '菌株号'], ['code', '条码内容 (=菌株号)'], ['isolation_year', '分离年'], ['medium', '介质'],
-  ['generation', '代数'], ['last_activation_date', '最近活化'], ['location', '库位'], ['country', '国别'],
+  ['generation', '代数'], ['last_activation_date', '最近活化'], ['location', '库位'], ['country', '地区'],
   ['host', '寄主'], ['variety', '品种'], ['date', '日期'], ['batch', '批次'], ['处理编号', '处理编号'],
 ];
 // 码制：显示名 -> 引擎使用的小写值（与后端 SYM 映射一致）

@@ -22,7 +22,7 @@ type Mode = 'fill_blank' | 'overwrite';
 const MODE_LABEL: Record<Mode, string> = { fill_blank: '仅补空', overwrite: '覆盖' };
 const FIELD_ZH: Record<string, string> = {
   collect_year: '采集年', collect_month: '采集月', collect_day: '采集日', host: '寄主', variety: '品种',
-  sampler: '采样人', nearby_town: '地点', latitude: '纬度', longitude: '经度', country: '国家', old_card_no: '旧卡片编号',
+  sampler: '采样人', nearby_town: '地点', latitude: '纬度', longitude: '经度', country: '地区', old_card_no: '旧卡片编号',
 };
 
 // 字段对照「旧 → 新」的一小段文本
@@ -135,7 +135,7 @@ export default function SamplingImport() {
           <p className="muted" style={{ margin: '0 0 var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
             表里的「FTA Card No.」是合作方自己的编号（纯序号或时间戳），系统认不出来。
             <b>请在 Excel 里加一列</b>（列名随意，如 System Sample No.），每行填入对应的系统样品编号（或直接填系统卡号，系统会把信息下发给该卡上全部样品），保存后重新上传。
-            {needsPrep.year_mode || needsPrep.country_mode ? ` 本次对照范围：样品年份 ${needsPrep.year_mode || '—'} · 国家 ${needsPrep.country_mode || '—'}。` : ''}
+            {needsPrep.year_mode || needsPrep.country_mode ? ` 本次对照范围：样品年份 ${needsPrep.year_mode || '—'} · 地区 ${needsPrep.country_mode || '—'}。` : ''}
           </p>
           <div className="card" style={{ overflow: 'auto' }}>
             <table className="table">
@@ -201,7 +201,7 @@ export default function SamplingImport() {
           )}
           {Object.keys(preview.country_map).length > 0 && (
             <div style={{ marginBottom: 'var(--sp-3)' }}>
-              <span className="label">国家代码自动归一</span>
+              <span className="label">地区代码自动归一</span>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
                 {Object.entries(preview.country_map).map(([from, to]) => (
                   <span key={from} className="pill ok mono">{from} → {to}</span>

@@ -112,3 +112,44 @@ test('FTA 批次/样品 Excel 导入：upsert + 模板 + 打印数据源', async
   assert.equal(p.json().count, 1);
   assert.equal(p.json().delivered, false);
 });
+
+// 新表头「地区」（v1.16 起模板/导出统一）与旧表头「国别」双兼容 + 批次服务端排序
+test('FTA 批次/样品导入：新表头「地区」双兼容；批次列头排序', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const ftaRoutes = (await import('../src/routes/fta.js')).default;
+  const excelRoutes = (await import('../src/routes/excel.js')).default;
+  const app = await makeTestApp(async (f) => {
+    await f.register(authRoutes); await f.register(ftaRoutes); await f.register(excelRoutes);
+  });
+  const tok = await makeUserAndToken(app);
+  const H = { authorization: `Bearer ${tok}`, 'content-type': 'application/json' };
+
+  // 新表头「地区」=国别（旧表头「国别」路径见上一组用例）
+  const imp = await app.inject({ method: 'POST', url: '/api/excel/import', headers: H, payload: {
+    target: 'fta_batch', mapping: {},
+    rows: [
+      { 批次号: 'B-NEW-1', 发卡日期: '2024-05-01', 领用人: 'Taiwan-Peer', 地区: '中国TW' },
+      { 批次号: 'B-NEW-2', 发卡日期: '2023-01-01', 领用人: 'Alice', 地区: '中国PK' },
+    ],
+  } });
+  assert.equal(imp.statusCode, 200);
+  assert.equal(imp.json().updated, 2);
+  const list = (await app.inject({ url: '/api/fta/batches', headers: H })).json().rows;
+  assert.equal(list.find(r => r.batch_no === 'B-NEW-1').country, 'TW');
+  assert.equal(list.find(r => r.batch_no === 'B-NEW-2').country, 'PK');
+
+  const s = await app.inject({ method: 'POST', url: '/api/excel/import', headers: H, payload: {
+    target: 'fta_sample', mapping: {}, rows: [{ 样品编号: 'S-NEW-1', 地区: '中国CN', 寄主: 'potato' }],
+  } });
+  assert.equal(s.statusCode, 200);
+  const sample = (await app.inject({ url: '/api/fta/samples?q=S-NEW-1', headers: H })).json().rows[0];
+  assert.equal(sample.country, 'CN');
+
+  // 服务端排序：send_date 升/降序翻转；聚合别名 returned_qty 可排；非法列回退默认（不报错）
+  const asc = (await app.inject({ url: '/api/fta/batches?sort=send_date&dir=asc', headers: H })).json().rows;
+  assert.equal(asc[0].batch_no, 'B-NEW-2');
+  const desc = (await app.inject({ url: '/api/fta/batches?sort=send_date&dir=desc', headers: H })).json().rows;
+  assert.equal(desc[0].batch_no, 'B-NEW-1');
+  assert.equal((await app.inject({ url: '/api/fta/batches?sort=returned_qty', headers: H })).statusCode, 200);
+  assert.equal((await app.inject({ url: '/api/fta/batches?sort=1;DROP', headers: H })).statusCode, 200);
+});

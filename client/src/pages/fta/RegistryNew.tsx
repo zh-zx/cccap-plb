@@ -51,9 +51,9 @@ export default function RegistryNew() {
   const isCN = String(form.country).toUpperCase() === 'CN';
 
   function validate(): string {
-    if (!form.country) return '请先选择来源国家';
+    if (!form.country) return '请先选择来源地区';
     if (!/^\d{4}$/.test(String(form.year || ''))) return '样品年份必须是 4 位数字（如 2026）';
-    if (isCN && !form.province) return '来源国家为中国时必须选择省份';
+    if (isCN && !form.province) return '来源地区为中国时必须选择省份';
     const sc = Number(form.sample_count), qt = Number(form.quantity);
     if (!Number.isInteger(sc) || sc < 1 || sc > 4) return '每卡样品数必须是 1–4 的整数';
     if (!Number.isInteger(qt) || qt < 1 || qt > 200) return '卡片数量必须是 1–200 的整数';
@@ -122,7 +122,7 @@ export default function RegistryNew() {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 'var(--sp-3)' }}>
           <button className="btn btn-primary" title="打开收样台账：这批登记会作为一行出现在台账里，可查看编号段与补采样进度"
             onClick={() => { setResult(null); setView('ledger'); }}>查看收样台账</button>
-          <a className="btn btn-ghost" href={samplesLink()} title="打开样品列表，并按本次登记的国家 / 样品年份预填筛选">去样品管理</a>
+          <a className="btn btn-ghost" href={samplesLink()} title="打开样品列表，并按本次登记的地区 / 样品年份预填筛选">去样品管理</a>
         </div>
       </SectionCard>
     );
@@ -134,7 +134,7 @@ export default function RegistryNew() {
       {/* 登记表单 / 收样台账 页内切换（样式与 FtaHub 组签一致，带白话 title） */}
       <div className="tabs" role="tablist" aria-label="收样登记 / 收样台账切换">
         <button type="button" role="tab" aria-selected={view === 'form'} className={`tab${view === 'form' ? ' active' : ''}`}
-          title="收样登记：填写回收信息，系统自动按「国家-年份-序号」连续分配卡号与样品号"
+          title="收样登记：填写回收信息，系统自动按「地区码-年份-序号」连续分配卡号与样品号"
           onClick={() => setView('form')}>收样登记</button>
         <button type="button" role="tab" aria-selected={view === 'ledger'} className={`tab${view === 'ledger' ? ' active' : ''}`}
           title="收样台账：今年收了哪些地方、各收了多少，可筛选、可编辑，可跳样品管理与补采样"
@@ -146,7 +146,7 @@ export default function RegistryNew() {
       ) : (<>
       <SectionCard eyebrow="收样登记" title="收到一批回寄的 FTA 卡">
         <p className="muted" style={{ margin: '0 0 var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
-          在这里登记寄回的卡片，系统会自动、连续地分配样品编号。规则：国家码-年份-序号（如 TH-2026-01）；
+          在这里登记寄回的卡片，系统会自动、连续地分配样品编号。规则：地区码-年份-序号（如 TH-2026-01）；
           中国样品带省码（如 CN-2019-5320 = 云南 20 号）。
         </p>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-4)' }}>
@@ -156,14 +156,14 @@ export default function RegistryNew() {
           <Field label="样品年份" hint="编号里的年份，一般填样品的采集年份（例如 2019 年采的样就填 2019）。">
             <input className="input" type="number" min={1990} max={2100} value={form.year} onChange={set('year')} />
           </Field>
-          <Field label="来源国家" hint="样品来自哪个国家/地区，决定编号前缀（TH=泰国、CN=中国）。必填。">
+          <Field label="来源地区" hint="样品来自哪个地区，决定编号前缀（TH=泰国、CN=中国）。必填。">
             <select className="select" value={form.country} onChange={set('country')}>
               <option value="">选择…</option>
               {(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}
             </select>
           </Field>
           {isCN && (
-            <Field label="省份" hint="中国样品必选。编号会带上省码（如云南=53、黑龙江=23）。其他国家不显示这一项。">
+            <Field label="省份" hint="中国样品必选。编号会带上省码（如云南=53、黑龙江=23）。其他地区不显示这一项。">
               <select className="select" value={form.province} onChange={set('province')}>
                 <option value="">选择…</option>
                 {(dict.province || []).map((o: any) => <option key={o.id} value={o.title_zh}>{o.title_zh}</option>)}

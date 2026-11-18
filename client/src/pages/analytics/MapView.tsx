@@ -348,7 +348,7 @@ export default function MapView() {
         const src = (points || [])[p.dataIndex] || {};
         const gs: string[] = src.genotypes || [];
         const list = gs.length ? gs.map(g => `<div>${dot(g)}<span style="font-family:${MONO}">${g}</span></div>`).join('') : `<div>${dot(UNTESTED)}<span style="font-family:${MONO}">${UNTESTED}</span></div>`;
-        return `<div style="min-width:150px">${head}<div style="font-size:13px;font-weight:700;margin-bottom:4px">${src.country || '未知国家'}${src.host ? ' · ' + src.host : ''}</div>${list}<div style="margin-top:5px;color:${th.dim};font-size:11px">结果 <b style="color:${resultColor(th, src.result)}">${src.result || '未结果'}</b> · ${src.lng}, ${src.lat}</div></div>`;
+        return `<div style="min-width:150px">${head}<div style="font-size:13px;font-weight:700;margin-bottom:4px">${src.country || '未知地区'}${src.host ? ' · ' + src.host : ''}</div>${list}<div style="margin-top:5px;color:${th.dim};font-size:11px">结果 <b style="color:${resultColor(th, src.result)}">${src.result || '未结果'}</b> · ${src.lng}, ${src.lat}</div></div>`;
       };
     }
 
@@ -394,9 +394,9 @@ export default function MapView() {
         <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-pill)', overflow: 'hidden', background: 'var(--surface)' }}>
           {(['auto', 'country', 'point', 'choropleth'] as ViewSel[]).map(v => {
             const on = viewSel === v;
-            const derived = v === 'auto' && on ? `自动 · ${mode === 'point' ? '点位' : '国家'}（${zoomLabel.toFixed(1)}×）` : v === 'country' ? '国家' : v === 'point' ? '点位' : v === 'choropleth' ? '按国家填色' : '自动';
+            const derived = v === 'auto' && on ? `自动 · ${mode === 'point' ? '点位' : '地区'}（${zoomLabel.toFixed(1)}×）` : v === 'country' ? '地区' : v === 'point' ? '点位' : v === 'choropleth' ? '按地区填色' : '自动';
             return (
-              <button key={v} onClick={() => pickView(v)} title="视图模式：国家=按国别基因型比例气泡；点位=逐样品基因型着色；按国家填色=按国别样品数给离线世界图着色(choropleth)；自动=随缩放切换"
+              <button key={v} onClick={() => pickView(v)} title="视图模式：地区=按地区基因型比例气泡；点位=逐样品基因型着色；按地区填色=按地区样品数给离线世界图着色(choropleth)；自动=随缩放切换"
                 style={{ font: 'inherit', fontSize: 'var(--fs-sm)', cursor: 'pointer', padding: '5px 14px', borderRadius: 0, border: 'none', background: on ? 'var(--accent)' : 'transparent', color: on ? 'var(--accent-contrast)' : 'var(--text-dim)' }}>
                 {derived}
               </button>
@@ -411,9 +411,9 @@ export default function MapView() {
         </select>
         <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
           {pLoading ? '点位加载中…' : mode === 'country'
-            ? `国家模式 · ${nCountries} 国 / ${nSamples} 样品（缩放 ≥ ${ZOOM_TO_POINTS}× 自动转点位）`
+            ? `地区模式 · ${nCountries} 个地区 / ${nSamples} 样品（缩放 ≥ ${ZOOM_TO_POINTS}× 自动转点位）`
             : mode === 'choropleth'
-              ? `填色模式 · ${byCountry ? `${byCountry.length} 国 / ${byCountry.reduce((s, r) => s + r.c, 0)} 样品（按国别计数）` : '数据加载中…'}`
+              ? `填色模式 · ${byCountry ? `${byCountry.length} 个地区 / ${byCountry.reduce((s, r) => s + r.c, 0)} 样品（按地区计数）` : '数据加载中…'}`
               : `点位模式 · ${(points || []).length} 个点位 · 缩放 ${zoomLabel.toFixed(1)}×`}
         </div>
       </div>

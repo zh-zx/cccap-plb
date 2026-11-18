@@ -27,7 +27,7 @@ const BATCH_FIELDS = {
   card_no_start: '编号起',
   card_no_end: '编号止',
   recipient: '领用人',
-  country: '国别',
+  country: '地区',
   contact: '联系方式',
   address: '收件地址',
   courier: '快递公司',
@@ -39,9 +39,11 @@ export function applyBatchRow(row, mapping) {
   const key = String(row[mapping?.key || '批次号'] ?? '').trim();
   if (!key) throw new Error('缺少批次号');
 
+  // 列头「地区」兼容旧表头「国别」（老文件仍可导入）
+  const countryHeader = row['地区'] !== undefined ? '地区' : '国别';
   const partial = {};
   for (const [col, def] of Object.entries(BATCH_FIELDS)) {
-    const val = String(row[mapping?.[col] || def] ?? '').trim();
+    const val = String(row[mapping?.[col] || (col === 'country' ? countryHeader : def)] ?? '').trim();
     if (!val) continue;                                  // 只收非空值
     if (col === 'card_type') partial[col] = mapCardType(val);
     else if (col === 'country') partial[col] = mapCountry(val);
@@ -76,7 +78,7 @@ const SAMPLE_FIELDS = {
   nearby_town: '邻近城镇',
   longitude: '经度',
   latitude: '纬度',
-  country: '国别',
+  country: '地区',
   province: '省份',
   old_card_no: '旧卡片编号',
   note: '备注',
@@ -86,9 +88,11 @@ export function applySampleRow(row, mapping) {
   const key = String(row[mapping?.key || '样品编号'] ?? '').trim();
   if (!key) throw new Error('缺少样品编号');
 
+  // 列头「地区」兼容旧表头「国别」（老文件仍可导入）
+  const countryHeader = row['地区'] !== undefined ? '地区' : '国别';
   const provided = {};
   for (const [col, def] of Object.entries(SAMPLE_FIELDS)) {
-    const val = String(row[mapping?.[col] || def] ?? '').trim();
+    const val = String(row[mapping?.[col] || (col === 'country' ? countryHeader : def)] ?? '').trim();
     if (!val) continue;
     if (col === 'card_no') { const card = get('SELECT id FROM fta_card WHERE card_no=?', [val]); if (card) provided.card_id = card.id; }
     else if (col === 'country') provided.country = mapCountry(val);

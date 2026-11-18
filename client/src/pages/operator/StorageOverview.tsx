@@ -333,7 +333,7 @@ export default function StorageOverview() {
             )}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <div><div className="label">菌株号</div><div className="num">{sel.occ.isolate_no || '—'}</div></div>
-              <div><div className="label">国别</div><div>{sel.occ.country || sel.detail?.isolate?.country || '—'}</div></div>
+              <div><div className="label">地区</div><div>{sel.occ.country || sel.detail?.isolate?.country || '—'}</div></div>
               <div><div className="label">介质</div><div>{sel.occ.medium || '—'}</div></div>
               <div><div className="label">状态</div>
                 <div><span className={`pill ${sel.occ.overdue ? 'danger' : sel.occ.due_soon ? 'warn' : 'ok'}`}>

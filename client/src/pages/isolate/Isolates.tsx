@@ -134,7 +134,7 @@ export default function Isolates() {
           })}
         </div>
         <input className="input" style={{width:240}} placeholder="搜索 菌株号/地区" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
-        <select className="select" style={{width:140}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">国别 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+        <select className="select" style={{width:140}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">地区 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
         <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
         <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配菌株（Excel）" onClick={exportXlsx}><Download size={16}/>导出</button>
         <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入菌株（按菌株号新增/更新）" onClick={openImport}><Upload size={16}/>导入</button>
@@ -144,7 +144,7 @@ export default function Isolates() {
       </div>
       {view==='list' && <>
       <div className="card" style={{overflow:'auto'}}>
-        <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th className="num">分离年</th><th>国别</th><th>地区</th><th>寄主</th><th className="num">最近活化</th><th>到期</th></tr></thead>
+        <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th className="num">分离年</th><th>地区</th><th>省/州</th><th>寄主</th><th className="num">最近活化</th><th>到期</th></tr></thead>
         <tbody>{rows.map(iso=>(
           <tr key={iso.id} style={{cursor:'pointer'}} onClick={()=>openIso(iso)}>
             <td onClick={e=>e.stopPropagation()}><input type="checkbox" checked={selected.has(iso.id)} onChange={()=>toggleSel(iso.id)}/></td>
@@ -163,10 +163,10 @@ export default function Isolates() {
             <div key={iso.id} className="card card-pad card-hover" style={{cursor:'pointer',display:'flex',flexDirection:'column',gap:'var(--sp-3)'}} onClick={()=>openIso(iso)}>
               <span className="mono" style={{fontWeight:700}}>{iso.isolate_no}</span>
               <div style={{display:'grid',gap:3,fontSize:'var(--fs-sm)'}}>
-                <div><span className="muted">国别</span> <span className="mono">{iso.country||'—'}</span></div>
+                <div><span className="muted">地区</span> <span className="mono">{iso.country||'—'}</span></div>
                 <div><span className="muted">分离年</span> <span className="num">{iso.isolation_year||'—'}</span></div>
                 <div><span className="muted">最近活化</span> <span className="num">{iso.last_activation_date||'—'}</span></div>
-                <div><span className="muted">地区</span> {iso.region||'—'} · <span className="muted">寄主</span> {iso.host||'—'}</div>
+                <div><span className="muted">省/州</span> {iso.region||'—'} · <span className="muted">寄主</span> {iso.host||'—'}</div>
               </div>
             </div>
           ))}
@@ -179,8 +179,8 @@ export default function Isolates() {
         <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'var(--sp-4)'}}>
           <div className="field"><span className="label">菌株号 *</span><input className="input mono" value={add.isolate_no} onChange={ai('isolate_no')}/></div>
           <div className="field"><span className="label">分离年份</span><input className="input" value={add.isolation_year} onChange={ai('isolation_year')}/></div>
-          <div className="field"><span className="label">国别</span><select className="select" value={add.country} onChange={ai('country')}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
-          <div className="field"><span className="label">地区</span><input className="input" value={add.region} onChange={ai('region')}/></div>
+          <div className="field"><span className="label">地区</span><select className="select" value={add.country} onChange={ai('country')}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
+          <div className="field"><span className="label">省/州</span><input className="input" value={add.region} onChange={ai('region')}/></div>
           <div className="field"><span className="label">寄主</span><select className="select" value={add.host} onChange={ai('host')}><option value="">选择…</option>{(dict.host||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
           <div className="field"><span className="label">来源样品号(可选)</span><input className="input mono" value={add.source_sample_id} onChange={ai('source_sample_id')}/></div>
           <div style={{gridColumn:'1/-1'}} className="field"><span className="label">备注</span><input className="input" value={add.note} onChange={ai('note')}/></div>
@@ -194,8 +194,8 @@ export default function Isolates() {
             <div className="card card-pad" style={{marginBottom:'var(--sp-4)'}}>
               <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'var(--sp-4)'}}>
                 <div className="field"><span className="label">分离年份</span><input className="input" value={editForm.isolation_year} onChange={ei('isolation_year')}/></div>
-                <div className="field"><span className="label">国别</span><select className="select" value={editForm.country} onChange={ei('country')}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
-                <div className="field"><span className="label">地区</span><input className="input" value={editForm.region} onChange={ei('region')}/></div>
+                <div className="field"><span className="label">地区</span><select className="select" value={editForm.country} onChange={ei('country')}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
+                <div className="field"><span className="label">省/州</span><input className="input" value={editForm.region} onChange={ei('region')}/></div>
                 <div className="field"><span className="label">寄主</span><select className="select" value={editForm.host} onChange={ei('host')}><option value="">选择…</option>{(dict.host||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
                 <div style={{gridColumn:'1/-1'}} className="field"><span className="label">备注</span><input className="input" value={editForm.note} onChange={ei('note')}/></div>
               </div>
@@ -209,7 +209,7 @@ export default function Isolates() {
             <div><div className="label">当前到期</div><div style={{marginTop:4}}><DuePill due={detail.due}/></div></div>
             <div><div className="label">最近活化</div><div className="num" style={{marginTop:4}}>{detail.isolate.last_activation_date||'—'}</div></div>
             <div><div className="label">分离</div><div className="num" style={{marginTop:4}}>{detail.isolate.isolation_year||'—'} · {detail.isolate.country||'—'}</div></div>
-            <div><div className="label">地区 / 寄主</div><div style={{marginTop:4}}>{detail.isolate.region||'—'} · {detail.isolate.host||'—'}</div></div>
+            <div><div className="label">省/州 / 寄主</div><div style={{marginTop:4}}>{detail.isolate.region||'—'} · {detail.isolate.host||'—'}</div></div>
             <button className="btn btn-ghost btn-sm" style={{marginLeft:'auto'}} onClick={startEdit}>编辑</button>
           </div>
           )}
@@ -264,9 +264,9 @@ export default function Isolates() {
         <div style={{display:'grid',gap:'var(--sp-4)'}}>
           <div className="field"><span className="label">字段</span>
             <select className="select" value={batchField} onChange={e=>{setBatchField(e.target.value); setBatchValue('');}}>
-              <option value="country">国别</option>
+              <option value="country">地区</option>
               <option value="host">寄主</option>
-              <option value="region">地区</option>
+              <option value="region">省/州</option>
               <option value="isolation_year">分离年份</option>
             </select>
           </div>
@@ -276,7 +276,7 @@ export default function Isolates() {
             ) : batchField==='host' ? (
               <select className="select" value={batchValue} onChange={e=>setBatchValue(e.target.value)}><option value="">选择…</option>{(dict.host||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
             ) : (
-              <input className="input" value={batchValue} onChange={e=>setBatchValue(e.target.value)} placeholder={batchField==='isolation_year'?'如 2023':'地区名称'}/>
+              <input className="input" value={batchValue} onChange={e=>setBatchValue(e.target.value)} placeholder={batchField==='isolation_year'?'如 2023':'省/州名称'}/>
             )}
           </div>
           <div className="muted" style={{fontSize:'var(--fs-xs)'}}>将把所选 {selected.size} 条菌株的该字段统一改为上面的值。</div>
@@ -292,7 +292,7 @@ export default function Isolates() {
           {impRows.length>0 && <div className="muted num" style={{marginTop:8}}>{impFileName} · {impRows.length} 行 · {impHeaders.length} 列</div>}
         </div>
         <div className="card card-pad" style={{marginBottom:'var(--sp-4)',display:'flex',gap:12,alignItems:'center',flexWrap:'wrap'}}>
-          <span className="muted" style={{fontSize:'var(--fs-sm)'}}>表头需为「菌株号 / 分离年份 / 国别 / 地区 / 寄主 / 最近活化日期 / 备注」（菌株号必填）</span>
+          <span className="muted" style={{fontSize:'var(--fs-sm)'}}>表头需为「菌株号 / 分离年份 / 地区 / 省/州 / 寄主 / 最近活化日期 / 备注」（菌株号必填；旧模板列头「国别 / 地区」也能导入）</span>
           <button type="button" className="btn btn-ghost btn-sm" onClick={downloadTemplate}><Download size={14}/>下载模板</button>
         </div>
         {impRows.length>0 && (

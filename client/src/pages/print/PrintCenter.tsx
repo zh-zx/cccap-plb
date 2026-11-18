@@ -209,7 +209,7 @@ export default function PrintCenter() {
       {/* 左：记录选择 */}
       <div className="card" style={{ display: 'flex', flexDirection: 'column', maxHeight: '72vh' }}>
         <div style={{ padding: 'var(--sp-4) var(--sp-4) var(--sp-2)', display: 'flex', gap: 8, alignItems: 'center', borderBottom: '1px solid var(--border)' }}>
-          <input className="input" placeholder="搜索 编号/国别/寄主" value={q} onChange={e => setQ(e.target.value)} />
+          <input className="input" placeholder="搜索 编号/地区/寄主" value={q} onChange={e => setQ(e.target.value)} />
           <button className="btn btn-ghost btn-sm" onClick={toggleAll}>{allVisibleSelected ? '取消全选' : '全选'}</button>
         </div>
         <div style={{ overflow: 'auto', flex: 1 }}>
