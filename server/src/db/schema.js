@@ -226,6 +226,26 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_pair_forward ON primer_pair(forward_id);
     CREATE INDEX IF NOT EXISTS idx_pair_reverse ON primer_pair(reverse_id);
   `);
+  // C 阶段（文件库，link-first）：库根目录 + 文件索引。文件本体留在原位置（含 OneDrive 路径），
+  // 系统只存索引；可选上传模式的副本存 data/uploads/files/ 目录，库里只加索引行不进 blob。
+  // 唯一性只约束 link 模式（upload 记录无根目录概念，rel_path 存原始文件名仅用于展示）。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS file_root (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, note TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS file_entry (
+      id TEXT PRIMARY KEY, root_id TEXT, rel_path TEXT NOT NULL,
+      name TEXT NOT NULL, ext TEXT, size INTEGER, mtime TEXT,
+      category TEXT, note TEXT, storage TEXT DEFAULT 'link',
+      upload_path TEXT, missing INTEGER DEFAULT 0, missing_at TEXT,
+      cloud INTEGER DEFAULT 0, created_by TEXT,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_file_link_unique ON file_entry(root_id, rel_path) WHERE storage = 'link';
+    CREATE INDEX IF NOT EXISTS idx_file_entry_root ON file_entry(root_id);
+    CREATE INDEX IF NOT EXISTS idx_file_entry_missing ON file_entry(missing);
+  `);
   // 存储树分域：菌域(isolate) 与 FTA DNA 域(fta_dna) 分开互不混用；子节点强制继承上级 domain。
   // 存量树全部归菌域——FTA DNA 此前孔位 0 使用，用户已裁决存量归菌域（UPDATE 只补 NULL，幂等）。
   try { db.exec('ALTER TABLE storage_node ADD COLUMN domain TEXT'); } catch (e) { /* 已存在 */ }
@@ -239,6 +259,7 @@ export function runMigrations() {
   seedExtras();
   seedThresholdRules();
   seedPrimerDict();
+  seedFileDict();
   run("INSERT INTO app_setting (key,value) VALUES ('version','1.0.0') ON CONFLICT(key) DO UPDATE SET value=excluded.value");
 }
 
@@ -352,6 +373,16 @@ function seedPrimerDict() {
   ['干粉','液体'].forEach((s, i) => ins('primer_form', s, s, i));
   run("INSERT OR IGNORE INTO threshold_rule (id, key, label_zh, days, ref, enabled) VALUES (?, 'primer.low', '引物低量提醒', 0, '', 1)",
     [crypto.randomUUID()]);
+}
+
+// 文件库（C 阶段）种子：file_category 分组（protocol/会议PPT/文献/报告/其他，admin 可在字典管理改）。
+// 同走「始终 INSERT OR IGNORE」，给非空存量库补种且不覆盖用户改动。
+function seedFileDict() {
+  const ins = (g, code, zh, order = 0) =>
+    run('INSERT OR IGNORE INTO code_value (id, group_code, code, title_zh, title_en, sort_order) VALUES (?,?,?,?,?,?)',
+      [crypto.randomUUID(), g, code, zh, '', order]);
+  [['protocol', 'protocol'], ['meeting_ppt', '会议PPT'], ['literature', '文献'], ['report', '报告'], ['other', '其他']]
+    .forEach(([code, zh], i) => ins('file_category', code, zh, i));
 }
 
 // 阈值规则：仅当表为空时插入（不覆盖用户已有规则）

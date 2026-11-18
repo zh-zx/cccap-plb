@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import {
-  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon, Bell, QrCode, ClipboardList, Dna,
+  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon, Bell, QrCode, ClipboardList, Dna, LibraryBig,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import Login from './pages/Login';
@@ -21,6 +21,7 @@ const BatchRecord = lazy(() => import('./pages/operator/BatchRecord'));
 const Inspection = lazy(() => import('./pages/operator/Inspection'));
 const StorageOverview = lazy(() => import('./pages/operator/StorageOverview'));
 const Primers = lazy(() => import('./pages/Primers'));
+const FileHub = lazy(() => import('./pages/FileHub'));
 import { Toaster } from './components/ui';
 import { api, getToken, clearToken } from './api';
 import { APP_VERSION } from './version';
@@ -80,6 +81,9 @@ const NAV: { section: string; items: NavItem[] }[] = [
   ]},
   { section: '引物库', items: [
     { href: '#/primers', label: '引物库', live: true, icon: Dna },
+  ]},
+  { section: '文件库', items: [
+    { href: '#/files', label: '文件库', live: true, icon: LibraryBig },
   ]},
   { section: '作业', items: [
     { href: '#/scan', label: '扫码登记', live: true, icon: QrCode },
@@ -181,7 +185,7 @@ export default function App() {
           </div>
         </div>
         <Suspense fallback={<div className="skeleton skeleton-card" style={{ height: 160 }} />}>
-          {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/primers') ? <Primers /> : effectiveRoute.startsWith('#/messages') ? <Messages /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
+          {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/primers') ? <Primers /> : effectiveRoute.startsWith('#/files') ? <FileHub /> : effectiveRoute.startsWith('#/messages') ? <Messages /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
         </Suspense>
       </main>
       <Toaster />

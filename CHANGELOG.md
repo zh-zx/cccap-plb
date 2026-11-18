@@ -16,6 +16,20 @@
 
 ---
 
+## [1.19.0] - 2026-11-18
+### 新增 Added: 文件库（C 阶段，按 2026-11-18 规格 §3 实施，link-first）
+- **定位**：protocol / 会议 PPT / 文献等文件的管理台。文件**留在硬盘原位置**（含 OneDrive 云盘），系统只登记索引；「打开」按钮在服务器本机用系统默认程序打开原文件（局域网其他电脑点打开，窗口开在服务器屏幕上）。另支持**可选上传模式**：上传副本存 `data/uploads/files/`（目录存文件，不进 SQLite），删除记录时连副本一起清理、原文件不受影响。
+- **数据模型**：`file_root`（库根=服务器能访问的绝对路径起点，admin 管理；删除根不删记录，记录转「失效」、可换根找回）与 `file_entry`（root_id + rel_path 唯一、name/ext/size/mtime、分类（字典 `file_category`：protocol/会议PPT/文献/报告/其他，admin 可改）、note、storage（link|upload）、missing/missing_at、cloud 云占位标记）。`UNIQUE(root_id, rel_path)` 防重复登记。
+- **扫描导入（admin，两步向导）**：第 1 步选库根+子目录 → 第 2 步勾选登记。扫描是**瞬间快照不写库**：递归遍历、junction/symlink 不跟随（防环）、滤 `$RECYCLE.BIN`/`System Volume Information`/`desktop.ini`/`~$` Office 锁文件/`.tmp|.crdownload|.part` 半写文件、每文件连续两次 stat（size+mtime 变了＝仍在写入，本轮跳过）；**分类自动推断＝目录名优先、扩展名兜底**（如 `protocols/` 下文件归 protocol、`.pptx` 归会议PPT；推断结果逐行显示，批量设置可统一覆盖，留空＝用自动结果）；幂等登记（root+rel_path 已存在自动跳过，上限 5000/批）。
+- **OneDrive 云占位**：扫描/登记时用 PowerShell 只读文件属性检测（`RECALL_ON_DATA_ACCESS`/`OFFLINE` 位），**读属性不触发下载**；云占位文件不给预览，给「打开（将触发下载）」提示；检测失败降级全 0 不阻塞。
+- **预览**（抽屉）：md/txt/json/csv 内联渲染（≤1MB，react-markdown + GFM）、图片/PDF 直接内嵌；office 三件套**不做内容预览**（用户裁决），给「用打开按钮在服务器上打开」说明卡；失效文件给 410 与「检查失效」指引；link 模式预览 broken 时自动标 missing。
+- **打开/定位**：`POST :id/open` 与 `:id/open-folder`——`execFile` 参数数组（绝不拼命令行字符串），rel_path 三重校验（拒绝对路径/`..` 段/join 后越界复核）；explorer.exe 退出码 1 怪癖已兼容；失效文件自动标记 missing 并返回 410。打开/定位均写审计。
+- **API**：`/api/files` 列表（q/分类/根/状态 筛选+分页）、link 登记（校验存在+自动算 size/mtime/cloud）、upload 登记（multipart，受 `upload.max_mb` 上限）、PATCH（分类/备注白名单）、DELETE（upload 连删副本，绝不动原文件）、`/check-missing`（登录即可，批量 fs.access 刷新 missing/size/mtime/cloud）。权限：读=登录、写=编辑者起、库根管理与扫描=adminOnly（批量导入惯例）。
+- **前端** `#/files`（侧边栏新「文件库」组，LibraryBig 图标）：列表+筛选（关键字/分类/库根/状态：正常·失效·云占位）、预览抽屉、手动登记（填相对路径，正反斜杠都行）、上传归档、扫描两步向导、库根管理，全部白话说明（含「打开窗口会开在服务器屏幕上」这类预期管理）。新依赖 react-markdown + remark-gfm。
+- **测试**：新增 `files.test.js` 22 例 + `inferCategory` 单元例（目录名优先/复数目录/中文目录名/子串匹配/深段优先/扩展名兜底/字典外 code 不硬塞），全量 158 → **181 全绿**；build 8.59s + tsc 通过。
+### 待办 TODO
+- PM 视角体检与既有待办（库存采购补录、610 卡归档补录、在线地图瓦片+choropleth、GPS 补录）待用户点名先后。
+
 ## [1.18.0] - 2026-11-18
 ### 新增 Added: 引物库（B 阶段，按 2026-11-18 规格 §2 实施）
 - **数据模型**：`primer`（引物单体：序列/5'·3'修饰/纯度/形态/合成规模/OD260/浓度/余量+低量阈值/**位置为自由文本**（用户裁决：不挂存储树、不精确到孔位）/供应商/订单号）与 `primer_pair`（引物对：正反向外键/目标/markers 关联/预期产物）。新增字典组 `primer_mod`（FAM/HEX/BHQ1 等 9 项）、`primer_purity`（desalt/HPLC/PAGE）、`primer_form`（干粉/液体），种子走「始终 INSERT OR IGNORE」给存量库补种。
