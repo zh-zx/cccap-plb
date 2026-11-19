@@ -175,14 +175,25 @@ export default async function ftaRoutes(fastify) {
 
   // ---- 样品 ----
   // F5：列表带孔位数据（dna_well=孔位名 / dna_box=所属盒名），未入盒为 null；JOIN 只加列不动原字段。
-  // 进度筛选/计数复用 PROGRESS_SQL；year=所属卡的 sample_year（散样 card_id 为空不命中任何年份，预期行为）。
+  // 进度筛选/计数复用 PROGRESS_SQL；year=样品年份：挂卡样品取所属卡的 sample_year，散样（card_id 为空）取自身 collect_year。
   fastify.get('/api/fta/samples', { preHandler: [authMiddleware] }, async (req) => {
-    const { q, country, host, collect_year, result_status, progress, year, limit = 50, offset = 0 } = req.query;
+    const { q, country, host, collect_year, result_status, progress, year, sort, dir, limit = 50, offset = 0 } = req.query;
     const conds = [], params = [];
     if (q) { conds.push('(f.sample_no LIKE ? OR f.variety LIKE ? OR f.sampler LIKE ?)'); params.push(like(q), like(q), like(q)); }
     const filters = { country: 'f.country', host: 'f.host', collect_year: 'f.collect_year', result_status: 'f.result_status' };
     for (const [key, col] of Object.entries(filters)) if (req.query[key]) { conds.push(`${col}=?`); params.push(req.query[key]); }
-    if (year) { conds.push('c.sample_year=?'); params.push(year); }
+    if (year) { conds.push('(c.sample_year=? OR (f.card_id IS NULL AND f.collect_year=?))'); params.push(year, year); }
+    // 列头排序白名单（防注入：只认表内键）。sample_no 用自然序三键——纯字典序会让 BD-2024-10 排到 BD-2024-100 后面；
+    // 键序 = 前缀（CC-YYYY-）+ 序号位数 + 序号，本库 1545 行全部满足 8 字符前缀结构。
+    const SAMPLE_SORTS = {
+      sample_no: (d) => `substr(f.sample_no,1,8) ${d}, length(substr(f.sample_no,9)) ${d}, substr(f.sample_no,9) ${d}`,
+      country: (d) => `f.country ${d}`,
+      host: (d) => `f.host ${d}`,
+      collect_year: (d) => `f.collect_year ${d}`,
+      result_status: (d) => `f.result_status ${d}`,
+    };
+    const sortFn = SAMPLE_SORTS[sort] || SAMPLE_SORTS.sample_no;
+    const dirSql = dir === 'desc' ? 'DESC' : 'ASC';
     // 计数用快照：progress_counts 不受 progress 自身筛选影响（受其余全部筛选影响）
     const baseConds = [...conds], baseParams = [...params];
     // 进度筛选：白名单外的值忽略不报错（宽容处理，避免前端状态不同步炸列表）
@@ -192,7 +203,7 @@ export default async function ftaRoutes(fastify) {
     const rows = all(`SELECT f.*, sn.name AS dna_well, sn.parent_id AS dna_box_id, bx.name AS dna_box FROM fta_sample f
       LEFT JOIN storage_node sn ON sn.id=f.dna_location_node_id
       LEFT JOIN storage_node bx ON bx.id=sn.parent_id
-      LEFT JOIN fta_card c ON f.card_id=c.id ${where} ORDER BY f.sample_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]);
+      LEFT JOIN fta_card c ON f.card_id=c.id ${where} ORDER BY ${sortFn(dirSql)}, f.rowid LIMIT ? OFFSET ?`, [...params, +limit, +offset]);
     // total 与 rows 同 WHERE（JOIN fta_card 供 year 条件使用；card.id 主键不会造成行翻倍）
     const total = get(`SELECT COUNT(*) c FROM fta_sample f
       LEFT JOIN fta_card c ON f.card_id=c.id ${where}`, params).c;
@@ -202,9 +213,14 @@ export default async function ftaRoutes(fastify) {
       LEFT JOIN fta_card c ON f.card_id=c.id ${baseWhere} GROUP BY ${PROGRESS_SQL}`, baseParams)) {
       if (r.progress in progress_counts) progress_counts[r.progress] = r.n;
     }
-    // 年份下拉选项：全表去重（不随筛选缩水），取所属卡的 sample_year（与 year 筛选同口径），降序
-    const year_options = all("SELECT DISTINCT sample_year AS y FROM fta_card WHERE sample_year IS NOT NULL AND sample_year != '' ORDER BY CAST(y AS INTEGER) DESC").map((r) => String(r.y));
-    return { rows, total, progress_counts, year_options };
+    // 年份下拉选项：全表去重（不随筛选缩水），与 year 筛选同口径（卡 sample_year ∪ 散样 collect_year），降序
+    const year_options = all(`SELECT DISTINCT y FROM (
+      SELECT sample_year AS y FROM fta_card WHERE sample_year IS NOT NULL AND sample_year != ''
+      UNION SELECT collect_year AS y FROM fta_sample WHERE card_id IS NULL AND collect_year IS NOT NULL AND collect_year != ''
+    ) ORDER BY CAST(y AS INTEGER) DESC`).map((r) => String(r.y));
+    // 采集年份下拉选项：全样品 collect_year 去重（挂卡样品的采集年可能与卡批次年份不同），降序
+    const collect_year_options = all("SELECT DISTINCT collect_year AS y FROM fta_sample WHERE collect_year IS NOT NULL AND collect_year != '' ORDER BY CAST(y AS INTEGER) DESC").map((r) => String(r.y));
+    return { rows, total, progress_counts, year_options, collect_year_options };
   });
   fastify.get('/api/fta/samples/:id', { preHandler: [authMiddleware] }, async (req, reply) => {
     const row = get('SELECT * FROM fta_sample WHERE id=?', [req.params.id]);
@@ -646,6 +662,38 @@ export default async function ftaRoutes(fastify) {
       [id, batchNo, sentDate, lab, note, req.user.id]);
     writeAudit({ table: 'fta_seq_batch', recordId: id, action: 'CREATE', req, after: { batch_no: batchNo, sent_date: sentDate, lab, auto: chk.v.auto } });
     return { id, batch_no: batchNo };
+  });
+
+  // 编辑批次：批次号（改后仍须唯一）/送测日期/实验室/备注可改；样品挂载关系不动（seq_batch_id 不在可改字段里）
+  fastify.patch('/api/fta/seq-batches/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const batch = get('SELECT * FROM fta_seq_batch WHERE id=?', [req.params.id]);
+    if (!batch) return reply.status(404).send({ error: '未找到该送测批次' });
+    const d = req.body || {};
+    const partial = {};
+    if ('batch_no' in d) {
+      const no = String(d.batch_no ?? '').trim();
+      if (!no) return reply.status(400).send({ error: '批次号不能为空' });
+      if (no.length > 50) return reply.status(400).send({ error: '批次号不超过 50 个字符' });
+      if (no !== batch.batch_no && get('SELECT 1 x FROM fta_seq_batch WHERE batch_no=? AND id<>?', [no, batch.id])) {
+        return reply.status(400).send({ error: `批次号 ${no} 已存在，请换一个` });
+      }
+      partial.batch_no = no;
+    }
+    if ('sent_date' in d) {
+      const sent = d.sent_date == null || String(d.sent_date).trim() === '' ? null : String(d.sent_date).trim();
+      if (sent && !/^\d{4}-\d{2}-\d{2}$/.test(sent)) return reply.status(400).send({ error: '送测日期格式须为 YYYY-MM-DD（如 2026-11-12），或留空' });
+      partial.sent_date = sent;
+    }
+    if ('lab' in d) partial.lab = d.lab == null ? null : String(d.lab).trim().slice(0, 100) || null;
+    if ('note' in d) partial.note = d.note == null ? null : String(d.note).trim().slice(0, 1000) || null;
+    const cols = Object.keys(partial);
+    if (!cols.length) return reply.status(400).send({ error: '没有要更新的字段（可改：批次号 / 送测日期 / 实验室 / 备注）' });
+    run(`UPDATE fta_seq_batch SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => partial[c]), batch.id]);
+    writeAudit({
+      table: 'fta_seq_batch', recordId: batch.id, action: 'UPDATE', req,
+      before: { batch_no: batch.batch_no, sent_date: batch.sent_date, lab: batch.lab, note: batch.note }, after: partial,
+    });
+    return { id: batch.id, batch_no: partial.batch_no ?? batch.batch_no };
   });
 
   // 批次列表（带每批样品数），q 搜批次号/实验室

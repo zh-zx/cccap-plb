@@ -106,10 +106,11 @@ export default function Samples() {
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1); const size = 25;
-  const [filters, setFilters] = useState<any>({ q: '', country: '', host: '', collect_year: '', result_status: '', progress: '', year: '' });
+  const [filters, setFilters] = useState<any>({ q: '', country: '', host: '', collect_year: '', result_status: '', progress: '', year: '', sort: 'sample_no', dir: 'asc' });
   // 进度计数（7 档全量，含 0，便于看到各档还剩多少）与样品年份下拉选项（来自响应）
   const [progressCounts, setProgressCounts] = useState<Record<string, number> | null>(null);
   const [yearOptions, setYearOptions] = useState<string[]>([]);
+  const [collectYearOptions, setCollectYearOptions] = useState<string[]>([]);
   const [dict, setDict] = useState<any>({});
   const [sel, setSel] = useState<any>(null);
   const [draft, setDraft] = useState<any>({});
@@ -151,6 +152,7 @@ export default function Samples() {
     // progress/year 为空时 qs 自动不带参；计数与年份选项随每次筛选响应刷新（计数 = 当前其他筛选下各档数量）
     if (r.progress_counts) setProgressCounts(r.progress_counts);
     if (Array.isArray(r.year_options)) setYearOptions(r.year_options);
+    if (Array.isArray(r.collect_year_options)) setCollectYearOptions(r.collect_year_options);
   }
   async function loadCards() { const r = await api('/api/fta/samples' + qs({ ...filters, limit: 200, offset: 0 })); setCardRows(r.rows); }
   useEffect(() => { load(); }, [page, filters]);
@@ -175,6 +177,13 @@ export default function Samples() {
   // 操作人默认当前登录用户（display_name，退回 username）；角色用于「入 DNA 盒」按钮可见性（editor/admin，后端 403 兜底）
   useEffect(() => { api('/api/auth/me').then((r: any) => { const n = r.user?.display_name || r.user?.username || ''; setRole(r.user?.role || ''); setBs((s: any) => (s.operator ? s : { ...s, operator: n })); }).catch(() => {}); }, []);
   const upd = (k: string, v: string) => { setPage(1); setFilters((s: any) => ({ ...s, [k]: v })); };
+  // 列头排序：点同列切升降序，点新列回升序；sort/dir 走同一 filters（随请求传后端，白名单键）
+  const toggleSort = (k: string) => setFilters((s: any) => (s.sort === k ? { ...s, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { ...s, sort: k, dir: 'asc' }));
+  const thSort = (k: string, label: string, title?: string) => (
+    <th title={title || `按${label}排序，再点一次切换升/降序`} style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }} onClick={() => { setPage(1); toggleSort(k); }}>
+      {label}{filters.sort === k ? <span style={{ color: 'var(--accent-strong)' }}>{filters.dir === 'asc' ? ' ▲' : ' ▼'}</span> : null}
+    </th>
+  );
   async function exportXlsx() {
     try { await downloadFile('/api/export/samples' + qs(filters)); toast('已按当前筛选导出样品 Excel', 'ok'); }
     catch (e: any) { toast(e.message || '导出失败', 'danger'); }
@@ -427,7 +436,7 @@ export default function Samples() {
               {(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}
             </select>
           </span>
-          <span className="fsel" data-on={filters.year ? '1' : undefined} title="样品所属卡片的采样年份（不是采集日期，散样不按年份筛）">
+          <span className="fsel" data-on={filters.year ? '1' : undefined} title="样品年份：挂卡样品=所属卡片的采样年份；无卡散样=自身采集年份">
             <select className="fsel-in" style={{ width: 104 }} value={filters.year} onChange={e => upd('year', e.target.value)}>
               <option value="">样品年份 · 全部</option>
               {yearOptions.map(y => <option key={y} value={y}>{y}</option>)}
@@ -451,9 +460,11 @@ export default function Samples() {
               {(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}
             </select>
           </span>
-          <span className="fsel" data-text="1" data-on={filters.collect_year ? '1' : undefined}>
-            <input className="fsel-in" style={{ width: 86, minWidth: 0 }} placeholder="采集年份" title="样品实际采集的年份（Excel 里的采集日期，散样也适用）"
-              value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)} />
+          <span className="fsel" data-on={filters.collect_year ? '1' : undefined} title="样品实际采集的年份（Excel 里的采集日期；挂卡样品的采集年可能与卡批次年份不同）">
+            <select className="fsel-in" style={{ width: 104 }} value={filters.collect_year} onChange={e => upd('collect_year', e.target.value)}>
+              <option value="">采集年份 · 全部</option>
+              {collectYearOptions.map(y => <option key={y} value={y}>{y}</option>)}
+            </select>
           </span>
           {['country', 'host', 'collect_year', 'result_status', 'progress', 'year'].some(k => filters[k]) && (
             <button className="btn btn-ghost btn-sm" style={{ borderRadius: 999 }} title="清空以上筛选条件（保留搜索框里的词）" onClick={() => ['country', 'host', 'collect_year', 'result_status', 'progress', 'year'].forEach(k => upd(k, ''))}>
@@ -533,7 +544,13 @@ export default function Samples() {
           <table className="table">
             <thead><tr>
               <th style={{ width: 36 }}><input type="checkbox" style={{ accentColor: 'var(--accent)', cursor: 'pointer' }} checked={allChecked} onChange={toggleAll} title="全选 / 取消本页" /></th>
-              <th>样品号</th><th>地区</th><th>寄主</th><th>品种</th><th>采样人</th><th className="num">采集</th><th>进度</th><th>基因型</th><th>结果</th><th title="DNA 在 96 孔盒里的孔位（入盒后才有）">孔位</th><th className="ta-r">操作</th>
+              {thSort('sample_no', '样品号', '按样品号自然排序（BD-2024-10 排在 BD-2024-100 前面），再点一次切升降序')}
+              {thSort('country', '地区')}{thSort('host', '寄主')}
+              <th>品种</th><th>采样人</th>
+              {thSort('collect_year', '采集', '按采集年份排序，再点一次切换升/降序')}
+              <th>进度</th><th>基因型</th>
+              {thSort('result_status', '结果')}
+              <th title="DNA 在 96 孔盒里的孔位（入盒后才有）">孔位</th><th className="ta-r">操作</th>
             </tr></thead>
             <tbody>
               {rows.map(s => (

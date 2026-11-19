@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseGenotypes, serializeGenotypes, normalizeSample, mapPseudoGenotype } from '../src/services/fta.js';
+import { parseGenotypes, serializeGenotypes, normalizeSample, normalizeMonth, mapPseudoGenotype } from '../src/services/fta.js';
 
 test('基因型多值：解析/序列化/伪基因型映射', () => {
   assert.deepEqual(parseGenotypes('EU_13_A2, US-11'), ['EU_13_A2', 'US-11']);
@@ -32,6 +32,17 @@ test('规整样本：数值清洗/多值基因型/伪值优先状态', () => {
   assert.equal(r.longitude, 116.41);
   assert.equal(r.latitude, null);
   assert.equal(r.well_no, null);
+});
+
+test('月份规整：英语全名/缩写/尾点/前导零 → 数字，越界与未知原样', () => {
+  assert.equal(normalizeMonth('October'), '10');
+  assert.equal(normalizeMonth('september'), '9');
+  assert.equal(normalizeMonth('Sept.'), '9');
+  assert.equal(normalizeMonth('MAY'), '5');
+  assert.equal(normalizeMonth('05'), '5');
+  assert.equal(normalizeMonth('13'), '13');
+  assert.equal(normalizeMonth('十月'), '十月');
+  assert.equal(normalizeMonth(''), '');
 });
 
 import { makeTestApp, makeUserAndToken } from './helpers.js';
@@ -72,6 +83,56 @@ test('FTA CRUD + 分页检索 + 五阶段补录', async () => {
   const vtok = await makeUserAndToken(app2, { username: 'vv', password: 'p', role: 'viewer' });
   const denied = await app2.inject({ method: 'POST', url: '/api/fta/batches', headers: { authorization: `Bearer ${vtok}`, 'content-type': 'application/json' }, payload: { recipient: 'x' } });
   assert.equal(denied.statusCode, 403);
+});
+
+test('样品年份筛选：挂卡样品按卡 sample_year、散样按自身 collect_year，下拉选项两源并集', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const ftaRoutes = (await import('../src/routes/fta.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(ftaRoutes); });
+  const token = await makeUserAndToken(app);
+  const H = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+
+  const c = await app.inject({ method: 'POST', url: '/api/fta/cards', headers: H, payload: { card_no: 'T-0001', sample_count: 2, country: 'PH', sample_year: '2024' } });
+  assert.equal(c.statusCode, 200); const cardId = c.json().id;
+  await app.inject({ method: 'POST', url: '/api/fta/samples', headers: H, payload: { sample_no: 'PH-2024-01', card_id: cardId, well_no: 1 } });
+  await app.inject({ method: 'POST', url: '/api/fta/samples', headers: H, payload: { sample_no: 'PH-2025-01', collect_year: '2025' } });
+  await app.inject({ method: 'POST', url: '/api/fta/samples', headers: H, payload: { sample_no: 'PH-2024-02', collect_year: '2024' } });
+
+  const y24 = (await app.inject({ url: '/api/fta/samples?year=2024', headers: H })).json();
+  assert.equal(y24.total, 2); // 挂卡（卡年份 2024）+ 散样（采集年 2024）
+  const y25 = (await app.inject({ url: '/api/fta/samples?year=2025', headers: H })).json();
+  assert.equal(y25.total, 1); // 仅散样（修复前为 0）
+  assert.ok(y25.year_options.includes('2024') && y25.year_options.includes('2025'));
+  assert.deepEqual(y25.collect_year_options, ['2025', '2024']); // 采集年份下拉：全样品 collect_year 去重降序
+});
+
+test('样品号自然排序：BD-2024-10 排在 BD-2024-100 前面（字典序修复）', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const ftaRoutes = (await import('../src/routes/fta.js')).default;
+  const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(ftaRoutes); });
+  const token = await makeUserAndToken(app);
+  const H = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+
+  // 乱序插入，证明排序与录入先后（rowid）无关
+  for (const no of ['BD-2024-100', 'BD-2024-1', 'BD-2024-11', 'BD-2024-10', 'CN-2024-1']) {
+    const r = await app.inject({ method: 'POST', url: '/api/fta/samples', headers: H, payload: { sample_no: no } });
+    assert.equal(r.statusCode, 200);
+  }
+  const nos = (j) => j.rows.map((r) => r.sample_no);
+
+  // 缺省（不带 sort 参数）即自然序：同前缀先比序号位数再比数值
+  const dflt = (await app.inject({ url: '/api/fta/samples', headers: H })).json();
+  assert.deepEqual(nos(dflt), ['BD-2024-1', 'BD-2024-10', 'BD-2024-11', 'BD-2024-100', 'CN-2024-1']);
+
+  const asc = (await app.inject({ url: '/api/fta/samples?sort=sample_no&dir=asc', headers: H })).json();
+  assert.deepEqual(nos(asc), ['BD-2024-1', 'BD-2024-10', 'BD-2024-11', 'BD-2024-100', 'CN-2024-1']);
+
+  const desc = (await app.inject({ url: '/api/fta/samples?sort=sample_no&dir=desc', headers: H })).json();
+  assert.deepEqual(nos(desc), ['CN-2024-1', 'BD-2024-100', 'BD-2024-11', 'BD-2024-10', 'BD-2024-1']);
+
+  // 非法 sort 值回退默认自然序（不 500、无注入）
+  const bad = (await app.inject({ url: '/api/fta/samples?sort=1%3BDROP%20TABLE&dir=asc', headers: H })).json();
+  assert.deepEqual(nos(bad), ['BD-2024-1', 'BD-2024-10', 'BD-2024-11', 'BD-2024-100', 'CN-2024-1']);
 });
 
 test('结果导入：按样品号回填基因型+状态(合并/伪值)', async () => {

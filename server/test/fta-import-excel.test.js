@@ -153,3 +153,21 @@ test('FTA 批次/样品导入：新表头「地区」双兼容；批次列头排
   assert.equal((await app.inject({ url: '/api/fta/batches?sort=returned_qty', headers: H })).statusCode, 200);
   assert.equal((await app.inject({ url: '/api/fta/batches?sort=1;DROP', headers: H })).statusCode, 200);
 });
+
+test('样品 Excel 导入：采集月英语月份（October）→ 数字入库', async () => {
+  const authRoutes = (await import('../src/routes/auth.js')).default;
+  const ftaRoutes = (await import('../src/routes/fta.js')).default;
+  const excelRoutes = (await import('../src/routes/excel.js')).default;
+  const app = await makeTestApp(async (f) => {
+    await f.register(authRoutes); await f.register(ftaRoutes); await f.register(excelRoutes);
+  });
+  const tok = await makeUserAndToken(app);
+  const H = { authorization: `Bearer ${tok}`, 'content-type': 'application/json' };
+  const r = await app.inject({ method: 'POST', url: '/api/excel/import', headers: H, payload: {
+    target: 'fta_sample', mapping: {}, rows: [{ 样品编号: 'PH-2025-77', 采集月: 'October' }],
+  } });
+  assert.equal(r.statusCode, 200);
+  assert.equal(r.json().updated, 1);
+  const s = (await app.inject({ url: '/api/fta/samples?q=PH-2025-77', headers: H })).json().rows[0];
+  assert.equal(s.collect_month, '10');
+});

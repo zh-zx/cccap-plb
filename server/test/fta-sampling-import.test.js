@@ -214,6 +214,19 @@ test('采样导入：BTN→BT 归一并写入空国家样品；经纬度/年月�
   assert.equal(s.old_card_no, '1707259601');
 });
 
+test('采样导入：英语月份（October）→ 数字月份入列', async () => {
+  const { app, H } = await setup();
+  const mk = await app.inject({ method: 'POST', url: '/api/fta/samples', headers: { ...H, 'content-type': 'application/json' }, payload: { sample_no: 'PH-2025-01' } });
+  assert.equal(mk.statusCode, 200);
+  const rows = [formRow({ 'FTA Card No.': 9001, 'Collection year': 2025, 'Collection month': 'October', 'Collection day': 8, Country: 'PH', 'System Sample No.': 'PH-2025-01' })];
+  const up = await upload(app, H, rows);
+  assert.equal(up.statusCode, 200);
+  const cf = await confirm(app, H, up.json().import_id);
+  assert.equal(cf.statusCode, 200);
+  const s = await sampleOf(app, H, 'PH-2025-01');
+  assert.equal(s.collect_month, '10');
+});
+
 test('needs_prep：表内卡号是纯序号/时间戳 → 422 + 对照清单，仍归档，样品不变', async () => {
   const { app, H } = await setup();
   const up1 = await upload(app, H, [formRow({ 'FTA Card No.': 1 }), formRow({ 'FTA Card No.': 2 })], null);

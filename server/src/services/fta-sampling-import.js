@@ -7,7 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { all, tx } from '../db/connection.js';
 import { normalizeNo } from './fta-numbering.js';
-import { normalizeSample } from './fta.js';
+import { normalizeSample, normalizeMonth } from './fta.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // 延迟解析数据目录（测试可先设 PLB_DATA_DIR，与 restore.js 同款思路）
@@ -135,7 +135,7 @@ function mapRow(cells, dictCodes, countryMap, countryUnknown) {
   const partial = {};
   const str = (k) => (cells[k] === undefined ? '' : String(cells[k]).trim());
   for (const [k, col] of [['Collection year', 'collect_year'], ['Collection month', 'collect_month'], ['Collection day', 'collect_day']]) {
-    const s = str(k); if (s !== '') partial[col] = s;
+    const s = str(k); if (s !== '') partial[col] = col === 'collect_month' ? normalizeMonth(s) : s; // 英语月份→数字（October→10）
   }
   const host = str('Host'); if (host) partial.host = host.toLowerCase(); // 寄主小写规整
   const cultivar = str('Cultivar'); if (cultivar) partial.variety = cultivar;

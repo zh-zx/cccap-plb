@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { get, run } from '../db/connection.js';
-import { normalizeSample } from './fta.js';
+import { normalizeSample, normalizeMonth } from './fta.js';
 
 // FTA 发卡批次 / 样品信息 Excel 批量导入：按「批次号」/「样品编号」upsert。
 // 仅覆盖本次提供且非空的字段，未提供的列保持原值，避免误清空。返回 'inserted' | 'updated'。
@@ -96,6 +96,7 @@ export function applySampleRow(row, mapping) {
     if (!val) continue;
     if (col === 'card_no') { const card = get('SELECT id FROM fta_card WHERE card_no=?', [val]); if (card) provided.card_id = card.id; }
     else if (col === 'country') provided.country = mapCountry(val);
+    else if (col === 'collect_month') provided.collect_month = normalizeMonth(val); // 英语月份→数字（October→10）
     else provided[col] = val;
   }
   const genoRaw = String(row[mapping?.genotype || '基因型'] ?? '').trim();

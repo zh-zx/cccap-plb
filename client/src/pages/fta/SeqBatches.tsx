@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { FileText, Plus, Search, Send, Trash2 } from 'lucide-react';
+import { FileText, Pencil, Plus, Search, Send, Trash2 } from 'lucide-react';
 import { api, qs } from '../../api';
 import { Drawer, EmptyState, Modal, SkeletonLines, StatusPill, toast } from '../../components/ui';
 
@@ -23,6 +23,11 @@ export default function SeqBatches() {
   const [addOpen, setAddOpen] = useState(false);
   const [add, setAdd] = useState<any>({ batch_no: '', sent_date: today(), lab: '', note: '' });
   const [addBusy, setAddBusy] = useState(false);
+
+  // 编辑批次弹层（批次号/送测日期/实验室/备注）
+  const [editOpen, setEditOpen] = useState(false);
+  const [editForm, setEditForm] = useState<any>(null);
+  const [editBusy, setEditBusy] = useState(false);
 
   // 批次详情抽屉
   const [detail, setDetail] = useState<any>(null); // { batch, samples }
@@ -73,6 +78,24 @@ export default function SeqBatches() {
       load();
     } catch (e: any) { toast(e.message || '创建失败', 'danger'); }
     finally { setAddBusy(false); }
+  }
+
+  function openEdit(b: any) {
+    setEditForm({ id: b.id, batch_no: b.batch_no, sent_date: b.sent_date || '', lab: b.lab || '', note: b.note || '' });
+    setEditOpen(true);
+  }
+
+  async function saveEdit() {
+    if (!editForm) return;
+    setEditBusy(true);
+    try {
+      const r = await api(`/api/fta/seq-batches/${editForm.id}`, { method: 'PATCH', body: JSON.stringify({ batch_no: editForm.batch_no, sent_date: editForm.sent_date, lab: editForm.lab, note: editForm.note }) });
+      toast(`已保存批次 ${r.batch_no} 的修改`, 'ok');
+      setEditOpen(false); setEditForm(null);
+      load();
+      if (detail && detail.batch.id === r.id) setDetail(await api(`/api/fta/seq-batches/${r.id}`));
+    } catch (e: any) { toast(e.message || '保存失败', 'danger'); }
+    finally { setEditBusy(false); }
   }
 
   // 入批候选搜索（防抖）：样品号/品种/采样人
@@ -181,7 +204,12 @@ export default function SeqBatches() {
                   <td>{b.lab || '—'}</td>
                   <td className="num">{b.sample_count}</td>
                   <td style={{ maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={b.note || ''}>{b.note || '—'}</td>
-                  <td className="ta-r"><button className="btn btn-ghost btn-sm" onClick={e => { e.stopPropagation(); openDetail(b); }}>详情</button></td>
+                  <td className="ta-r" style={{ whiteSpace: 'nowrap' }}>
+                    {canWrite && <button className="btn btn-ghost btn-sm" title="修改批次号 / 送测日期 / 实验室 / 备注（打错字在这里改）" onClick={e => { e.stopPropagation(); openEdit(b); }}>
+                      <Pencil size={14} />编辑
+                    </button>}
+                    <button className="btn btn-ghost btn-sm" onClick={e => { e.stopPropagation(); openDetail(b); }}>详情</button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -342,6 +370,36 @@ export default function SeqBatches() {
             <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>该样品测序结果文件在本机的保存路径，粘进来即可；留空/点「清除路径」= 不记录。整批同一路径用抽屉里的「绑到全批」更快。</span>
           </div>
         </div>
+      </Modal>
+
+      {/* 编辑批次：批次号/送测日期/实验室/备注；样品挂载关系不动 */}
+      <Modal open={editOpen} onClose={() => { setEditOpen(false); setEditForm(null); }} title={`编辑送测批次 · ${editForm?.batch_no || ''}`}
+        footer={<><button className="btn btn-ghost" onClick={() => { setEditOpen(false); setEditForm(null); }}>取消</button><button className="btn btn-primary" onClick={saveEdit} disabled={editBusy || !editForm?.batch_no?.trim()}>{editBusy ? '保存中…' : '保存'}</button></>}>
+        {editForm && (
+          <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+            <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>只改批次基本信息；已加入本批的样品不受影响。</div>
+            <div className="field">
+              <span className="label">批次号</span>
+              <input className="input mono" value={editForm.batch_no} onChange={e => setEditForm((s: any) => ({ ...s, batch_no: e.target.value }))} />
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>改后不能与其他批次重名（比如自动生成的 SEQ-2026-001 被手填占用的号）。</span>
+            </div>
+            <div className="field" style={{ maxWidth: 240 }}>
+              <span className="label">送测日期</span>
+              <input className="input" type="date" value={editForm.sent_date} onChange={e => setEditForm((s: any) => ({ ...s, sent_date: e.target.value }))} />
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>寄出样品那天的日期，可清空（清空后批次列表仍按创建时间显示）。</span>
+            </div>
+            <div className="field">
+              <span className="label">实验室（可选）</span>
+              <input className="input" value={editForm.lab} onChange={e => setEditForm((s: any) => ({ ...s, lab: e.target.value }))} />
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>寄给哪家测序公司/实验室；清空 = 不记录。</span>
+            </div>
+            <div className="field">
+              <span className="label">备注（可选）</span>
+              <input className="input" value={editForm.note} onChange={e => setEditForm((s: any) => ({ ...s, note: e.target.value }))} />
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>这批的特殊说明；清空 = 不记录。</span>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

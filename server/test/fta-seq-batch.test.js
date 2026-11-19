@@ -5,7 +5,7 @@ import { all, get, run } from '../src/db/connection.js';
 import { makeTestApp, makeUserAndToken } from './helpers.js';
 
 // F6 送测批次 + 结果文件：批次 CRUD/自动编号/唯一性、入批校验与覆盖语义、移出、
-// 结果文件路径绑定（单样品 PATCH / 整批）、权限 403/401、审计写入
+// 结果文件路径绑定（单样品 PATCH / 整批）、批次信息编辑（PATCH 四字段）、权限 403/401、审计写入
 const uuid = () => crypto.randomUUID();
 
 async function boot() {
@@ -246,4 +246,60 @@ test('权限：写操作 operator/viewer 403、未登录 401；读操作登录�
   // 读操作：viewer 登录可看列表/详情
   assert.equal((await app.inject({ url: '/api/fta/seq-batches', headers: vH })).statusCode, 200);
   assert.equal((await app.inject({ url: `/api/fta/seq-batches/${bid}`, headers: vH })).statusCode, 200);
+});
+
+test('编辑批次：PATCH 改批次号/送测日期/实验室/备注；重名/空号/坏日期/空 body 校验；样品挂载不动', async () => {
+  const { app, H } = await boot();
+  const id = (await mkBatch(app, H, { batch_no: 'EDIT-A', sent_date: '2026-11-01', lab: '诺禾', note: '初版备注' })).json().id;
+  await mkBatch(app, H, { batch_no: 'EDIT-B' }); // 占位，供重名校验
+  const s = mkSample('TH-2026-50');
+  await addSamples(app, H, id, [s]);
+
+  // 全字段修改；lab 首尾空格 trim；样品挂载关系不动
+  const p = await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${id}`, headers: H,
+    payload: { batch_no: 'EDIT-A2', sent_date: '2026-11-08', lab: ' 生工生物 ', note: '改过的备注' } });
+  assert.equal(p.statusCode, 200);
+  assert.equal(p.json().batch_no, 'EDIT-A2');
+  const row = get('SELECT * FROM fta_seq_batch WHERE id=?', [id]);
+  assert.equal(row.batch_no, 'EDIT-A2');
+  assert.equal(row.sent_date, '2026-11-08');
+  assert.equal(row.lab, '生工生物');
+  assert.equal(row.note, '改过的备注');
+  assert.equal(batchOf(s).b, id);
+
+  // 只清空：sent_date 空串 / lab note null → 全部落 null
+  assert.equal((await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${id}`, headers: H,
+    payload: { sent_date: '', lab: null, note: '' } })).statusCode, 200);
+  const row2 = get('SELECT sent_date sd, lab l, note n FROM fta_seq_batch WHERE id=?', [id]);
+  assert.equal(row2.sd, null); assert.equal(row2.l, null); assert.equal(row2.n, null);
+
+  // 改成他人已占用的批次号 400；保持自己原号不算重名
+  const dup = await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${id}`, headers: H, payload: { batch_no: 'EDIT-B' } });
+  assert.equal(dup.statusCode, 400);
+  assert.match(dup.json().error, /已存在/);
+  assert.equal((await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${id}`, headers: H, payload: { batch_no: 'EDIT-A2', note: 'x' } })).statusCode, 200);
+
+  // 空号 / 超长 / 坏日期格式 / 空 body / 批次不存在
+  assert.match((await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${id}`, headers: H, payload: { batch_no: '  ' } })).json().error, /不能为空/);
+  assert.equal((await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${id}`, headers: H, payload: { batch_no: 'x'.repeat(51) } })).statusCode, 400);
+  const badDate = await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${id}`, headers: H, payload: { sent_date: '2026/11/08' } });
+  assert.equal(badDate.statusCode, 400);
+  assert.match(badDate.json().error, /YYYY-MM-DD/);
+  const empty = await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${id}`, headers: H, payload: {} });
+  assert.equal(empty.statusCode, 400);
+  assert.match(empty.json().error, /没有要更新的字段/);
+  assert.equal((await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${uuid()}`, headers: H, payload: { note: 'x' } })).statusCode, 404);
+
+  // 权限：viewer 403
+  const vTok = await makeUserAndToken(app, { username: 'vb1', password: 'p', role: 'viewer' });
+  assert.equal((await app.inject({ method: 'PATCH', url: `/api/fta/seq-batches/${id}`,
+    headers: { authorization: `Bearer ${vTok}`, 'content-type': 'application/json' }, payload: { note: 'x' } })).statusCode, 403);
+
+  // 审计 before/after（首条 = 全字段修改那条）
+  const audit = all(`SELECT * FROM audit_log WHERE table_name='fta_seq_batch' AND action='UPDATE' AND record_id=?`, [id]);
+  assert.ok(audit.length >= 1);
+  const first = audit[0];
+  assert.equal(JSON.parse(first.before_json).batch_no, 'EDIT-A');
+  assert.equal(JSON.parse(first.before_json).lab, '诺禾');
+  assert.deepEqual(JSON.parse(first.after_json), { batch_no: 'EDIT-A2', sent_date: '2026-11-08', lab: '生工生物', note: '改过的备注' });
 });
