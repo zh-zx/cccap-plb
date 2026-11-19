@@ -7,7 +7,7 @@ import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { normalizeSample } from '../services/fta.js';
 import { PROVINCE_CODE, allocateMany, previewAllocation } from '../services/fta-numbering.js';
-import { analyzeSampling, confirmSampling, uploadDir } from '../services/fta-sampling-import.js';
+import { analyzeSampling, confirmSampling, uploadDir, buildSamplingTemplate } from '../services/fta-sampling-import.js';
 import { analyzeSsr, confirmSsr } from '../services/fta-ssr-import.js';
 import { nodePath, dnaBoxStats, parseWell } from '../services/fta-dna.js';
 import { archiveBoxes, archiveBoxDetail, cardSamples, resolveCardLocation, locateCard } from '../services/fta-archive.js';
@@ -107,6 +107,33 @@ export default async function ftaRoutes(fastify) {
       [...params, +limit, +offset]);
     const total = get(`SELECT COUNT(*) c FROM fta_return r ${where}`, params).c;
     return { rows, total };
+  });
+
+  // 手动补录回收流水（历史收样补账）：不分配编号、不建卡建样。可选「首卡号–末卡号」把段内
+  // 尚未挂在其它流水上的既有卡挂到本流水（已挂的跳过），让台账的卡数/样品数/编号段/查看样品生效。
+  fastify.post('/api/fta/returns', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const d = req.body || {};
+    if (!/^\d{4}$/.test(String(d.return_year || ''))) return reply.status(400).send({ error: '样品年份必须是 4 位数字（如 2019）' });
+    if (!d.country) return reply.status(400).send({ error: '请选择来源地区' });
+    const first = String(d.card_no_first || '').trim(), last = String(d.card_no_last || '').trim();
+    if (!!first !== !!last) return reply.status(400).send({ error: '首卡号与末卡号要同时填写（或都留空）' });
+    if (first && last && first > last) return reply.status(400).send({ error: '首卡号应不大于末卡号（如 TH-2019-01 至 TH-2019-40）' });
+    const id = uuid();
+    const out = tx((h) => {
+      h.run(`INSERT INTO fta_return (id,batch_id,return_date,return_year,sender,quantity,country,province,courier,tracking_no,note,created_by) VALUES (?,NULL,?,?,?,?,?,?,?,?,?,?)`,
+        [id, d.return_date || null, String(d.return_year), d.sender || null, +d.quantity || 0, String(d.country), d.province || null, d.courier || null, d.tracking_no || null, d.note || null, req.user.id]);
+      let linked = 0, skipped = 0;
+      if (first && last) {
+        for (const c of h.all('SELECT id, card_no, return_id FROM fta_card WHERE card_no>=? AND card_no<=?', [first, last])) {
+          if (c.return_id) { skipped++; continue; }
+          h.run('UPDATE fta_card SET return_id=? WHERE id=?', [id, c.id]);
+          linked++;
+        }
+      }
+      return { linked, skipped };
+    });
+    writeAudit({ table: 'fta_return', recordId: id, action: 'CREATE', req, after: { return_year: d.return_year, country: d.country, quantity: d.quantity, linked_cards: out.linked } });
+    return { id, linked_cards: out.linked, skipped_cards: out.skipped };
   });
 
   // 编辑回收流水：白名单列；quantity 转 Number（非法/负数忽略该项，不强转）；其余字符串 trim 后空串归 null。
@@ -334,15 +361,29 @@ export default async function ftaRoutes(fastify) {
     run(`INSERT INTO fta_import (id, kind, filename, stored_path, meta_json, total_rows, matched_count, unmatched_json, imported_by, note) VALUES (?,?,?,?,?,?,?,?,?,?)`,
       [id, 'sampling', filename, storedPath, JSON.stringify(meta), plan.total_rows, plan.matched.length, JSON.stringify(plan.unmatched), req.user.id, plan.identity.kind === 'none' ? 'needs_prep' : null]);
     if (plan.identity.kind === 'none') {
+      // 诊断文案：带出最接近的候选列命中情况，提示常见踩坑（前导零 / 全角字符 / 样品未登记）
+      const cand = (plan.needs_prep.column_candidates || [])[0];
+      const diag = cand
+        ? `共识别 ${plan.needs_prep.columns_seen || plan.headers.length} 列 × ${plan.total_rows} 行数据，最接近的一列「${cand.column}」也只命中 ${Math.max(cand.s_hit, cand.c_hit)}/${cand.total} 行。`
+        : '';
       return reply.status(422).send({
         import_id: id, needs_prep: true,
         form_card_nos: plan.needs_prep.form_card_nos, system_cards: plan.needs_prep.system_cards,
         year_mode: plan.needs_prep.year_mode, country_mode: plan.needs_prep.country_mode,
+        columns_seen: plan.needs_prep.columns_seen, column_candidates: plan.needs_prep.column_candidates,
         total_rows: plan.total_rows,
-        error: '请先做前置处理：在表中加一列填入系统样品编号（或卡号）再上传。表内「FTA Card No.」与系统现有卡号的对照见下方清单。',
+        error: `请先做前置处理：在表中加一列填入系统样品编号（或卡号）再上传。${diag} 常见原因：编号写法与系统不一致（少了前导零如 TH-2026-1，或混入全角横线如 TH—2026—01），或这批样品还没登记进系统。表内「FTA Card No.」与系统现有卡号的对照见下方清单。`,
       });
     }
     return { import_id: id, total_rows: plan.total_rows, identity: plan.identity, mode, matched: plan.matched.map(pubMatch), unmatched: plan.unmatched, country_map: plan.country_map };
+  });
+
+  // 采样信息空白模板下载：内容见 buildSamplingTemplate（service，可直测）
+  fastify.get('/api/fta/sampling-template', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const buffer = buildSamplingTemplate();
+    reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    reply.header('Content-Disposition', 'attachment; filename="sampling-form-template.xlsx"');
+    return reply.send(buffer);
   });
 
   fastify.post('/api/fta/sampling-import/:id/confirm', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {

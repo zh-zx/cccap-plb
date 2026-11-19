@@ -305,3 +305,52 @@ test('采样导入权限：operator 上传/确认 403，登录即可看档案', 
   assert.ok(H);
   assert.equal(get('SELECT COUNT(*) c FROM fta_import').c, 0); // 403 请求未产生档案
 });
+
+test('全角横线/句点兼容：TH—2026—02 等中文输入法形态也能对上系统样品号', () => {
+  assert.equal(normalizeNo('TH—2026—02'), 'TH202602');
+  assert.equal(normalizeNo('TH－2026－03'), 'TH202603');
+  assert.equal(normalizeNo('TH．2026．04'), 'TH202604');
+  assert.equal(normalizeNo('TH＿2026＿04'), 'TH202604');
+  const buf = makeXlsx([
+    formRow({ 'FTA Card No.': 1, 'System Sample No.': 'TH—2026—01' }),
+    formRow({ 'FTA Card No.': 2, 'System Sample No.': 'TH－2026－02' }),
+  ], 'System Sample No.');
+  const { rows } = parseWorkbook(buf);
+  const sampleIndex = new Map([['TH202601', 1], ['TH202602', 2], ['TH202603', 3], ['TH202604', 4]]);
+  const id = detectIdentity(rows, sampleIndex, new Map());
+  assert.equal(id.kind, 'sample');
+  assert.equal(id.column, 'System Sample No.');
+});
+
+test('needs_prep 诊断：422 带最接近候选列命中明细（columns_seen / column_candidates）', async () => {
+  const { app, H } = await setup();
+  // 编号列只有一行对得上（1/2 = 50% < 60% 门槛）→ 不猜，但诊断应指出这列最接近
+  const up = await upload(app, H, [
+    formRow({ 'FTA Card No.': 1, 'System Sample No.': 'TH-2026-01' }),
+    formRow({ 'FTA Card No.': 2, 'System Sample No.': 'XX-9999-99' }),
+  ]);
+  assert.equal(up.statusCode, 422);
+  assert.equal(up.json().needs_prep, true);
+  assert.ok(up.json().columns_seen > 0);
+  const cand = (up.json().column_candidates || []).find((c) => c.column === 'System Sample No.');
+  assert.ok(cand);
+  assert.equal(cand.s_hit, 1);
+  assert.equal(cand.total, 2);
+  await app.close();
+});
+
+test('采样模板下载：端点 200 + xlsx 头；内容可被解析器直接解析，example 示例行自动跳过（total_rows=0）', async () => {
+  const { app, H } = await setup();
+  // inject 会把二进制响应按 UTF-8 字符串处理（zip 字节损坏），故字节校验走 service 生成函数、端点只验状态头
+  const tpl = await app.inject({ url: '/api/fta/sampling-template', headers: H });
+  assert.equal(tpl.statusCode, 200);
+  assert.match(String(tpl.headers['content-type']), /spreadsheetml/);
+  assert.match(String(tpl.headers['content-disposition']), /sampling-form-template/);
+  const { buildSamplingTemplate } = await import('../src/services/fta-sampling-import.js');
+  const { headers, rows } = parseWorkbook(buildSamplingTemplate());
+  assert.equal(headers[0], 'FTA Card No.');
+  assert.equal(headers[headers.length - 1], 'System Sample No.');
+  assert.equal(headers.length, 22); // 21 列 + 系统样品编号列
+  assert.equal(rows.length, 0); // example 示例行自动跳过
+  await app.close();
+});

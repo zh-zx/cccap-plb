@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { FileSpreadsheet, ShieldAlert } from 'lucide-react';
-import { api, getToken } from '../../api';
+import { api, downloadFile, getToken } from '../../api';
 import { EmptyState, SectionCard, toast } from '../../components/ui';
 
 // F2 采样信息表导入：合作方寄回 FTA 卡时随附的《AsiaBlight Sampling Form》（21 列 Excel）。
@@ -102,6 +102,17 @@ export default function SamplingImport() {
             <input type="file" accept=".xlsx,.xls" onChange={onFile} disabled={busy} style={{ marginTop: 4 }} />
             <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>
               表里需要有一列能对上系统：样品编号（TH-2026-01…）或系统卡号；都没有时会提示先做前置处理。
+            </span>
+          </div>
+          <div className="field" style={{ minWidth: 260 }}>
+            <span className="label">没有现成表格？下载空白模板</span>
+            <button className="btn btn-ghost btn-sm" style={{ marginTop: 4 }}
+              title="下载 21 列空白模板（含「System Sample No.」系统样品编号列和示例行）。填好真实数据、删掉示例行后上传。"
+              onClick={async () => { try { await downloadFile('/api/fta/sampling-template'); toast('已下载采样信息模板', 'ok'); } catch (e: any) { toast(e.message || '下载失败', 'danger'); } }}>
+              <FileSpreadsheet size={15} />下载空白模板
+            </button>
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>
+              模板最后加了一列「System Sample No.」：每行填系统样品编号（TH-2026-01…，注意别少前导零、别用中文输入法的全角横线「—」，系统认的是半角「-」）。开头写着 example 的示例行系统会自动跳过，上传前请删掉。
             </span>
           </div>
           <div className="field" style={{ minWidth: 260 }}>

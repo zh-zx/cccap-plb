@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ClipboardList, FlaskConical } from 'lucide-react';
+import { ClipboardList, FlaskConical, History } from 'lucide-react';
 import { api, qs } from '../../api';
 import { EmptyState, Modal, SkeletonLines, toast } from '../../components/ui';
 
@@ -34,6 +34,8 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
   const [editing, setEditing] = useState<any>(null); // 正在编辑的台账行（一条回收流水）
   const [editForm, setEditForm] = useState<any>({});
   const [saving, setSaving] = useState(false);
+  const [adding, setAdding] = useState(false); // 补录历史收样弹层
+  const [addForm, setAddForm] = useState<any>({});
 
   async function load() {
     setLoading(true);
@@ -63,6 +65,46 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
     });
   }
   const ef = (k: string) => (e: any) => setEditForm((s: any) => ({ ...s, [k]: e.target.value }));
+  const af = (k: string) => (e: any) => setAddForm((s: any) => ({ ...s, [k]: e.target.value }));
+
+  function openAdd() {
+    setAddForm({
+      return_date: '', return_year: '', country: '', province: '', sender: '', quantity: '',
+      courier: '', tracking_no: '', note: '', card_no_first: '', card_no_last: '',
+    });
+    setAdding(true);
+  }
+
+  // 补录历史收样：只记一条流水、不分配编号；可选填首末卡号把段内未挂流水的卡挂过来
+  async function submitAdd() {
+    if (!addForm) return;
+    if (!/^\d{4}$/.test(String(addForm.return_year || ''))) { toast('样品年份要填 4 位数字（如 2019）', 'warn'); return; }
+    if (!addForm.country) { toast('请选择来源地区', 'warn'); return; }
+    if (!!String(addForm.card_no_first || '').trim() !== !!String(addForm.card_no_last || '').trim()) { toast('首卡号与末卡号要同时填写（或都留空）', 'warn'); return; }
+    setSaving(true);
+    try {
+      const r = await api<{ linked_cards: number; skipped_cards: number }>('/api/fta/returns', { method: 'POST', body: JSON.stringify({
+        return_date: addForm.return_date || null,
+        return_year: String(addForm.return_year),
+        country: addForm.country,
+        province: addForm.province || null,
+        sender: addForm.sender || null,
+        quantity: Number(addForm.quantity) || 0,
+        courier: addForm.courier || null,
+        tracking_no: addForm.tracking_no || null,
+        note: addForm.note || null,
+        card_no_first: String(addForm.card_no_first || '').trim() || null,
+        card_no_last: String(addForm.card_no_last || '').trim() || null,
+      }) });
+      setAdding(false);
+      const linked = r.linked_cards || 0, skipped = r.skipped_cards || 0;
+      toast(linked > 0 || skipped > 0
+        ? `补录完成：挂接 ${linked} 张卡${skipped ? `，${skipped} 张已挂在其它记录上被跳过` : ''}`
+        : '补录完成', 'ok');
+      load();
+    } catch (e: any) { toast(e.message || '补录失败', 'danger'); }
+    finally { setSaving(false); }
+  }
 
   async function saveEdit() {
     if (!editing) return;
@@ -114,6 +156,10 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
           {loading ? '加载中…' : rows.length >= LIMIT ? `共 ${rows.length}+ 条（仅显示前 ${LIMIT} 条，请用筛选缩小范围）` : `共 ${rows.length} 条`}
         </span>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
+          <button className="btn btn-primary btn-sm" title="补录历史收样：把系统上线之前收到的样品批次记进台账（不分配新编号）"
+            onClick={openAdd}>
+            <History size={16} />补录历史收样
+          </button>
           <button className="btn btn-ghost btn-sm" title="采样信息导入：把 Excel 里的寄主/品种/采样人等补到样品上"
             onClick={() => { location.hash = '#/fta?tab=sampling'; }}>
             <FlaskConical size={16} />去补采样信息
@@ -152,8 +198,10 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
                     <td className="num">{r.return_date || '—'}</td>
                     <td className="num">{r.return_year || '—'}</td>
                     <td className="mono">{r.country || '—'}</td>
-                    <td className="num">{r.card_count ?? 0}</td>
-                    <td className="num">{r.sample_count ?? 0}</td>
+                    <td className="num" title={r.card_count > 0 ? '实际挂到这条记录的卡片数' : '未挂接卡片，按补录时填的卡片数量显示'}>
+                      {(r.card_count ?? 0) > 0 ? r.card_count : (r.quantity || 0)}</td>
+                    <td className="num" title="按每卡样品数折算出的样品总数（未挂卡时不显示）">
+                      {(r.card_count ?? 0) > 0 ? (r.sample_count ?? 0) : '—'}</td>
                     <td className="mono" title={r.card_no_first ? `首卡 ${r.card_no_first} · 末卡 ${r.card_no_last}` : '这条回收没有关联到卡片（散卡回收）'}>
                       {r.card_no_first
                         ? (r.card_no_first === r.card_no_last ? r.card_no_first : `${r.card_no_first} – ${r.card_no_last}`)
@@ -216,6 +264,59 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
             </Field>
           </div>
         )}
+      </Modal>
+
+      {/* 补录历史收样弹层：只记流水不分配编号；可选编号段挂卡 */}
+      <Modal open={adding} onClose={() => setAdding(false)} title="补录历史收样" wide
+        footer={<>
+          <button className="btn btn-ghost" onClick={() => setAdding(false)}>取消</button>
+          <button className="btn btn-primary" onClick={submitAdd} disabled={saving}>{saving ? '保存中…' : '补录'}</button>
+        </>}>
+        <p className="muted" style={{ margin: '0 0 var(--sp-4)', fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>
+          用来把<b>系统上线之前</b>收到的样品批次记进台账：只新增一条收样记录，<b>不会生成新编号</b>。
+          样品本身的信息（寄主、GPS 等）请用「样品管理 → 批量导入样品」按样品编号补录。
+        </p>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-4)' }}>
+          <Field label="收样日期" hint="当时卡片寄到的日期，可后补；留空不影响记录。">
+            <input className="input" type="date" value={addForm.return_date} onChange={af('return_date')} />
+          </Field>
+          <Field label="样品年份" hint="编号里的年份（如 2019 年采的填 2019）。台账按它筛选，必填。">
+            <input className="input" type="number" min={1990} max={2100} value={addForm.return_year} onChange={af('return_year')} />
+          </Field>
+          <Field label="来源地区" hint="样品来自哪个地区（TH=泰国、CN=中国），台账按它筛选。必填。">
+            <select className="select" value={addForm.country} onChange={af('country')}>
+              <option value="">选择…</option>
+              {countries.map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}
+            </select>
+          </Field>
+          <Field label="省份" hint="中国样品填省份名（如 云南）；其他地区可留空。">
+            <input className="input" value={addForm.province} onChange={af('province')} />
+          </Field>
+          <Field label="寄件人" hint="当时是谁寄来的，可留空。">
+            <input className="input" value={addForm.sender} onChange={af('sender')} />
+          </Field>
+          <Field label="卡片数量" hint="这批一共几张卡，只是记录；挂上编号段后台账按实际挂接数显示。">
+            <input className="input" type="number" min={0} value={addForm.quantity} onChange={af('quantity')} />
+          </Field>
+          <Field label="快递公司" hint="选填，可后补。">
+            <select className="select" value={addForm.courier} onChange={af('courier')}>
+              <option value="">选择…</option>
+              {couriers.map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}
+            </select>
+          </Field>
+          <Field label="快递单号" hint="选填，可后补。">
+            <input className="input" value={addForm.tracking_no} onChange={af('tracking_no')} />
+          </Field>
+          <Field label="首卡号" hint="可选。填这批编号段的第一张卡号（如 TH-2019-01）。要与末卡号同时填。">
+            <input className="input" value={addForm.card_no_first} onChange={af('card_no_first')} />
+          </Field>
+          <Field label="末卡号" hint="可选。编号段的最后一张卡号（如 TH-2019-40）。系统把段内还没挂在别的收样记录上的卡挂到这条记录，台账的卡数/样品数/编号段/查看样品随之生效。">
+            <input className="input" value={addForm.card_no_last} onChange={af('card_no_last')} />
+          </Field>
+          <Field label="备注" hint="其他要记住的事（如当年分两次寄到）。">
+            <input className="input" value={addForm.note} onChange={af('note')} />
+          </Field>
+        </div>
       </Modal>
     </div>
   );

@@ -14,9 +14,12 @@ export const PROVINCE_CODE = {
 };
 export const PROVINCE_NAME = Object.fromEntries(Object.entries(PROVINCE_CODE).map(([n, c]) => [c, n]));
 
-// 导入匹配统一走归一化：去 - 空格 _ . 并大写（测序仪/分析师系统常无连字符）；F2/F4 复用
+// 导入匹配统一走归一化：去连字符/空格/下划线/句点并大写（测序仪/分析师系统常无连字符）；F2/F4 复用。
+// 兼容中文输入法的全角横线/破折号/全角句点/全角下划线（TH—2026—02、TH－2026－03 这类手输形态）——
+// 只影响匹配环节，从不用于写库，放宽不会污染数据。
+const NO_STRIP = /[-\s_.．＿－—–‐−]/g;
 export function normalizeNo(s) {
-  return String(s ?? '').replace(/[-\s_.]/g, '').toUpperCase();
+  return String(s ?? '').replace(NO_STRIP, '').toUpperCase();
 }
 
 // 解析样品号 → { cc, year, prov?(仅CN), serial }；不匹配返回 null

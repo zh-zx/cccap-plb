@@ -106,7 +106,13 @@ export function detectIdentity(rows, sampleIndex, cardIndex) {
   if (sample) return { kind: 'sample', ...sample };
   const card = pick('card');
   if (card) return { kind: 'card', ...card };
-  return { kind: 'none' };
+  // 诊断：没认出身份列时，带回「最接近的候选列」（按最大命中率排序），让报错说清差在哪
+  const candidates = [...cols.entries()]
+    .map(([column, st]) => ({ column, total: st.total, s_hit: st.sHit, c_hit: st.cHit, ratio: Math.max(st.sHit, st.cHit) / st.total }))
+    .filter((c) => c.total > 0 && c.ratio > 0)
+    .sort((a, b) => b.ratio - a.ratio || b.total - a.total)
+    .slice(0, 3);
+  return { kind: 'none', columns_seen: cols.size, candidates };
 }
 
 // Country → 字典 country 组 code：先精确比对；3 位字母取前 2 位再比（BTN→BT、THA→TH）；
@@ -223,7 +229,8 @@ export function analyzeSampling(buffer, { mode = 'fill_blank' } = {}) {
     }
     const yearMode = modeOf(rows.map(r => String(r.cells['Collection year'] ?? '').trim()));
     const ccMode = modeOf(rows.map(r => normalizeCountry(r.cells['Country'], dictCodes, countryMap, countryUnknown)));
-    needs_prep = { form_card_nos: formCardNos, system_cards: lookupSystemCards(yearMode, ccMode), year_mode: yearMode || null, country_mode: ccMode || null };
+    needs_prep = { form_card_nos: formCardNos, system_cards: lookupSystemCards(yearMode, ccMode), year_mode: yearMode || null, country_mode: ccMode || null,
+      columns_seen: identity.columns_seen ?? 0, column_candidates: identity.candidates || [] };
   }
 
   return { headers, total_rows: rows.length, identity, mode, matched, unmatched, country_map: countryMap, country_unknown: countryUnknown, needs_prep };
@@ -270,6 +277,17 @@ export function applyPlan(h, plan, mode) {
     for (const c of skippedNow) if (!item.skipped_existing.includes(c)) item.skipped_existing.push(c);
   }
   return { updated, items: [...bySample.values()] };
+}
+
+// 采样信息空白模板：AsiaBlight 21 列 + 末尾「System Sample No.」列；example 开头的示例行 parseWorkbook 自动跳过。
+// 生成放 service 便于测试直测（fastify inject 会把二进制响应按 UTF-8 字符串处理，测试没法走端点拿原始 zip）。
+export function buildSamplingTemplate() {
+  const headers = [...FORM_COLUMNS, 'System Sample No.'];
+  const example = (card, sys) => ['example', '张三', 'name@example.org', 'tuber', '2026', '3', '15', '李四', '某研究所', 'potato', 'Désirée', '开花期', 'THA', '清迈府', '清迈近郊', '18.79', '98.98', '310', '大田', `${card}（示例，请整行删除后填真实数据）`, 'none', sys];
+  const ws = XLSX.utils.aoa_to_sheet([headers, example('TT-001', 'TH-2026-01'), example('TT-002', 'TH-2026-02')]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'Sampling Form');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }
 
 // 确认路由的完整流程：按档案文件重新分析（不依赖预览时点状态）→ 事务写入。返回更新明细。

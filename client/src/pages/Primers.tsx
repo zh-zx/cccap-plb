@@ -160,7 +160,7 @@ export default function Primers() {
     setEditingPair(p); await ensureOptions();
   };
   const ensureOptions = async () => {
-    if (primerOptions.length) return;
+    // 每次打开弹层都重拉：新建/编辑引物后下拉要能看到最新数据（不能只拉一次）
     try { const r = await api(`/api/primers${qs({ page: 1, size: 500 })}`); setPrimerOptions(r.rows || []); } catch {}
   };
   const savePair = async () => {

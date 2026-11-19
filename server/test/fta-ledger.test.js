@@ -214,6 +214,40 @@ test('PUT returns：admin/editor 可改 + 审计、operator 403、白名单外�
   await app.close();
 });
 
+test('POST returns：手动补录历史收样（不分配编号）+ 编号段挂卡（未挂的挂上、已挂的跳过）+ 校验负例', async () => {
+  const { app, H } = await boot();
+  // 既有卡：两张未挂流水、一张已挂在别的流水上
+  mkCard('BX-2019-01', null, '2019');
+  mkCard('BX-2019-02', null, '2019');
+  mkCard('BX-2019-03', mkReturn({ return_year: '2019', country: 'TH' }), '2019');
+  const add = await app.inject({ method: 'POST', url: '/api/fta/returns', headers: H, payload: {
+    return_year: '2019', country: 'TH', return_date: '2019-08-01', sender: '老张', quantity: 40,
+    courier: 'dhl', tracking_no: 'H9', note: '历史补录', card_no_first: 'BX-2019-01', card_no_last: 'BX-2019-03',
+  } });
+  assert.equal(add.statusCode, 200);
+  const { id, linked_cards, skipped_cards } = add.json();
+  assert.equal(linked_cards, 2);   // 未挂的 01/02 挂上
+  assert.equal(skipped_cards, 1);  // 已挂的 03 跳过
+  // 台账聚合真实生效：卡数 2、编号段取挂上的首末卡号；按备注 q 能搜到
+  const row = (await app.inject({ url: '/api/fta/ledger', headers: H })).json().rows.find((r) => r.id === id);
+  assert.equal(row.return_year, '2019');
+  assert.equal(row.card_count, 2);
+  assert.equal(row.card_no_first, 'BX-2019-01');
+  assert.equal(row.card_no_last, 'BX-2019-02');
+  assert.equal((await app.inject({ url: `/api/fta/ledger?q=${enc('历史补录')}`, headers: H })).json().rows[0].id, id);
+  // 样品/卡未被改动：没有新建样品（补录不建样）
+  assert.equal(get("SELECT COUNT(*) c FROM fta_sample WHERE sample_no LIKE 'BX-%'").c, 0);
+  // 校验负例：年份非 4 位 / 缺地区 / 只填一个卡号 / 首卡号大于末卡号
+  assert.equal((await app.inject({ method: 'POST', url: '/api/fta/returns', headers: H, payload: { return_year: '19', country: 'TH' } })).statusCode, 400);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/fta/returns', headers: H, payload: { return_year: '2019' } })).statusCode, 400);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/fta/returns', headers: H, payload: { return_year: '2019', country: 'TH', card_no_first: 'A' } })).statusCode, 400);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/fta/returns', headers: H, payload: { return_year: '2019', country: 'TH', card_no_first: 'Z', card_no_last: 'A' } })).statusCode, 400);
+  // viewer 只读 403
+  const viewerToken = await makeUserAndToken(app, { username: 'ret-viewer', password: 'viewer123', role: 'viewer' });
+  assert.equal((await app.inject({ method: 'POST', url: '/api/fta/returns', headers: { authorization: `Bearer ${viewerToken}`, 'content-type': 'application/json' }, payload: { return_year: '2019', country: 'TH' } })).statusCode, 403);
+  await app.close();
+});
+
 test('domain：新建默认 isolate、显式 fta_dna、子级强制继承、跨域 400、PATCH 不可改 domain、?domain= 过滤', async () => {
   const { app, H } = await boot();
   // 默认 isolate
