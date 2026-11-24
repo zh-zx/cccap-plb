@@ -7,10 +7,12 @@ import { localToday, fmtDateTime } from '../../time';
 // 巡检类别中文标签（与 operator/Inspection 的 CATEGORIES 保持一致）
 const CAT_LABEL: Record<string, string> = { activate: '活化检查', plate: '转板检查', tube: '冻存管检查' };
 
-const emptyIso: any = { isolate_no:'', isolation_year:'', country:'', region:'', host:'', source_sample_id:'', note:'' };
+const emptyIso: any = { isolate_no:'', isolation_year:'', country:'', region:'', host:'', source_sample_id:'', source_org:'', note:'' };
 const emptySc: any = { operator:'', activation_date:'', result:'成功', medium:'water', return_date:'', note:'', new_tube:{ storage_node_id:'', medium:'water', filled_date:'' } };
 const VIEWS = [['list', '列表'], ['card', '卡片']] as const;
 const SC_KIND_LABEL: Record<string, string> = { plate: '转平板', tube: '转冻存管' };
+// 批量编辑可选字段的中文名（弹层提示用）
+const BATCH_LABEL: Record<string, string> = { country:'地区', host:'寄主', region:'省/州', isolation_year:'分离年份', source_org:'来源院所', note:'备注' };
 
 function DuePill({ due }: { due: any }) {
   if (!due || !due.due_date) return <span className="muted">—</span>;
@@ -43,7 +45,7 @@ export default function Isolates() {
   useEffect(()=>{ (async()=>{ const [c,h,m,sr]=await Promise.all([api('/api/dict?group=country'),api('/api/dict?group=host'),api('/api/dict?group=medium'),api('/api/dict?group=subculture_result')]); setDict({country:c.items,host:h.items,medium:m.items,sr:sr.items}); })(); },[]);
   async function openIso(iso:any){ const d=await api(`/api/isolates/${iso.id}`); setDetail(d); setSel(iso); setEditMode(false); setSmpQuery(''); setSmpMatches([]); setSrcLabel(''); if(d.isolate.source_sample_id){ try{ const s=await api(`/api/fta/samples/${d.isolate.source_sample_id}`); setSrcLabel(s.sample_no||''); }catch{ setSrcLabel(''); } } }
   // ── 菌株可编辑（分离年份/国别/地区/寄主/备注）──
-  function startEdit(){ const i=detail.isolate; setEditForm({ isolation_year:i.isolation_year||'', country:i.country||'', region:i.region||'', host:i.host||'', note:i.note||'' }); setEditMode(true); }
+  function startEdit(){ const i=detail.isolate; setEditForm({ isolation_year:i.isolation_year||'', country:i.country||'', region:i.region||'', host:i.host||'', source_org:i.source_org||'', note:i.note||'' }); setEditMode(true); }
   function cancelEdit(){ setEditMode(false); }
   const ei=(k:string)=>(e:any)=>setEditForm((s:any)=>({...s,[k]:e.target.value}));
   async function saveEdit(){
@@ -136,7 +138,7 @@ export default function Isolates() {
               style={{font:'inherit',fontSize:'var(--fs-sm)',cursor:'pointer',padding:'5px 14px',border:'none',background:on?'var(--accent)':'transparent',color:on?'var(--accent-contrast)':'var(--text-dim)'}}>{label}</button>;
           })}
         </div>
-        <input className="input" style={{width:240}} placeholder="搜索 菌株号/地区" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
+        <input className="input" style={{width:240}} placeholder="搜索 菌株号/地区/来源院所" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
         <select className="select" style={{width:140}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">地区 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
         <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
         <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配菌株（Excel）" onClick={exportXlsx}><Download size={16}/>导出</button>
@@ -147,16 +149,16 @@ export default function Isolates() {
       </div>
       {view==='list' && <>
       <div className="card" style={{overflow:'auto'}}>
-        <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th className="num">分离年</th><th>地区</th><th>省/州</th><th>寄主</th><th className="num">最近活化</th><th>到期</th></tr></thead>
+        <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th className="num">分离年</th><th>地区</th><th>省/州</th><th>寄主</th><th>来源院所</th><th className="num">最近活化</th><th>到期</th></tr></thead>
         <tbody>{rows.map(iso=>(
           <tr key={iso.id} style={{cursor:'pointer'}} onClick={()=>openIso(iso)}>
             <td onClick={e=>e.stopPropagation()}><input type="checkbox" checked={selected.has(iso.id)} onChange={()=>toggleSel(iso.id)}/></td>
             <td className="mono" style={{fontWeight:600}}>{iso.isolate_no}</td>
             <td className="num">{iso.isolation_year||'—'}</td><td className="mono">{iso.country||'—'}</td>
-            <td>{iso.region||'—'}</td><td>{iso.host||'—'}</td><td className="num">{iso.last_activation_date||'—'}</td>
+            <td>{iso.region||'—'}</td><td>{iso.host||'—'}</td><td>{iso.source_org||'—'}</td><td className="num">{iso.last_activation_date||'—'}</td>
             <td><span className="muted" style={{fontSize:'var(--fs-xs)'}}>打开详情查看到期</span></td>
           </tr> ))}
-        {rows.length===0 && <tr><td colSpan={8}><EmptyState icon={<Microscope size={20}/>} title="还没有菌株" hint="点“+ 新菌株”录入，或从 Excel 批量导入"/></td></tr>}</tbody></table>
+        {rows.length===0 && <tr><td colSpan={9}><EmptyState icon={<Microscope size={20}/>} title="还没有菌株" hint="点“+ 新菌株”录入，或从 Excel 批量导入"/></td></tr>}</tbody></table>
       </div>
       <Pagination page={page} size={size} total={total} onPage={setPage}/>
       </>}
@@ -170,6 +172,7 @@ export default function Isolates() {
                 <div><span className="muted">分离年</span> <span className="num">{iso.isolation_year||'—'}</span></div>
                 <div><span className="muted">最近活化</span> <span className="num">{iso.last_activation_date||'—'}</span></div>
                 <div><span className="muted">省/州</span> {iso.region||'—'} · <span className="muted">寄主</span> {iso.host||'—'}</div>
+                <div><span className="muted">来源院所</span> {iso.source_org||'—'}</div>
               </div>
             </div>
           ))}
@@ -185,7 +188,8 @@ export default function Isolates() {
           <div className="field"><span className="label">地区</span><select className="select" value={add.country} onChange={ai('country')}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
           <div className="field"><span className="label">省/州</span><input className="input" value={add.region} onChange={ai('region')}/></div>
           <div className="field"><span className="label">寄主</span><select className="select" value={add.host} onChange={ai('host')}><option value="">选择…</option>{(dict.host||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
-          <div className="field"><span className="label">来源样品号(可选)</span><input className="input mono" value={add.source_sample_id} onChange={ai('source_sample_id')}/></div>
+          <div className="field"><span className="label" title="这个菌株是从哪家单位要来的，如：中国农业科学院。留空也可以。">来源院所</span><input className="input" value={add.source_org} onChange={ai('source_org')} placeholder="如 中国农业科学院"/></div>
+          <div className="field"><span className="label" title="样品管理里登记的 FTA 样品编号。这个菌株从哪个样品分离出来就填哪个；不知道就留空。">来源样品号(可选)</span><input className="input mono" value={add.source_sample_id} onChange={ai('source_sample_id')}/></div>
           <div style={{gridColumn:'1/-1'}} className="field"><span className="label">备注</span><input className="input" value={add.note} onChange={ai('note')}/></div>
         </div>
       </Modal>
@@ -200,6 +204,7 @@ export default function Isolates() {
                 <div className="field"><span className="label">地区</span><select className="select" value={editForm.country} onChange={ei('country')}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
                 <div className="field"><span className="label">省/州</span><input className="input" value={editForm.region} onChange={ei('region')}/></div>
                 <div className="field"><span className="label">寄主</span><select className="select" value={editForm.host} onChange={ei('host')}><option value="">选择…</option>{(dict.host||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
+                <div className="field"><span className="label" title="这个菌株是从哪家单位要来的，如：中国农业科学院。">来源院所</span><input className="input" value={editForm.source_org} onChange={ei('source_org')}/></div>
                 <div style={{gridColumn:'1/-1'}} className="field"><span className="label">备注</span><input className="input" value={editForm.note} onChange={ei('note')}/></div>
               </div>
               <div style={{display:'flex',gap:8,justifyContent:'flex-end',marginTop:'var(--sp-3)'}}>
@@ -218,35 +223,13 @@ export default function Isolates() {
               <div><div className="label">最近活化</div><div className="num" style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.last_activation_date||'—'}</div></div>
               <div><div className="label">分离年份 / 国别</div><div className="num" style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.isolation_year||'—'} · {detail.isolate.country||'—'}</div></div>
               <div><div className="label">省/州 · 寄主</div><div style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.region||'—'} · {detail.isolate.host||'—'}</div></div>
+              <div><div className="label" title="这个菌株是从哪家单位要来的">来源院所</div><div style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.source_org||'—'}</div></div>
             </div>
             {detail.isolate.note && (
               <div style={{marginTop:'var(--sp-4)',paddingTop:'var(--sp-3)',borderTop:'1px solid var(--border)',fontSize:'var(--fs-sm)'}}>{detail.isolate.note}</div>
             )}
           </div>
           )}
-          <div style={{marginBottom:'var(--sp-4)'}}>
-            <div className="eyebrow" style={{marginBottom:'var(--sp-2)'}}>关联</div>
-            <div className="field">
-              <span className="label">来源样品（可选）</span>
-            {detail.isolate.source_sample_id && (
-              <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:6}}>
-                <span className="pill mono">{srcLabel||`${String(detail.isolate.source_sample_id).slice(0,8)}…`}</span>
-                <button type="button" className="btn btn-ghost btn-sm" onClick={()=>pickSource('','')}>清除</button>
-              </div>
-            )}
-            <input className="input" placeholder="搜索样品号…" value={smpQuery} onChange={e=>setSmpQuery(e.target.value)}/>
-            {smpMatches.length>0 && (
-              <div className="card" style={{marginTop:4,maxHeight:180,overflow:'auto'}}>
-                {smpMatches.map((m:any)=>(
-                  <div key={m.id} style={{padding:'6px 10px',cursor:'pointer',fontSize:'var(--fs-sm)'}} onClick={()=>pickSource(m.id,m.sample_no)}>
-                    <span className="mono">{m.sample_no}</span>{m.host && <span className="muted"> · {m.host}</span>}
-                  </div>
-                ))}
-              </div>
-            )}
-            {!smpBusy && smpQuery.trim() && smpMatches.length===0 && <span className="muted" style={{fontSize:'var(--fs-xs)',marginTop:4}}>无匹配样品</span>}
-            </div>
-          </div>
           <SectionCard eyebrow="存储" title={`冻存管（${detail.tubes.length}）`} bleed>
             {detail.tubes.length === 0 ? (
               <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="尚无冻存管" hint="登记传代并转回冻存管后会出现在这里" /></div>
@@ -290,6 +273,29 @@ export default function Isolates() {
             )}
           </SectionCard>
           </div>
+          <div style={{marginTop:'var(--sp-4)'}}>
+            <div className="eyebrow" style={{marginBottom:'var(--sp-2)'}}>来源样品</div>
+            <div className="muted" style={{fontSize:'var(--fs-xs)',marginBottom:'var(--sp-2)'}}>说明这个菌株是从哪张 FTA 卡上的哪个样品分离出来的，下面搜索的是「样品管理」里登记的样品编号（也支持按品种、采样人搜索）；不知道或不填不影响使用。</div>
+            <div className="field">
+            {detail.isolate.source_sample_id && (
+              <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:6}}>
+                <span className="pill mono">{srcLabel||`${String(detail.isolate.source_sample_id).slice(0,8)}…`}</span>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={()=>pickSource('','')}>清除</button>
+              </div>
+            )}
+            <input className="input" placeholder="搜索样品编号 / 品种 / 采样人…" value={smpQuery} onChange={e=>setSmpQuery(e.target.value)}/>
+            {smpMatches.length>0 && (
+              <div className="card" style={{marginTop:4,maxHeight:180,overflow:'auto'}}>
+                {smpMatches.map((m:any)=>(
+                  <div key={m.id} style={{padding:'6px 10px',cursor:'pointer',fontSize:'var(--fs-sm)'}} onClick={()=>pickSource(m.id,m.sample_no)}>
+                    <span className="mono">{m.sample_no}</span>{m.host && <span className="muted"> · {m.host}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+            {!smpBusy && smpQuery.trim() && smpMatches.length===0 && <span className="muted" style={{fontSize:'var(--fs-xs)',marginTop:4}}>无匹配样品</span>}
+            </div>
+          </div>
         </>)}
       </Drawer>
 
@@ -315,6 +321,8 @@ export default function Isolates() {
               <option value="host">寄主</option>
               <option value="region">省/州</option>
               <option value="isolation_year">分离年份</option>
+              <option value="source_org">来源院所</option>
+              <option value="note">备注</option>
             </select>
           </div>
           <div className="field"><span className="label">值</span>
@@ -323,10 +331,13 @@ export default function Isolates() {
             ) : batchField==='host' ? (
               <select className="select" value={batchValue} onChange={e=>setBatchValue(e.target.value)}><option value="">选择…</option>{(dict.host||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
             ) : (
-              <input className="input" value={batchValue} onChange={e=>setBatchValue(e.target.value)} placeholder={batchField==='isolation_year'?'如 2023':'省/州名称'}/>
+              <input className="input" value={batchValue} onChange={e=>setBatchValue(e.target.value)} placeholder={batchField==='isolation_year'?'如 2023':batchField==='source_org'?'如 中国农业科学院':batchField==='note'?'备注内容':'省/州名称'}/>
             )}
           </div>
-          <div className="muted" style={{fontSize:'var(--fs-xs)'}}>将把所选 {selected.size} 条菌株的该字段统一改为上面的值。</div>
+          <div className="muted" style={{fontSize:'var(--fs-xs)'}}>
+            将把所选 {selected.size} 条菌株的「{BATCH_LABEL[batchField]}」统一改为上面的值；留空 = 清空该字段。
+            {batchField==='note' && ' 注意：备注会被替换成同一个内容，各菌株原有的备注将被覆盖。'}
+          </div>
         </div>
       </Modal>
 

@@ -12,7 +12,7 @@ export default async function isolatesRoutes(fastify) {
   fastify.get('/api/isolates', { preHandler: [authMiddleware] }, async (req) => {
     const { q, country, limit = 50, offset = 0 } = req.query;
     const conds = [], params = [];
-    if (q) { conds.push('(isolate_no LIKE ? OR region LIKE ?)'); params.push(like(q), like(q)); }
+    if (q) { conds.push('(isolate_no LIKE ? OR region LIKE ? OR source_org LIKE ?)'); params.push(like(q), like(q), like(q)); }
     if (country) { conds.push('country=?'); params.push(country); }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
     return { rows: all(`SELECT * FROM isolate ${where} ORDER BY isolate_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]),
@@ -46,12 +46,12 @@ export default async function isolatesRoutes(fastify) {
   });
   fastify.post('/api/isolates', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const d = req.body; const id = uuid();
-    run('INSERT INTO isolate (id,isolate_no,isolation_year,country,region,host,source_sample_id,note,last_activation_date,created_by) VALUES (?,?,?,?,?,?,?,?,?,?)',
-      [id, d.isolate_no, d.isolation_year || null, d.country || null, d.region || null, d.host || null, d.source_sample_id || null, d.note || null, d.last_activation_date || null, req.user.id]);
+    run('INSERT INTO isolate (id,isolate_no,isolation_year,country,region,host,source_sample_id,source_org,note,last_activation_date,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      [id, d.isolate_no, d.isolation_year || null, d.country || null, d.region || null, d.host || null, d.source_sample_id || null, d.source_org || null, d.note || null, d.last_activation_date || null, req.user.id]);
     return { id };
   });
   fastify.patch('/api/isolates/:id', { preHandler: [authMiddleware, canEdit] }, async (req) => {
-    const body = req.body; const cols = Object.keys(body).filter(k => ['isolation_year','country','region','host','source_sample_id','note','last_activation_date'].includes(k));
+    const body = req.body; const cols = Object.keys(body).filter(k => ['isolation_year','country','region','host','source_sample_id','source_org','note','last_activation_date'].includes(k));
     if (cols.length) run(`UPDATE isolate SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
     return { isolate: get('SELECT * FROM isolate WHERE id=?', [req.params.id]) };
   });
@@ -59,7 +59,7 @@ export default async function isolatesRoutes(fastify) {
   fastify.post('/api/isolates/batch', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(x => typeof x === 'string' && x) : [];
     const patch = req.body?.patch || {};
-    const fields = ['isolation_year','country','region','host'].filter(k => k in patch);
+    const fields = ['isolation_year','country','region','host','source_org','note'].filter(k => k in patch);
     if (!ids.length || !fields.length) return { updated: 0 };
     const setSql = `UPDATE isolate SET ${fields.map(f => `${f}=?`).join(',')} WHERE id=?`;
     let updated = 0;

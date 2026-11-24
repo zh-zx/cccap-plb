@@ -21,7 +21,7 @@ function sampleWhere(query) {
 function isolateWhere(query) {
   const { q, country } = query;
   const conds = [], params = [];
-  if (q) { conds.push('(isolate_no LIKE ? OR region LIKE ?)'); params.push(like(q), like(q)); }
+  if (q) { conds.push('(isolate_no LIKE ? OR region LIKE ? OR source_org LIKE ?)'); params.push(like(q), like(q), like(q)); }
   if (country) { conds.push('country=?'); params.push(country); }
   return { where: conds.length ? 'WHERE ' + conds.join(' AND ') : '', params };
 }
@@ -41,7 +41,7 @@ function sendXlsx(reply, data, header, sheetName, filePrefix) {
 }
 
 const SAMPLE_COLS = ['样品编号', '地区', '省份', '寄主', '品种', '采样人', '采集年', '采集月', '采集日', '邻近城镇', '经度', '纬度', '基因型', '结果状态', '提取状态', 'DNA保存', 'PCR状态', '测序状态', '测序日期'];
-const ISOLATE_COLS = ['菌株号', '分离年份', '地区', '省/州', '寄主', '最近活化日期', '备注'];
+const ISOLATE_COLS = ['菌株号', '分离年份', '地区', '省/州', '寄主', '来源院所', '最近活化日期', '备注'];
 
 export default async function exportRoutes(fastify) {
   fastify.get('/api/export/samples', { preHandler: [authMiddleware] }, async (req, reply) => {
@@ -61,7 +61,7 @@ export default async function exportRoutes(fastify) {
     const rows = all(`SELECT * FROM isolate ${where} ORDER BY isolate_no LIMIT ?`, [...params, MAX_EXPORT]);
     const data = rows.map(r => ({
       '菌株号': r.isolate_no, '分离年份': r.isolation_year, '地区': r.country, '省/州': r.region, '寄主': r.host,
-      '最近活化日期': r.last_activation_date, '备注': r.note,
+      '来源院所': r.source_org, '最近活化日期': r.last_activation_date, '备注': r.note,
     }));
     return sendXlsx(reply, data, ISOLATE_COLS, '菌株', 'isolates');
   });

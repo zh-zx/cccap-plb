@@ -82,14 +82,23 @@ test('菌株批量编辑：白名单字段按 id 批量更新；viewer 403', asy
   const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(isoRoutes); });
   const tok = await makeUserAndToken(app);
   const H = { authorization: `Bearer ${tok}`, 'content-type': 'application/json' };
-  const a = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'B-01', country: 'CN' } })).json();
+  const a = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'B-01', country: 'CN', source_org: '中国农科院' } })).json();
   const b = (await app.inject({ method: 'POST', url: '/api/isolates', headers: H, payload: { isolate_no: 'B-02', country: 'CN' } })).json();
-  const r = (await app.inject({ method: 'POST', url: '/api/isolates/batch', headers: H, payload: { ids: [a.id, b.id], patch: { country: 'JP', note: 'ignored' } } })).json();
+  const r = (await app.inject({ method: 'POST', url: '/api/isolates/batch', headers: H, payload: { ids: [a.id, b.id], patch: { country: 'JP', note: '共同备注', source_org: '云南农业大学', isolate_no: 'HACK' } } })).json();
   assert.equal(r.updated, 2);
   const ga = (await app.inject({ url: `/api/isolates/${a.id}`, headers: H })).json();
   const gb = (await app.inject({ url: `/api/isolates/${b.id}`, headers: H })).json();
   assert.equal(ga.isolate.country, 'JP'); assert.equal(gb.isolate.country, 'JP');
-  assert.equal(ga.isolate.note, null);   // note 不在白名单，未被修改
+  assert.equal(ga.isolate.note, '共同备注');            // note 已进白名单，可批量覆盖
+  assert.equal(gb.isolate.note, '共同备注');
+  assert.equal(ga.isolate.source_org, '云南农业大学');  // source_org 可批量编辑
+  assert.equal(ga.isolate.isolate_no, 'B-01');          // isolate_no 不在白名单，未被修改
+  // 搜索命中 source_org（来源院所筛选）。注意：「农大」不是「云南农业大学」的连续子串，须用真实子串
+  const bySrc = (await app.inject({ url: '/api/isolates?q=' + encodeURIComponent('大学'), headers: H })).json();
+  assert.equal(bySrc.total, 2);
+  assert.ok(bySrc.rows.every(x => x.source_org === '云南农业大学'));
+  const byNone = (await app.inject({ url: '/api/isolates?q=' + encodeURIComponent('农科院'), headers: H })).json();
+  assert.equal(byNone.total, 0);                        // 「农科院」是 a 旧值「中国农科院」的子串 → 已被批量覆盖
   // 只读角色 → 403
   const vtok = await makeUserAndToken(app, { username: 'viewer1', role: 'viewer' });
   const rv = await app.inject({ method: 'POST', url: '/api/isolates/batch', headers: { authorization: `Bearer ${vtok}`, 'content-type': 'application/json' }, payload: { ids: [a.id], patch: { country: 'US' } } });

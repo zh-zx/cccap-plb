@@ -103,7 +103,7 @@ export function runMigrations() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS isolate (
       id TEXT PRIMARY KEY, isolate_no TEXT UNIQUE, isolation_year TEXT, country TEXT, region TEXT,
-      host TEXT, source_sample_id TEXT, note TEXT, last_activation_date TEXT,
+      host TEXT, source_sample_id TEXT, source_org TEXT, note TEXT, last_activation_date TEXT,
       created_by TEXT, created_at TEXT DEFAULT (datetime('now'))
     );
     CREATE TABLE IF NOT EXISTS tube (
@@ -122,6 +122,8 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_tube_isolate ON tube(isolate_id);
     CREATE INDEX IF NOT EXISTS idx_sc_isolate ON subculture_event(isolate_id);
   `);
+  // 来源院所（获取来源单位，如科研院所）：存量库幂等补列（新库建表已含）
+  try { db.exec('ALTER TABLE isolate ADD COLUMN source_org TEXT'); } catch (e) { /* 已存在 */ }
   // 阶段N（操作员工作流）：工作记录 / 巡检 / 阈值规则
   db.exec(`
     CREATE TABLE IF NOT EXISTS work_record (

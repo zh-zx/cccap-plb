@@ -10,6 +10,7 @@ const FIELDS = {
   country: '地区',
   region: '省/州',
   host: '寄主',
+  source_org: '来源院所',
   last_activation_date: '最近活化日期',
   note: '备注',
 };

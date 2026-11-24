@@ -6,6 +6,22 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev"],
       "port": 5173
+    },
+    {
+      "name": "plb-client-attach",
+      "url": "http://localhost:5173"
+    },
+    {
+      "name": "plb-client-attach-5174",
+      "url": "http://localhost:5174"
+    },
+    {
+      "name": "plb-http-7801",
+      "url": "http://localhost:7801"
+    },
+    {
+      "name": "plb-prod-8443",
+      "url": "https://localhost:8443"
     }
   ]
 }
