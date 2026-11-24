@@ -9,3 +9,13 @@ print-agent/node_modules/
 print-agent/dist/
 *.log
 print-agent/agent-id.txt
+# 真实打印代理配置含 agent_token 共享密钥——只提交 example 模板，真配置永不入库
+print-agent/agent.json
+# 数据库与密钥双保险：除目录规则外再按扩展名兜底
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.jwt-secret
+.env
