@@ -81,6 +81,10 @@ test('巡检：登记开放异常 → 查询 → 解决', async () => {
 
   const open = (await app.inject({ url: '/api/inspections?status=open', headers: O })).json();
   assert.ok(open.rows.some((x) => x.isolate_no === 'PI-B01'));
+  // inspect_date 必须是本地“今天”（此前用 UTC 日期，北京时间 0–8 点会落到昨天）
+  const dNow = new Date();
+  const expToday = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, '0')}-${String(dNow.getDate()).padStart(2, '0')}`;
+  assert.equal(open.rows.find((x) => x.isolate_no === 'PI-B01').inspect_date, expToday);
 
   assert.equal((await app.inject({ method: 'PATCH', url: `/api/inspections/${id}/resolve`, headers: { authorization: O.authorization } })).statusCode, 200);
   const resolved = (await app.inject({ url: '/api/inspections?status=resolved', headers: O })).json();
@@ -91,6 +95,54 @@ test('巡检：登记开放异常 → 查询 → 解决', async () => {
     payload: { category: 'plate', isolate_code: 'PI-B01', issue: 'zzz' } })).statusCode, 400);
   assert.equal((await app.inject({ method: 'POST', url: '/api/inspections', headers: O,
     payload: { category: 'plate', isolate_code: 'PI-NONE', issue: 'contaminated' } })).statusCode, 404);
+  await app.close();
+});
+
+test('巡检批量上报：混合成功/未找到、去重、非法参数与角色限制', async () => {
+  const { app, A, O } = await setup();
+  const viewer = await makeUserAndToken(app, { username: 'vw', password: 'p', role: 'viewer' });
+  const V = { authorization: `Bearer ${viewer}` };
+  await app.inject({ method: 'POST', url: '/api/isolates', headers: A, payload: { isolate_no: 'PI-E01' } });
+  await app.inject({ method: 'POST', url: '/api/isolates', headers: A, payload: { isolate_no: 'PI-E02' } });
+
+  // 混合批：2 个真实编号 + 1 个不存在 + 1 个重复（自动去重）
+  const r = await app.inject({ method: 'POST', url: '/api/inspections/batch', headers: O,
+    payload: { category: 'plate', issue: 'nolabel', note: '批量补录',
+      items: ['PI-E01', 'PI-E02', 'PI-NONE', 'PI-E01'] } });
+  assert.equal(r.statusCode, 200);
+  const body = r.json();
+  assert.equal(body.inserted, 2, '未找到的编号不阻断，仅插入 2 条');
+  const ok1 = body.results.find((x) => x.code === 'PI-E01');
+  assert.equal(ok1.ok, true);
+  assert.equal(ok1.isolate_no, 'PI-E01');
+  assert.equal(body.results.find((x) => x.code === 'PI-NONE').error, '未找到菌株');
+
+  // 落库核对：open 列表应有 2 条 nolabel 异常，操作人为 operator
+  const open = (await app.inject({ url: '/api/inspections?status=open', headers: O })).json();
+  const nolabel = open.rows.filter((x) => x.issue === 'nolabel');
+  assert.equal(nolabel.length, 2);
+  assert.ok(nolabel.every((x) => x.note === '批量补录' && x.status === 'open'));
+
+  // 菌株详情应带出巡检记录（未解决在前，issue_zh 由字典联查）
+  const e01 = (await app.inject({ url: '/api/isolates', headers: A, params: {} })).json().rows.find((x) => x.isolate_no === 'PI-E01');
+  const det = (await app.inject({ url: `/api/isolates/${e01.id}`, headers: A })).json();
+  assert.equal(det.inspections.length, 1);
+  assert.equal(det.inspections[0].issue_zh, '编号缺失');
+  assert.equal(det.inspections[0].status, 'open');
+
+  // 非法参数：issue 不在字典 / category 非法 / 空 items / 超 200 → 400
+  assert.equal((await app.inject({ method: 'POST', url: '/api/inspections/batch', headers: O,
+    payload: { category: 'plate', issue: 'zzz', items: ['PI-E01'] } })).statusCode, 400);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/inspections/batch', headers: O,
+    payload: { category: 'nope', issue: 'nolabel', items: ['PI-E01'] } })).statusCode, 400);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/inspections/batch', headers: O,
+    payload: { category: 'plate', issue: 'nolabel', items: [] } })).statusCode, 400);
+  assert.equal((await app.inject({ method: 'POST', url: '/api/inspections/batch', headers: O,
+    payload: { category: 'plate', issue: 'nolabel', items: Array(201).fill('PI-E01') } })).statusCode, 400);
+
+  // viewer 无上报权限 → 403
+  assert.equal((await app.inject({ method: 'POST', url: '/api/inspections/batch', headers: V,
+    payload: { category: 'plate', issue: 'nolabel', items: ['PI-E01'] } })).statusCode, 403);
   await app.close();
 });
 

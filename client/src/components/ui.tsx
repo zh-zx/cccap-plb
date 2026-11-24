@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
 
 export const RESULT_TONE: Record<string, string> = { '成功': 'ok', 'Failed': 'danger', '存疑': 'warn', '对照': 'warn', '未结果': '' };
@@ -39,7 +40,9 @@ export function SkeletonLines({ rows = 4 }: { rows?: number }) {
 
 export function Modal({ open, onClose, title, children, footer, wide }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
   if (!open) return null;
-  return (
+  // Portal 到 body：.shell 的 fade-up 动画（fill-mode both）会给 fixed 后代当包含块，
+  // 遮罩会被困在页面容器里盖不满视口（半黑半亮）；挂到 body 彻底摆脱祖先影响。
+  return createPortal(
     <div onClick={onClose} className="anim-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'grid', placeItems: 'center', zIndex: 50 }}>
       <div className="card anim-pop modal-panel" onClick={e => e.stopPropagation()} style={{ width: wide ? 'min(920px,94vw)' : 'min(640px,92vw)', maxHeight: '88vh', display: 'flex', flexDirection: 'column' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
@@ -49,13 +52,15 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
         <div style={{ padding: 'var(--sp-5)', overflow: 'auto' }}>{children}</div>
         {footer && <div style={{ padding: 'var(--sp-4) var(--sp-5)', borderTop: '1px solid var(--border)', display: 'flex', gap: 8, justifyContent: 'flex-end' }}>{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
 export function Drawer({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode }) {
   if (!open) return null;
-  return (
+  // 同 Modal：Portal 到 body，遮罩真正铺满视口，也不再受底栏 z-index 牵连
+  return createPortal(
     <div onClick={onClose} className="anim-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', zIndex: 50 }}>
       <div onClick={e => e.stopPropagation()} className="anim-slide-right drawer-panel" style={{ position: 'absolute', right: 0, top: 0, height: '100vh', width: 'min(560px,94vw)', background: 'var(--surface)', borderLeft: '1px solid var(--border)', display: 'flex', flexDirection: 'column', boxShadow: 'var(--shadow-3)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
@@ -65,7 +70,8 @@ export function Drawer({ open, onClose, title, children, footer }: { open: boole
         <div style={{ padding: 'var(--sp-5)', overflow: 'auto', flex: 1 }}>{children}</div>
         {footer && <div style={{ padding: 'var(--sp-4) var(--sp-5)', borderTop: '1px solid var(--border)', display: 'flex', gap: 8, justifyContent: 'flex-end' }}>{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

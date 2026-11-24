@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ScanLine, Search, X, ClipboardCheck, ShieldCheck } from 'lucide-react';
+import { ScanLine, Search, X, ShieldCheck } from 'lucide-react';
 import { api } from '../../api';
 import { PageHeader, SectionCard, EmptyState, SkeletonLines, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -15,12 +15,13 @@ type Inspection = {
   id: string; category: string; isolate_no: string; issue: string;
   note?: string | null; operator: string; created_at: string;
 };
+type BatchResult = { code: string; ok: boolean; id?: string; isolate_no?: string; error?: string };
 
 export default function Inspection() {
   const issues = useDict('inspect_issue');
   const { q, setQ, results, searching, search, clearResults, scanOpen, setScanOpen } = useIsolateSearch();
   const [category, setCategory] = useState('activate');
-  const [iso, setIso] = useState<IsoRow | null>(null);
+  const [items, setItems] = useState<IsoRow[]>([]);
   const [issue, setIssue] = useState('');
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -37,8 +38,12 @@ export default function Inspection() {
   }
   useEffect(() => { void load(); }, []);
 
-  function pick(r: IsoRow) { setIso(r); clearResults(); }
+  function addRow(r: IsoRow) {
+    setItems(list => (list.some(i => i.isolate_no === r.isolate_no) ? list : [...list, r]));
+  }
+  function removeRow(id: string) { setItems(list => list.filter(i => i.id !== id)); }
 
+  // 扫码 / 扫码枪：唯一精确命中即加入本批；弹窗保持打开，可连续扫多个。
   async function onScan(raw: string) {
     const code = (raw || '').trim();
     if (!code) return;
@@ -46,31 +51,39 @@ export default function Inspection() {
     if (lastScan.current.code === code && now - lastScan.current.at < 2500) return;
     lastScan.current = { code, at: now };
     const found = await search(code);
-    if (found.length === 1) { pick(found[0]); setScanOpen(false); }
+    const exact = found.find(r => r.isolate_no.toLowerCase() === code.toLowerCase());
+    if (exact) { addRow(exact); toast(`已加入：${exact.isolate_no}`, 'ok'); }
     else if (found.length === 0) toast(`未找到匹配菌株：${code}`, 'danger');
-    else { setQ(code); setScanOpen(false); }
+    else { setQ(code); setScanOpen(false); toast(`「${code}」模糊匹配 ${found.length} 条，从下方点选加入`, 'warn'); }
   }
   useUsbScan(onScan, !scanOpen);
 
   function submitSearch() {
-    if (!q.trim()) return;
-    void search(q).then(found => {
-      if (found.length === 1) pick(found[0]);
-      else if (found.length === 0) toast(`未找到匹配菌株：${q.trim()}`, 'danger');
+    const term = q.trim();
+    if (!term) return;
+    void search(term).then(found => {
+      const exact = found.find(r => r.isolate_no.toLowerCase() === term.toLowerCase());
+      if (exact) { addRow(exact); clearResults(); }
+      else if (found.length === 0) toast(`未找到匹配菌株：${term}`, 'danger');
+      // 模糊多条：结果列表保留在下方，点选即加入本批
     });
   }
 
+  function pick(r: IsoRow) { addRow(r); clearResults(); }
+
   async function submit() {
-    if (!iso) { toast('请先选择菌株', 'warn'); return; }
+    if (!items.length) { toast('请先扫码或搜索加入编号', 'warn'); return; }
     if (!issue) { toast('请选择问题类型', 'warn'); return; }
     setSubmitting(true);
     try {
-      await api('/api/inspections', {
+      const r = await api<{ results: BatchResult[]; inserted: number }>('/api/inspections/batch', {
         method: 'POST',
-        body: JSON.stringify({ category, isolate_code: iso.isolate_no, issue, note: note.trim() || undefined }),
+        body: JSON.stringify({ category, issue, note: note.trim() || undefined, items: items.map(i => i.isolate_no) }),
       });
-      toast(`已上报异常：${iso.isolate_no}`, 'warn');
-      setIso(null); setIssue(''); setNote(''); clearResults();
+      const bad = r.results.filter(x => !x.ok);
+      if (!bad.length) toast(`已统一上报 ${r.inserted} 条异常`, 'warn');
+      else toast(`成功 ${r.inserted} 条、失败 ${bad.length} 条：${bad.slice(0, 2).map(b => `${b.code}（${b.error}）`).join('；')}${bad.length > 2 ? '…' : ''}`, 'danger');
+      setItems([]); setIssue(''); setNote(''); clearResults();
       void load();
     } catch (e: any) {
       toast(e.message || '上报失败', 'danger');
@@ -97,41 +110,26 @@ export default function Inspection() {
       <PageHeader
         eyebrow="操作员 · 晚疫病菌"
         title="巡检异常"
-        subtitle="巡检发现污染、未生长、形态异常等时上报；未解决异常会在存储总览中高亮。"
+        subtitle="先连续扫 / 输入多个编号，再选问题类型统一提交；未解决异常会在存储总览中高亮。"
         actions={<a className="btn btn-ghost btn-sm" href="#/operator">← 返回工作台</a>}
       />
 
-      <SectionCard eyebrow="上报" title="登记异常">
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 'var(--sp-4)' }}>
-          <div className="field">
-            <span className="label">检查类别</span>
-            <select className="select" value={category} onChange={e => setCategory(e.target.value)}>
-              {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
-          </div>
-          <div className="field">
-            <span className="label">问题类型</span>
-            <select className="select" value={issue} onChange={e => setIssue(e.target.value)}>
-              <option value="">请选择…</option>
-              {issues.map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
-            </select>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 'var(--sp-4)' }}>
+      <SectionCard eyebrow="上报" title="登记异常（支持批量）">
+        {/* ① 收集编号：扫码（弹窗不关，连续扫）/ 手动输入回车 / 模糊结果点选 */}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
           <button className="btn btn-primary" onClick={() => setScanOpen(true)}>
-            <ScanLine size={18} /> 扫码选择菌株
+            <ScanLine size={18} /> 扫码添加
           </button>
-          <div className="field" style={{ flex: '1 1 260px', maxWidth: 420 }}>
-            <span className="label">搜索菌株号</span>
+          <div className="field" style={{ flex: '1 1 260px', maxWidth: 460 }}>
+            <span className="label">输入菌株号 / 条码，回车加入本批</span>
             <div style={{ display: 'flex', gap: 8 }}>
               <input
-                className="input mono" value={q} placeholder="输入菌株号 / 条码"
+                className="input mono" value={q} placeholder="如 PI-2024-001"
                 onChange={e => setQ(e.target.value)}
                 onKeyDown={e => { if (e.key === 'Enter') submitSearch(); }}
               />
               <button className="btn btn-ghost" onClick={submitSearch} disabled={!q.trim() || searching}>
-                <Search size={16} /> 搜索
+                <Search size={16} /> 加入
               </button>
             </div>
           </div>
@@ -139,31 +137,58 @@ export default function Inspection() {
 
         <IsoSearchResults rows={results} searching={searching} onPick={pick} />
 
-        {iso ? (
-          <div className="card" style={{ marginTop: 'var(--sp-4)', padding: 'var(--sp-4)', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-            <ClipboardCheck size={20} style={{ color: 'var(--accent)' }} />
-            <div>
-              <div className="mono" style={{ fontWeight: 700 }}>{iso.isolate_no}</div>
-              <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
-                {[iso.country, iso.last_activation_date ? `最近活化 ${iso.last_activation_date}` : null].filter(Boolean).join(' · ') || '—'}
-              </div>
+        {/* ② 已收集编号（chips，可单个移除 / 一键清空） */}
+        {items.length > 0 ? (
+          <div className="card" style={{ marginTop: 'var(--sp-3)', padding: 'var(--sp-3) var(--sp-4)' }}>
+            <div className="label" style={{ marginBottom: 8 }}>已收集 {items.length} 个编号（重复自动去重）</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {items.map(i => (
+                <span key={i.id} className="pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 8px 6px 12px' }}>
+                  <span className="mono" style={{ fontWeight: 600 }}>{i.isolate_no}</span>
+                  <button type="button" title="从本批移除" aria-label={`移除 ${i.isolate_no}`}
+                    onClick={() => removeRow(i.id)}
+                    style={{ display: 'inline-flex', alignItems: 'center', background: 'transparent', border: 0, color: 'inherit', cursor: 'pointer', padding: 0, lineHeight: 1 }}>
+                    <X size={13} />
+                  </button>
+                </span>
+              ))}
             </div>
-            <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setIso(null)}>
-              <X size={14} /> 清除
-            </button>
           </div>
         ) : (
-          <div className="muted" style={{ marginTop: 'var(--sp-4)', fontSize: 'var(--fs-sm)' }}>尚未选择菌株 — 扫码或搜索后点选一条。</div>
+          <div className="muted" style={{ marginTop: 'var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
+            尚未收集编号 — 连续扫码或逐个输入后回车，都会加入同一个列表，最后统一提交。
+          </div>
         )}
 
+        {/* ③ 类别 + 问题 + 共用备注 */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 'var(--sp-4)', marginTop: 'var(--sp-4)' }}>
+          <div className="field">
+            <span className="label">检查类别（本批统一）</span>
+            <select className="select" value={category} onChange={e => setCategory(e.target.value)}>
+              {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <span className="label">问题类型（本批统一）</span>
+            <select className="select" value={issue} onChange={e => setIssue(e.target.value)}>
+              <option value="">请选择…</option>
+              {issues.map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
+            </select>
+          </div>
+        </div>
+
         <div className="field" style={{ marginTop: 'var(--sp-4)' }}>
-          <span className="label">备注（可选）</span>
+          <span className="label">备注（可选，对本批每一条生效）</span>
           <input className="input" value={note} onChange={e => setNote(e.target.value)} placeholder="现象描述、孔位等补充信息…" />
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--sp-5)' }}>
-          <button className="btn btn-primary" disabled={!iso || !issue || submitting} onClick={submit}>
-            {submitting ? '提交中…' : '提交异常'}
+        {/* ④ 统一提交 */}
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 'var(--sp-5)' }}>
+          {items.length > 0 && (
+            <button className="btn btn-ghost" disabled={submitting} onClick={() => setItems([])}>清空列表</button>
+          )}
+          <button className="btn btn-primary" disabled={!items.length || !issue || submitting} onClick={submit}>
+            {submitting ? '提交中…' : items.length ? `统一提交 ${items.length} 条异常` : '统一提交'}
           </button>
         </div>
       </SectionCard>
@@ -204,7 +229,7 @@ export default function Inspection() {
         </SectionCard>
       </div>
 
-      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码选择菌株" />
+      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="连续扫码加入本批" />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { Copy, Plus, KeyRound, RefreshCw, ScrollText, Zap } from 'lucide-react';
 import { api } from '../../api';
 import { Modal, EmptyState, SubHeader, SectionCard, SkeletonLines, toast } from '../../components/ui';
 import { ROLE_WORD, ROLE_DESC, ROLE_ORDER, copyText } from './shared';
+import { fmtDateTime } from '../../time';
 
 const STATUS_TONE: Record<string, string> = { active: 'ok', disabled: 'warn', revoked: 'danger' };
 const STATUS_ZH: Record<string, string> = { active: '启用中', disabled: '已禁用', revoked: '已吊销' };
@@ -171,7 +172,7 @@ export default function AiAccess() {
                     <span className="muted" style={{ marginLeft: 8, fontSize: 'var(--fs-xs)' }}>{ROLE_DESC[t.role] || ''}</span>
                   </td>
                   <td><span className={`pill ${STATUS_TONE[t.status] || ''}`}>{STATUS_ZH[t.status] || t.status}</span></td>
-                  <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{t.last_used_at || <span className="muted">从未</span>}</td>
+                  <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{t.last_used_at ? fmtDateTime(t.last_used_at) : <span className="muted">从未</span>}</td>
                   <td className="num">{t.use_count ?? 0}</td>
                   <td className="ta-r" style={{ whiteSpace: 'nowrap' }}>
                     <button className="btn btn-ghost btn-sm" onClick={copyMethods} title="复制四种接入方法">复制接入法</button>

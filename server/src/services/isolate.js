@@ -17,7 +17,9 @@ export function cycleMonths(medium) {
   return Number.isFinite(n) ? n : 12;
 }
 export function computeDue(lastActivationDate, months, todayISO) {
-  const today = todayISO || new Date().toISOString().slice(0, 10);
+  // “今天”缺省取本地时钟（toISOString 是 UTC，北京时间 0–8 点会差一天）
+  const dNow = new Date();
+  const today = todayISO || `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, '0')}-${String(dNow.getDate()).padStart(2, '0')}`;
   if (!lastActivationDate) return { due_date: null, overdue: false, due_soon: false, days_left: null };
   const due_date = addMonthsISO(lastActivationDate, months);
   const days = Math.round((new Date(due_date) - new Date(today)) / 86400000);

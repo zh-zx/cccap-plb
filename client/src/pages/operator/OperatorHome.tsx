@@ -6,8 +6,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { api } from '../../api';
 import { PageHeader } from '../../components/ui';
-
-const todayISO = () => new Date().toISOString().slice(0, 10);
+import { localToday as todayISO } from '../../time';
 
 type OpAction = { href: string; label: string; desc: string; icon: LucideIcon };
 

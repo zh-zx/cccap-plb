@@ -20,7 +20,8 @@ test('阶段N：runMigrations 建表/字典组/阈值规则，且幂等（3 次�
   const opType = all("SELECT code FROM code_value WHERE group_code='op_type'");
   assert.equal(opType.length, 5, 'op_type 字典 5 项');
   const issues = all("SELECT code FROM code_value WHERE group_code='inspect_issue'");
-  assert.equal(issues.length, 5, 'inspect_issue 字典 5 项');
+  assert.equal(issues.length, 6, 'inspect_issue 字典 6 项（含 nolabel 编号缺失）');
+  assert.ok(issues.some((i) => i.code === 'nolabel'), 'nolabel 编号缺失应已补种');
 
   const rules = all('SELECT key FROM threshold_rule');
   assert.equal(rules.length, 5, '阈值规则 5 条（4 条基础 + B 阶段 primer.low）');
@@ -57,10 +58,10 @@ test('阶段N：admin 可创建 operator 用户，且 operator 能登录', async
 
   const admin = await makeUserAndToken(app, { username: 'admin', password: 'admin123', role: 'admin' });
   const A = { authorization: `Bearer ${admin}`, 'content-type': 'application/json' };
-  const c = await app.inject({ method: 'POST', url: '/api/users', headers: A, payload: { username: 'op2', password: 'pw1234', role: 'operator', display_name: '操作员二' } });
+  const c = await app.inject({ method: 'POST', url: '/api/users', headers: A, payload: { username: 'op2', password: 'pw12345678', role: 'operator', display_name: '操作员二' } });
   assert.equal(c.statusCode, 200);
 
-  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'op2', password: 'pw1234' } });
+  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'op2', password: 'pw12345678' } });
   assert.equal(login.statusCode, 200);
   assert.equal(login.json().user.role, 'operator');
 

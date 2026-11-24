@@ -28,6 +28,7 @@ export default async function usersRoutes(fastify) {
   fastify.post('/api/users', guard, async (req, reply) => {
     const { username, password, role, display_name } = req.body || {};
     if (!username || !password) return reply.status(400).send({ error: '用户名和密码不能为空' });
+    if (String(password).length < 8) return reply.status(400).send({ error: '密码至少 8 位' });
     if (!ROLES.includes(role)) return reply.status(400).send({ error: '角色无效' });
     if (get('SELECT id FROM user WHERE username = ?', [username])) return reply.status(409).send({ error: '用户名已存在' });
     const id = crypto.randomUUID();
@@ -73,6 +74,7 @@ export default async function usersRoutes(fastify) {
     const { id } = req.params;
     const { password } = req.body || {};
     if (!password) return reply.status(400).send({ error: '密码不能为空' });
+    if (String(password).length < 8) return reply.status(400).send({ error: '密码至少 8 位' });
     if (!get('SELECT id FROM user WHERE id = ?', [id])) return reply.status(404).send({ error: '用户不存在' });
     run('UPDATE user SET password_hash = ? WHERE id = ?', [bcrypt.hashSync(password, 10), id]);
     writeAudit({ table: 'user', recordId: id, action: 'UPDATE', req, after: { password: 'changed' } });

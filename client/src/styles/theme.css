@@ -455,7 +455,7 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   .shell{ flex-direction:column; min-height:100dvh; }
   .navrail{
     position:fixed; left:0; right:0; bottom:0; top:auto;
-    width:100%; height:auto; flex:0 0 auto; z-index:60;
+    width:100%; height:auto; flex:0 0 auto; z-index:40; /* 低于弹层/抽屉(50)，底栏不许压住抽屉 */
     flex-direction:row; align-items:stretch; gap:2px;
     padding:6px 8px calc(6px + env(safe-area-inset-bottom));
     border-right:0; border-top:1px solid var(--border);

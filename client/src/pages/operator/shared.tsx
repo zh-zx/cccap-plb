@@ -34,7 +34,8 @@ export function dictLabel(items: DictItem[], code?: string | null) {
   return items.find(i => i.code === code)?.title_zh || code;
 }
 
-export const fmtDateTime = (s?: string | null) => (s || '').replace('T', ' ').slice(0, 16);
+// 时间显示统一走 src/time.ts（UTC 存储 → 本地时区渲染）
+export { fmtDateTime, localToday } from '../../time';
 
 // 输入防抖检索 /api/isolates?q=；search() 返回本次结果，便于扫码时“唯一命中即选中”
 export function useIsolateSearch() {

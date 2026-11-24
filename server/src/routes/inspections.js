@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { all, get, run } from '../db/connection.js';
+import { all, get, run, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canOperate } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
@@ -7,7 +7,9 @@ import { writeAudit } from '../lib/audit.js';
 // 阶段N（操作员工作流）B2：巡检异常登记/查询/解决。
 // 未解决（status='open'）对所有登录用户可见，供存储树高亮。
 const uuid = () => crypto.randomUUID();
-const todayISO = () => new Date().toISOString().slice(0, 10);
+// 业务“今天”取服务器本地日期：datetime('now')/toISOString 都是 UTC，
+// 北京时间 0–8 点会把巡检登记日期落到昨天，这里统一本地时钟。
+const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const CATEGORIES = ['activate', 'plate', 'tube'];
 
 export default async function inspectionsRoutes(fastify) {
@@ -32,6 +34,40 @@ export default async function inspectionsRoutes(fastify) {
     writeAudit({ table: 'inspection', recordId: id, action: 'CREATE', req,
       after: { category, isolate_no: iso.isolate_no, issue } });
     return { id };
+  });
+
+  // 批量上报：一次提交多个编号，共用同一类别与问题；逐个校验，未找到的编号不阻断其余。
+  fastify.post('/api/inspections/batch', { preHandler: [authMiddleware, canOperate] }, async (req, reply) => {
+    const d = req.body || {};
+    const category = String(d.category || '').trim();
+    if (!CATEGORIES.includes(category)) return reply.status(400).send({ error: '无效的 category' });
+
+    const issue = String(d.issue || '').trim();
+    if (!issue || !get('SELECT code FROM code_value WHERE group_code=? AND code=?', ['inspect_issue', issue]))
+      return reply.status(400).send({ error: '无效的 issue' });
+
+    const items = Array.isArray(d.items) ? d.items.map((c) => String(c || '').trim()).filter(Boolean) : [];
+    if (!items.length) return reply.status(400).send({ error: '缺少 items' });
+    if (items.length > 200) return reply.status(400).send({ error: '一次最多 200 个编号' });
+    const codes = [...new Set(items)]; // 同批去重
+    const note = d.note || null;
+    const operator = req.user.display_name || req.user.username;
+    const today = todayISO();
+
+    const results = [];
+    tx(() => {
+      for (const code of codes) {
+        const iso = get('SELECT id, isolate_no FROM isolate WHERE isolate_no=? OR id=?', [code, code]);
+        if (!iso) { results.push({ code, ok: false, error: '未找到菌株' }); continue; }
+        const id = uuid();
+        run('INSERT INTO inspection (id,user_id,operator,inspect_date,category,isolate_id,isolate_no,issue,note,status) VALUES (?,?,?,?,?,?,?,?,?,?)',
+          [id, req.user.id, operator, today, category, iso.id, iso.isolate_no, issue, note, 'open']);
+        writeAudit({ table: 'inspection', recordId: id, action: 'CREATE', req,
+          after: { category, isolate_no: iso.isolate_no, issue, batch: true } });
+        results.push({ code, ok: true, id, isolate_no: iso.isolate_no });
+      }
+    });
+    return { results, inserted: results.filter((r) => r.ok).length };
   });
 
   fastify.get('/api/inspections', { preHandler: [authMiddleware] }, async (req) => {

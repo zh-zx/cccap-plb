@@ -96,11 +96,12 @@ export default function Help() {
           </div>
 
           <div>
-            <SubTitle>三种角色</SubTitle>
+            <SubTitle>四种角色</SubTitle>
             <table className="table">
               <thead><tr><th style={{ width: 110 }}>角色</th><th>能做什么</th></tr></thead>
               <tbody>
                 <tr><td><span className="pill">只读</span></td><td>查询 / 看 / 统计 / 地图；不能改任何数据</td></tr>
+                <tr><td><span className="pill">操作员</span></td><td>极简工作台（适合手机 / 平板）：活化 / 转板 / 转冻存管 / 巡检 / 批量补录；FTA 卡与病菌库数据只读</td></tr>
                 <tr><td><span className="pill">编辑者</span></td><td>再 + 录入、修改、登记、打印；不能批量迁移</td></tr>
                 <tr><td><span className="pill">管理员</span></td><td>全部能力，含批量迁移 / 结果导入、用户管理与系统设置</td></tr>
               </tbody>

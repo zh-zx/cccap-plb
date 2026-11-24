@@ -8,7 +8,8 @@ import { writeAudit } from '../lib/audit.js';
 // 一次提交把同一操作（转板/活化/转管…）落到多株菌株上：写 work_record + 每株一条 subculture_event，
 // 回写 isolate.last_activation_date；op_type='tube' 且给了 box_id 时顺带占用盒内空闲孔位放管。
 const uuid = () => crypto.randomUUID();
-const todayISO = () => new Date().toISOString().slice(0, 10);
+// 业务“今天”取本地时钟（toISOString 是 UTC，北京时间 0–8 点会默认到昨天）
+const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 function like(v) { return `%${String(v ?? '')}%`; }
 
 export default async function workRecordsRoutes(fastify) {

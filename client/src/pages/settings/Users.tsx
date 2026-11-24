@@ -3,6 +3,7 @@ import { Plus, RefreshCw, KeyRound, Trash2, Users as UsersIcon } from 'lucide-re
 import { api } from '../../api';
 import { Modal, EmptyState, SubHeader, SkeletonLines, toast } from '../../components/ui';
 import { ROLE_WORD, ROLE_DESC, ROLE_ORDER, type User } from './shared';
+import { fmtDateTime } from '../../time';
 
 const isActive = (u: User) => !u.status || u.status === 'active';
 
@@ -56,6 +57,7 @@ export default function Users() {
   async function doCreate() {
     if (!form.username.trim()) { toast('请填写用户名', 'warn'); return; }
     if (!form.password) { toast('请设置初始密码', 'warn'); return; }
+    if (form.password.length < 8) { toast('密码至少 8 位', 'warn'); return; }
     setSaving(true);
     try {
       await api('/api/users', { method: 'POST', body: JSON.stringify({ username: form.username.trim(), password: form.password, role: form.role, display_name: form.display_name.trim() || form.username.trim() }) });
@@ -69,6 +71,7 @@ export default function Users() {
   async function doPwd() {
     if (!pwdFor) return;
     if (!pwd) { toast('请输入新密码', 'warn'); return; }
+    if (pwd.length < 8) { toast('密码至少 8 位', 'warn'); return; }
     setPwdSaving(true);
     try { await api(`/api/users/${pwdFor.id}/password`, { method: 'POST', body: JSON.stringify({ password: pwd }) }); setPwdFor(null); toast('已重置密码', 'ok'); }
     catch (e) { toast((e as Error).message || '改密码失败', 'danger'); }
@@ -77,7 +80,7 @@ export default function Users() {
 
   return (
     <div>
-      <SubHeader title="用户名单" hint="账号即「谁能登录这套系统、登录后能干什么」。三种角色：只读（查询/统计/地图）、编辑者（可录入/改/打印）、管理员（全部，含批量迁移）。" actions={
+      <SubHeader title="用户名单" hint="账号即「谁能登录这套系统、登录后能干什么」。四种角色：只读（查询/统计/地图）、操作员（手机/平板干活）、编辑者（可录入/改/打印）、管理员（全部，含批量迁移）。" actions={
         <>
           <button className="btn btn-ghost btn-sm" onClick={load}><RefreshCw size={14} /> 刷新</button>
           <button className="btn btn-primary btn-sm" onClick={openCreate}><Plus size={16} /> 新建用户</button>
@@ -116,7 +119,7 @@ export default function Users() {
                         {isActive(u) ? '启用' : '禁用'}
                       </span>
                     </td>
-                    <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{u.last_login_at || <span className="muted">从未</span>}</td>
+                    <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{u.last_login_at ? fmtDateTime(u.last_login_at) : <span className="muted">从未</span>}</td>
                     <td className="ta-r" style={{ whiteSpace: 'nowrap' }}>
                       <button className="btn btn-ghost btn-sm" onClick={() => openPwd(u)} title="重置密码"><KeyRound size={14} /> 改密码</button>
                       <button className="btn btn-ghost btn-sm" style={{ marginLeft: 6, color: isMe ? 'var(--text-dim)' : 'var(--danger)' }}
@@ -156,7 +159,7 @@ export default function Users() {
           </div>
           <div className="field" style={{ maxWidth: 360 }}>
             <span className="label">初始密码</span>
-            <input className="input mono" type="password" value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} placeholder="至少 6 位" autoComplete="new-password" />
+            <input className="input mono" type="password" value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} placeholder="至少 8 位，建议字母+数字混合" autoComplete="new-password" />
           </div>
           <div>
             <span className="label" style={{ display: 'block', marginBottom: 'var(--sp-2)' }}>角色（选一档）</span>
@@ -187,7 +190,7 @@ export default function Users() {
         </>}>
         <div className="field" style={{ maxWidth: 360 }}>
           <span className="label">新密码</span>
-          <input className="input mono" type="password" value={pwd} onChange={e => setPwd(e.target.value)} placeholder="至少 6 位" autoComplete="new-password"
+          <input className="input mono" type="password" value={pwd} onChange={e => setPwd(e.target.value)} placeholder="至少 8 位，建议字母+数字混合" autoComplete="new-password"
             onKeyDown={e => { if (e.key === 'Enter') doPwd(); }} />
           <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>用户下次登录即用新密码。</span>
         </div>

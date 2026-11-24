@@ -3,8 +3,7 @@ import { ScanLine, ArrowRightLeft, Snowflake, CheckCircle2 } from 'lucide-react'
 import { api, qs } from '../api';
 import { Modal, EmptyState, PageHeader, toast } from '../components/ui';
 import { ScanDialog, useUsbScan } from '../components/Scan';
-
-const today = () => new Date().toISOString().slice(0, 10);
+import { localToday as today } from '../time';
 
 function DuePill({ due }: { due: any }) {
   if (!due || !due.due_date) return <span className="muted">—</span>;

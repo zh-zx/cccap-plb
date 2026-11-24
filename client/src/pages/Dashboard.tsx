@@ -7,8 +7,7 @@ type Summary = { samples_total: number; isolates_total: number; due_overdue: num
 type DueRow = { id: string; isolate_no: string; due_date: string | null; overdue: boolean; due_soon: boolean; days_left: number | null };
 type Msg = { id: string; title: string; body?: string; created_at: string; read_flag: number; ref_table?: string | null };
 
-// created_at 为 'YYYY-MM-DD HH:MM:SS'(UTC)，截取 MM-DD HH:MM
-const fmtTime = (s?: string) => (s || '').replace('T', ' ').slice(5, 16);
+import { fmtShort as fmtTime } from '../time';
 
 const QUICK: { label: string; href: string; adminOnly?: boolean }[] = [
   { label: '发卡批次', href: '#/fta' },

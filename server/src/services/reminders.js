@@ -25,7 +25,9 @@ export function postDueReminders() {
     { key: 'plate.check', kind: 'plate', label: '转板后', suffix: '未检查' },
     { key: 'activate.to_tube', kind: 'activate', label: '活化后', suffix: '未转管' },
   ];
-  const today = new Date().toISOString().slice(0, 10);
+  // “今天”取本地时钟：toISOString 是 UTC，北京时间 0–8 点会把阈值窗口算错一天
+  const dNow = new Date();
+  const today = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, '0')}-${String(dNow.getDate()).padStart(2, '0')}`;
   for (const rule of RULES) {
     const cfg = get('SELECT days FROM threshold_rule WHERE key=? AND enabled=1', [rule.key]);
     if (!cfg || !(cfg.days > 0)) continue;

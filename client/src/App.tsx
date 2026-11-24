@@ -132,9 +132,16 @@ export default function App() {
     window.addEventListener('plb:unread', h);
     return () => window.removeEventListener('plb:unread', h);
   }, [user]);
-  // 角色感知默认路由：operator 空 hash 落在极简工作台，其余角色进入管理概览
+  // 角色感知默认路由：operator 的空 hash、以及上一会话遗留的 #/dashboard（换账号登录时
+  // 登录页不改 hash）都归位到极简工作台；其余角色空 hash 进入管理概览。
   useEffect(() => {
-    if (user && !location.hash) location.hash = user.role === 'operator' ? '#/operator' : '#/dashboard';
+    if (!user) return;
+    const h = location.hash;
+    if (user.role === 'operator') {
+      if (!h || h === '#/' || h === '#/dashboard') location.hash = '#/operator';
+    } else if (!h) {
+      location.hash = '#/dashboard';
+    }
   }, [user]);
 
   if (loading) return <div className="skeleton" style={{ height: '100vh', borderRadius: 0 }} />;

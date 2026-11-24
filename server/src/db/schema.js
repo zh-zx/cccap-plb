@@ -359,7 +359,7 @@ function seedExtras() {
       [crypto.randomUUID(), g, code, zh, '', order]);
   [['activate','活化'],['plate','转板(转培养皿)'],['tube','转冻存管'],['discard','淘汰/丢弃'],['medium','转接培养基']]
     .forEach(([code, zh], i) => ins('op_type', code, zh, i));
-  [['contaminated','污染'],['nogrowth','未生长'],['abnormal','形态/生长异常'],['suspect','疑似染菌'],['other','其他']]
+  [['contaminated','污染'],['nogrowth','未生长'],['abnormal','形态/生长异常'],['suspect','疑似染菌'],['other','其他'],['nolabel','编号缺失']]
     .forEach(([code, zh], i) => ins('inspect_issue', code, zh, i));
 }
 

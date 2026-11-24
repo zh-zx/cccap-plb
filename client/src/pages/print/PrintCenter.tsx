@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Printer } from 'lucide-react';
 import { api } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
+import { fmtDateTime } from '../../time';
 
 type Printer = { id: string; name: string };
 type Agent = { agentId: string; name: string; printers?: Printer[]; transports?: string[]; bartenderTemplates?: string[] };
@@ -363,7 +364,7 @@ export default function PrintCenter() {
                 <tbody>
                   {queue.map(j => (
                     <tr key={j.id}>
-                      <td className="num" style={{ fontSize: 'var(--fs-sm)' }}>{j.created_at || '—'}</td>
+                      <td className="num" style={{ fontSize: 'var(--fs-sm)' }}>{fmtDateTime(j.created_at)}</td>
                       <td className="muted">{tplName(j.template_id)}</td>
                       <td className="num">{jobCount(j)}</td>
                       <td className="muted">{j.printer_name || '默认'}{agentName(j.agent_id) ? ` · ${agentName(j.agent_id)}` : ''}</td>

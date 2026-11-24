@@ -8,7 +8,7 @@ type Msg = {
   created_at: string; read_flag: number; ref_table?: string | null; ref_id?: string | null;
 };
 
-const fmtTime = (s?: string) => (s || '').replace('T', ' ').slice(0, 16);
+import { fmtDateTime as fmtTime } from '../time';
 // 消息来源 → 前端路由（未知来源仅标已读，不跳转）
 const REF_ROUTE: Record<string, string> = { isolate: '#/isolate' };
 

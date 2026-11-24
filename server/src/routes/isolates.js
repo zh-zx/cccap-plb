@@ -4,6 +4,7 @@ import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { cycleMonths, computeDue } from '../services/isolate.js';
+import { nodePath } from '../services/fta-dna.js';
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
 
@@ -28,11 +29,20 @@ export default async function isolatesRoutes(fastify) {
   fastify.get('/api/isolates/:id', { preHandler: [authMiddleware] }, async (req, reply) => {
     const iso = get('SELECT * FROM isolate WHERE id=?', [req.params.id]);
     if (!iso) return reply.status(404).send({ error: '未找到' });
-    const tubes = all('SELECT * FROM tube WHERE isolate_id=? ORDER BY filled_date DESC', [req.params.id]);
+    // 冻存管附完整存储路径（沿 storage_node 向上回溯，如 "冰箱 / 二层 / 盒A / C3"）
+    const tubes = all('SELECT * FROM tube WHERE isolate_id=? ORDER BY filled_date DESC', [req.params.id])
+      .map(t => ({ ...t, storage_path: t.storage_node_id ? nodePath(t.storage_node_id).path : null }));
     const events = all('SELECT * FROM subculture_event WHERE isolate_id=? ORDER BY activation_date DESC', [req.params.id]);
+    // 巡检记录：未解决在前，再按登记时间倒序；issue 中文由字典联查带出
+    const inspections = all(
+      `SELECT i.id, i.inspect_date, i.category, i.issue, i.note, i.status, i.operator, i.created_at,
+        (SELECT title_zh FROM code_value WHERE group_code='inspect_issue' AND code=i.issue) AS issue_zh
+       FROM inspection i WHERE i.isolate_id=?
+       ORDER BY (i.status='open') DESC, i.created_at DESC, i.inspect_date DESC LIMIT 20`,
+      [req.params.id]);
     const cur = tubes.find(t => t.status === '在存');
     const due = computeDue(iso.last_activation_date, cycleMonths(cur?.medium));
-    return { isolate: iso, tubes, events, due };
+    return { isolate: iso, tubes, events, due, inspections };
   });
   fastify.post('/api/isolates', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const d = req.body; const id = uuid();

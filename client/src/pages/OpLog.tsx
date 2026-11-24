@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ClipboardList, RefreshCw } from 'lucide-react';
 import { api, qs } from '../api';
 import { EmptyState, PageHeader, toast } from '../components/ui';
+import { fmtDateTime } from '../time';
 
 const KIND_LABEL: Record<string, string> = { plate: '转平板', tube: '转冻存管' };
 
@@ -36,7 +37,7 @@ export default function OpLog() {
           <tbody>
             {rows.map(r => (
               <tr key={r.id}>
-                <td className="num">{r.created_at || '—'}</td>
+                <td className="num">{fmtDateTime(r.created_at)}</td>
                 <td className="mono" style={{ fontWeight: 600 }}>{r.isolate_no || '—'}</td>
                 <td><span className={`pill ${r.kind === 'tube' ? 'warn' : 'ok'}`}>{KIND_LABEL[r.kind] || (r.kind || '—')}</span></td>
                 <td>{r.operator || '—'}</td>

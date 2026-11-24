@@ -10,8 +10,7 @@ import {
   useDict, useIsolateSearch, IsoSearchResults, dictLabel,
   type IsoRow, type DictItem,
 } from './shared';
-
-const today = () => new Date().toISOString().slice(0, 10);
+import { localToday as today } from '../../time';
 
 // 地址栏 ?type=activate|plate|tube|… → 预选操作类型
 function hashOpType() {

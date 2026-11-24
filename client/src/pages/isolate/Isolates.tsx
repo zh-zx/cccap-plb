@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Download, Microscope, ScanLine, Upload } from 'lucide-react';
 import { api, qs, downloadFile } from '../../api';
-import { Modal, Drawer, EmptyState, Pagination, StatusPill, toast } from '../../components/ui';
+import { Modal, Drawer, EmptyState, Pagination, StatusPill, SectionCard, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
+import { localToday, fmtDateTime } from '../../time';
+// 巡检类别中文标签（与 operator/Inspection 的 CATEGORIES 保持一致）
+const CAT_LABEL: Record<string, string> = { activate: '活化检查', plate: '转板检查', tube: '冻存管检查' };
 
 const emptyIso: any = { isolate_no:'', isolation_year:'', country:'', region:'', host:'', source_sample_id:'', note:'' };
 const emptySc: any = { operator:'', activation_date:'', result:'成功', medium:'water', return_date:'', note:'', new_tube:{ storage_node_id:'', medium:'water', filled_date:'' } };
@@ -81,7 +84,7 @@ export default function Isolates() {
   },[smpQuery,sel]);
   async function flatLocs(){ // 菌管挂载选择器：只要菌域设备，与 FTA DNA 域分开
     const roots=(await api('/api/locations?root=1&domain=isolate')).rows; const out:any[]=[]; for(const r of roots){ out.push({id:r.id,label:`${r.name}`}); const kids=(await api('/api/locations?parent='+r.id+'&domain=isolate')).rows; for(const k of kids){ out.push({id:k.id,label:`${r.name} / ${k.name}`}); } } setLocs(out); }
-  async function openSubculture(){ await flatLocs(); setSc(JSON.parse(JSON.stringify(emptySc))); if(detail?.isolate?.last_activation_date) setSc((s:any)=>({...s, activation_date:new Date().toISOString().slice(0,10)})); setScOpen(true); }
+  async function openSubculture(){ await flatLocs(); setSc(JSON.parse(JSON.stringify(emptySc))); if(detail?.isolate?.last_activation_date) setSc((s:any)=>({...s, activation_date:localToday()})); setScOpen(true); }
   async function create(){ await api('/api/isolates',{method:'POST',body:JSON.stringify(add)}); setAddOpen(false); setAdd({...emptyIso}); setPage(1); load(); if(view==='card') loadCards(); }
   async function saveSc(){ await api(`/api/isolates/${detail.isolate.id}/subcultures`,{method:'POST',body:JSON.stringify({ ...sc, new_tube:{ ...sc.new_tube, medium:sc.medium, filled_date:sc.return_date } })}); setScOpen(false); const d=await api(`/api/isolates/${detail.isolate.id}`); setDetail(d); load(); if(view==='card') loadCards(); }
   async function printIso(){ if(!detail) return; const i=detail.isolate;
@@ -205,16 +208,26 @@ export default function Isolates() {
               </div>
             </div>
           ) : (
-          <div className="card card-pad" style={{marginBottom:'var(--sp-4)',display:'flex',gap:24,alignItems:'center'}}>
-            <div><div className="label">当前到期</div><div style={{marginTop:4}}><DuePill due={detail.due}/></div></div>
-            <div><div className="label">最近活化</div><div className="num" style={{marginTop:4}}>{detail.isolate.last_activation_date||'—'}</div></div>
-            <div><div className="label">分离</div><div className="num" style={{marginTop:4}}>{detail.isolate.isolation_year||'—'} · {detail.isolate.country||'—'}</div></div>
-            <div><div className="label">省/州 / 寄主</div><div style={{marginTop:4}}>{detail.isolate.region||'—'} · {detail.isolate.host||'—'}</div></div>
-            <button className="btn btn-ghost btn-sm" style={{marginLeft:'auto'}} onClick={startEdit}>编辑</button>
+          <div className="card card-pad" style={{marginBottom:'var(--sp-4)'}}>
+            <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'var(--sp-4)'}}>
+              <span className="eyebrow">综述</span>
+              <button className="btn btn-ghost btn-sm" onClick={startEdit}>编辑</button>
+            </div>
+            <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(150px, 1fr))',gap:'var(--sp-4) var(--sp-5)'}}>
+              <div><div className="label">当前到期</div><div style={{marginTop:6}}><DuePill due={detail.due}/></div></div>
+              <div><div className="label">最近活化</div><div className="num" style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.last_activation_date||'—'}</div></div>
+              <div><div className="label">分离年份 / 国别</div><div className="num" style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.isolation_year||'—'} · {detail.isolate.country||'—'}</div></div>
+              <div><div className="label">省/州 · 寄主</div><div style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.region||'—'} · {detail.isolate.host||'—'}</div></div>
+            </div>
+            {detail.isolate.note && (
+              <div style={{marginTop:'var(--sp-4)',paddingTop:'var(--sp-3)',borderTop:'1px solid var(--border)',fontSize:'var(--fs-sm)'}}>{detail.isolate.note}</div>
+            )}
           </div>
           )}
-          <div className="field" style={{marginBottom:'var(--sp-5)'}}>
-            <span className="label">来源样品（可选）</span>
+          <div style={{marginBottom:'var(--sp-4)'}}>
+            <div className="eyebrow" style={{marginBottom:'var(--sp-2)'}}>关联</div>
+            <div className="field">
+              <span className="label">来源样品（可选）</span>
             {detail.isolate.source_sample_id && (
               <div style={{display:'flex',alignItems:'center',gap:8,marginBottom:6}}>
                 <span className="pill mono">{srcLabel||`${String(detail.isolate.source_sample_id).slice(0,8)}…`}</span>
@@ -232,17 +245,51 @@ export default function Isolates() {
               </div>
             )}
             {!smpBusy && smpQuery.trim() && smpMatches.length===0 && <span className="muted" style={{fontSize:'var(--fs-xs)',marginTop:4}}>无匹配样品</span>}
+            </div>
           </div>
-          <div className="label" style={{marginBottom:8}}>冻存管（{detail.tubes.length}）</div>
-          <table className="table" style={{marginBottom:'var(--sp-5)'}}><thead><tr><th>介质</th><th>装管日期</th><th>状态</th><th>位置</th></tr></thead>
-          <tbody>{detail.tubes.map((t:any)=><tr key={t.id}><td>{t.medium}</td><td className="num">{t.filled_date||'—'}</td><td><span className={`pill ${t.status==='在存'?'ok':''}`}>{t.status}</span></td><td className="muted">{t.storage_node_id? t.storage_node_id.slice(0,8):'—'}</td></tr>)}</tbody></table>
-          <div className="label" style={{marginBottom:8}}>传代历史（{detail.events.length}）</div>
-          {detail.events.map((e:any)=><div key={e.id} style={{display:'flex',justifyContent:'space-between',gap:8,alignItems:'center',padding:'8px 0',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)'}}>
-            <span className="num">{e.activation_date||'—'}</span>
-            <span className={`pill ${e.kind==='tube'?'warn':e.kind==='plate'?'ok':''}`}>{SC_KIND_LABEL[e.kind]||'—'}</span>
-            <span className="muted" style={{marginLeft:'auto'}}>{e.operator||'—'}</span>
-            <StatusPill status={e.result}/></div>)}
-          {detail.events.length===0 && <div className="muted">尚无传代记录</div>}
+          <SectionCard eyebrow="存储" title={`冻存管（${detail.tubes.length}）`} bleed>
+            {detail.tubes.length === 0 ? (
+              <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="尚无冻存管" hint="登记传代并转回冻存管后会出现在这里" /></div>
+            ) : (
+              <div style={{ overflow: 'auto' }}>
+                <table className="table"><thead><tr><th>介质</th><th>装管日期</th><th>状态</th><th style={{ minWidth: 160 }}>位置</th></tr></thead>
+                <tbody>{detail.tubes.map((t:any)=><tr key={t.id}><td>{t.medium||'—'}</td><td className="num">{t.filled_date||'—'}</td><td><span className={`pill ${t.status==='在存'?'ok':''}`}>{t.status}</span></td><td className="muted" style={{ fontSize:'var(--fs-sm)' }}>{t.storage_path||'—'}</td></tr>)}</tbody></table>
+              </div>
+            )}
+          </SectionCard>
+          <div style={{marginTop:'var(--sp-4)'}}>
+          <SectionCard eyebrow="巡检" title={<>巡检记录（{detail.inspections?.length||0}）{(detail.inspections||[]).some((x:any)=>x.status==='open') && <span className="pill danger">未解决</span>}</>} bleed>
+            {(detail.inspections||[]).length === 0 ? (
+              <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="本菌株暂无巡检记录" hint="操作员上报异常后在这里与存储总览中同步显示" /></div>
+            ) : (
+              (detail.inspections||[]).map((x:any)=>
+                  <div key={x.id} style={{display:'flex',alignItems:'center',gap:'var(--sp-3)',padding:'10px var(--sp-5)',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)',flexWrap:'wrap',
+                    ...(x.status==='open'?{borderLeft:'3px solid var(--danger)',background:'color-mix(in srgb, var(--danger) 6%, transparent)'}:{})}}>
+                    <span className="num" style={{minWidth:88}}>{x.inspect_date||'—'}</span>
+                    <span className={`pill ${x.status==='open'?'danger':''}`}>{x.issue_zh||x.issue}</span>
+                    <span className="muted">{CAT_LABEL[x.category]||x.category}</span>
+                    {x.note && <span className="muted" style={{flex:'1 1 120px',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{x.note}</span>}
+                    <span className="muted" style={{marginLeft:'auto'}}>{x.operator||'—'}</span>
+                    <span className="muted num" style={{fontSize:'var(--fs-xs)'}}>{fmtDateTime(x.created_at)}</span>
+                  </div>)
+            )}
+          </SectionCard>
+          </div>
+          <div style={{marginTop:'var(--sp-4)'}}>
+          <SectionCard eyebrow="活动" title={`传代历史（${detail.events.length}）`} bleed>
+            {detail.events.length === 0 ? (
+              <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="尚无传代记录" hint="登记活化 / 转板 / 转管后按时间倒序展示" /></div>
+            ) : (
+              detail.events.map((e:any)=>
+                  <div key={e.id} style={{display:'flex',alignItems:'center',gap:'var(--sp-3)',padding:'10px var(--sp-5)',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)'}}>
+                    <span className="num" style={{minWidth:88}}>{e.activation_date||'—'}</span>
+                    <span className={`pill ${e.kind==='tube'?'warn':e.kind==='plate'?'ok':''}`}>{SC_KIND_LABEL[e.kind]||'—'}</span>
+                    <span className="muted" style={{marginLeft:'auto'}}>{e.operator||'—'}</span>
+                    <StatusPill status={e.result}/>
+                  </div>)
+            )}
+          </SectionCard>
+          </div>
         </>)}
       </Drawer>
 
