@@ -9,6 +9,8 @@ import Dict from './pages/Dict';
 // 重量级路由按需懒加载：echarts(分析) / xlsx(FTA 导入) 拆出主块，减小首屏 JS
 const Settings = lazy(() => import('./pages/Settings'));
 const FtaHub = lazy(() => import('./pages/fta/FtaHub'));
+// FTA DNA 的位置树管理（v1.20.10 拆分）：固定 fta_dna 域，独立于菌株库的「冻存管与位置」
+const FtaLocations = lazy(() => import('./pages/isolate/Locations'));
 const IsolateHub = lazy(() => import('./pages/isolate/IsolateHub'));
 const AnalyticsHub = lazy(() => import('./pages/analytics/AnalyticsHub'));
 const PrintHub = lazy(() => import('./pages/print/PrintHub'));
@@ -192,7 +194,7 @@ export default function App() {
           </div>
         </div>
         <Suspense fallback={<div className="skeleton skeleton-card" style={{ height: 160 }} />}>
-          {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/primers') ? <Primers /> : effectiveRoute.startsWith('#/files') ? <FileHub /> : effectiveRoute.startsWith('#/messages') ? <Messages /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
+          {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub /> : effectiveRoute.startsWith('#/fta/locations') ? <FtaLocations fixedDomain="fta_dna" /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/primers') ? <Primers /> : effectiveRoute.startsWith('#/files') ? <FileHub /> : effectiveRoute.startsWith('#/messages') ? <Messages /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
         </Suspense>
       </main>
       <Toaster />

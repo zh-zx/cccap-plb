@@ -20,6 +20,16 @@ function DuePill({ due }: { due: any }) {
   return <span className={cls}>{due.overdue ? `逾期 ${-due.days_left} 天` : `${due.days_left} 天后`}</span>;
 }
 
+// 最新一次巡检状态 pill（v1.20.10）：一切以最新一次巡检结果为准——
+// normal=绿「正常」；其余状态（open/resolved 的异常）=红「异常」；从没巡检过=灰「未巡检」。
+// 数据来自列表接口的 last_insp_status / last_insp_issue / last_insp_date 三个字段。
+function InspPill({ iso }: { iso: any }) {
+  if (!iso.last_insp_status) return <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>未巡检</span>;
+  const abnormal = iso.last_insp_status !== 'normal';
+  const tip = `最新巡检（${iso.last_insp_date || '日期未填'}）：${abnormal ? (iso.last_insp_issue || '异常') : '正常'}`;
+  return <span className={`pill ${abnormal ? 'danger' : 'ok'}`} title={tip}>{abnormal ? '异常' : '正常'}</span>;
+}
+
 export default function Isolates() {
   const [rows,setRows]=useState<any[]>([]); const [total,setTotal]=useState(0);
   const [page,setPage]=useState(1); const size=25; const [q,setQ]=useState(''); const [country,setCountry]=useState('');
@@ -149,32 +159,38 @@ export default function Isolates() {
       </div>
       {view==='list' && <>
       <div className="card" style={{overflow:'auto'}}>
-        <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th className="num">分离年</th><th>地区</th><th>省/州</th><th>寄主</th><th>来源院所</th><th className="num">最近活化</th><th>到期</th></tr></thead>
+        <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th className="num">分离年</th><th>地区</th><th>省/州</th><th>寄主</th><th>来源院所</th><th className="num">最近活化</th><th>巡检</th><th>到期</th></tr></thead>
         <tbody>{rows.map(iso=>(
           <tr key={iso.id} style={{cursor:'pointer'}} onClick={()=>openIso(iso)}>
             <td onClick={e=>e.stopPropagation()}><input type="checkbox" checked={selected.has(iso.id)} onChange={()=>toggleSel(iso.id)}/></td>
             <td className="mono" style={{fontWeight:600}}>{iso.isolate_no}</td>
             <td className="num">{iso.isolation_year||'—'}</td><td className="mono">{iso.country||'—'}</td>
             <td>{iso.region||'—'}</td><td>{iso.host||'—'}</td><td>{iso.source_org||'—'}</td><td className="num">{iso.last_activation_date||'—'}</td>
+            <td><InspPill iso={iso}/></td>
             <td><span className="muted" style={{fontSize:'var(--fs-xs)'}}>打开详情查看到期</span></td>
           </tr> ))}
-        {rows.length===0 && <tr><td colSpan={9}><EmptyState icon={<Microscope size={20}/>} title="还没有菌株" hint="点“+ 新菌株”录入，或从 Excel 批量导入"/></td></tr>}</tbody></table>
+        {rows.length===0 && <tr><td colSpan={10}><EmptyState icon={<Microscope size={20}/>} title="还没有菌株" hint="点“+ 新菌株”录入，或从 Excel 批量导入"/></td></tr>}</tbody></table>
       </div>
       <Pagination page={page} size={size} total={total} onPage={setPage}/>
       </>}
       {view==='card' && (
         <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(220px,1fr))',gap:'var(--sp-4)'}}>
           {cardRows.map(iso=>(
-            <div key={iso.id} className="card card-pad card-hover" style={{cursor:'pointer',display:'flex',flexDirection:'column',gap:'var(--sp-3)'}} onClick={()=>openIso(iso)}>
-              <span className="mono" style={{fontWeight:700}}>{iso.isolate_no}</span>
-              <div style={{display:'grid',gap:3,fontSize:'var(--fs-sm)'}}>
-                <div><span className="muted">地区</span> <span className="mono">{iso.country||'—'}</span></div>
-                <div><span className="muted">分离年</span> <span className="num">{iso.isolation_year||'—'}</span></div>
-                <div><span className="muted">最近活化</span> <span className="num">{iso.last_activation_date||'—'}</span></div>
-                <div><span className="muted">省/州</span> {iso.region||'—'} · <span className="muted">寄主</span> {iso.host||'—'}</div>
-                <div><span className="muted">来源院所</span> {iso.source_org||'—'}</div>
+            (()=>{ const abnormal = !!iso.last_insp_status && iso.last_insp_status!=='normal'; return (
+              <div key={iso.id} className="card card-pad card-hover" style={{cursor:'pointer',display:'flex',flexDirection:'column',gap:'var(--sp-3)',
+                ...(abnormal ? { background:'color-mix(in srgb, var(--danger) 8%, transparent)', borderLeft:'3px solid var(--danger)' } : {})}} onClick={()=>openIso(iso)}
+                title={abnormal?'最新巡检异常的菌株，卡片以淡红底色醒目提示':'最新巡检结果见「巡检」一行'}>
+                <span className="mono" style={{fontWeight:700}}>{iso.isolate_no}</span>
+                <div style={{display:'grid',gap:3,fontSize:'var(--fs-sm)'}}>
+                  <div><span className="muted">巡检</span> <InspPill iso={iso}/></div>
+                  <div><span className="muted">地区</span> <span className="mono">{iso.country||'—'}</span></div>
+                  <div><span className="muted">分离年</span> <span className="num">{iso.isolation_year||'—'}</span></div>
+                  <div><span className="muted">最近活化</span> <span className="num">{iso.last_activation_date||'—'}</span></div>
+                  <div><span className="muted">省/州</span> {iso.region||'—'} · <span className="muted">寄主</span> {iso.host||'—'}</div>
+                  <div><span className="muted">来源院所</span> {iso.source_org||'—'}</div>
+                </div>
               </div>
-            </div>
+            ); })()
           ))}
           {cardRows.length===0 && <div className="card card-pad"><EmptyState icon={<Microscope size={20}/>} title="没有匹配的菌株" hint="调整筛选，或点“+ 新菌株”录入"/></div>}
         </div>
@@ -220,6 +236,16 @@ export default function Isolates() {
             </div>
             <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit, minmax(150px, 1fr))',gap:'var(--sp-4) var(--sp-5)'}}>
               <div><div className="label">当前到期</div><div style={{marginTop:6}}><DuePill due={detail.due}/></div></div>
+              <div><div className="label" title="以最新一次巡检结果为准：正常=绿，异常=红（已解决的异常也按异常显示）">最近巡检</div>
+                <div style={{marginTop:6}}>{detail.lastInspection ? (
+                  <span className={`pill ${detail.lastInspection.status==='normal'?'ok':'danger'}`}
+                    title={`${detail.lastInspection.inspect_date||'日期未填'} · ${detail.lastInspection.status==='normal'?'正常':(detail.lastInspection.issue_zh||detail.lastInspection.issue||'异常')}`}>
+                    {detail.lastInspection.status==='normal'?'正常':'异常'}
+                  </span>
+                ) : <span className="muted">未巡检</span>}
+                {detail.lastInspection && detail.lastInspection.status!=='normal' && (
+                  <div className="muted" style={{fontSize:'var(--fs-xs)',marginTop:4}}>{detail.lastInspection.issue_zh||detail.lastInspection.issue||'异常'} · {detail.lastInspection.inspect_date||'日期未填'}</div>
+                )}</div></div>
               <div><div className="label">最近活化</div><div className="num" style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.last_activation_date||'—'}</div></div>
               <div><div className="label">分离年份 / 国别</div><div className="num" style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.isolation_year||'—'} · {detail.isolate.country||'—'}</div></div>
               <div><div className="label">省/州 · 寄主</div><div style={{marginTop:6,fontSize:'var(--fs-md)'}}>{detail.isolate.region||'—'} · {detail.isolate.host||'—'}</div></div>
@@ -246,16 +272,20 @@ export default function Isolates() {
               <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="本菌株暂无巡检记录" hint="操作员巡检后，异常与自动补记的「正常」都会显示在这里" /></div>
             ) : (
               (detail.inspections||[]).map((x:any)=>
+                  (()=>{ // v1.20.10 口径：除 normal（自动补记的正常）外，open/resolved 的异常记录一律红色醒目
+                    const abnormal = x.status!=='normal';
+                    return (
                   <div key={x.id} style={{display:'flex',alignItems:'center',gap:'var(--sp-3)',padding:'10px var(--sp-5)',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)',flexWrap:'wrap',
-                    ...(x.status==='open'?{borderLeft:'3px solid var(--danger)',background:'color-mix(in srgb, var(--danger) 6%, transparent)'}:{})}}>
+                    ...(abnormal?{borderLeft:'3px solid var(--danger)',background:'color-mix(in srgb, var(--danger) 6%, transparent)'}:{})}}>
                     <span className="num" style={{minWidth:88}}>{x.inspect_date||'—'}</span>
-                    <span className={`pill ${x.status==='open'?'danger':x.status==='normal'?'ok':''}`}>{x.status==='normal'?'正常':(x.issue_zh||x.issue||'—')}</span>
+                    <span className={`pill ${abnormal?'danger':'ok'}`}>{x.status==='normal'?'正常':(x.issue_zh||x.issue||'—')}</span>
                     <span className="muted">{CAT_LABEL[x.category]||x.category}</span>
                     {x.note && <span className="muted" style={{flex:'1 1 120px',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{x.note}</span>}
                     <span className="muted" style={{marginLeft:'auto'}}>{x.operator||'—'}</span>
                     <span className="muted num" style={{fontSize:'var(--fs-xs)'}}>{fmtDateTime(x.created_at)}</span>
-                  </div>)
-            )}
+                  </div>
+                  ); })()
+              ))}
           </SectionCard>
           </div>
           <div style={{marginTop:'var(--sp-4)'}}>

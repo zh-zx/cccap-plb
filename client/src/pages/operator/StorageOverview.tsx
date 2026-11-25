@@ -86,7 +86,8 @@ export default function StorageOverview() {
   useEffect(() => {
     (async () => {
       try {
-        const r = await api<{ tree: TreeRow[] }>('/api/storage/overview');
+        // v1.20.10 存储分域：操作员 3D 视图只展示菌域（FTA DNA 的位置在 FTA 卡管理→DNA 存放位置）
+        const r = await api<{ tree: TreeRow[] }>('/api/storage/overview?domain=isolate');
         setTree(r.tree || []);
       } catch { /* 空态 */ } finally { setLoading(false); }
     })();

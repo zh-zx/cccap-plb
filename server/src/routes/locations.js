@@ -132,6 +132,13 @@ export default async function locationsRoutes(fastify) {
       parentNode = get('SELECT * FROM storage_node WHERE id=?', [d.parent_id]);
       if (!parentNode) return reply.status(400).send({ error: '上级位置不存在' });
     }
+    // 层级规则（由外到内：设备 → 层/侧（可选）→ 冻存盒 → 孔位）：
+    // 根级只能建设备；层/侧只能挂设备；冻存盒必须挂在设备或层/侧下（不允许与设备平级躺在根级）；
+    // 孔位只随盒的行列自动生成，手工建也必须挂在盒下。
+    if (kind === 'device' && parentNode) return reply.status(400).send({ error: '设备是顶层位置，不能再挂在其他位置下' });
+    if (kind === 'level' && (!parentNode || parentNode.kind !== 'device')) return reply.status(400).send({ error: '层/侧只能建在设备下' });
+    if (kind === 'box' && (!parentNode || !['device', 'level'].includes(parentNode.kind))) return reply.status(400).send({ error: '冻存盒必须挂在设备（或设备下的层/侧）里，不能与设备平级' });
+    if (kind === 'slot' && (!parentNode || parentNode.kind !== 'box')) return reply.status(400).send({ error: '孔位只能建在冻存盒下' });
     const parentDomain = parentNode ? (parentNode.domain || 'isolate') : null;
     if (parentNode && requestedDomain && requestedDomain !== parentDomain) return reply.status(400).send({ error: '子节点归属域必须与上级一致' });
     const domain = parentNode ? parentDomain : (requestedDomain || 'isolate');
@@ -161,12 +168,20 @@ export default async function locationsRoutes(fastify) {
     let parent = node.parent_id;
     if ('parent_id' in d) {
       const target = d.parent_id || null;
-      if (target === null) parent = null;
-      else {
+      if (target === null) {
+        // 层级规则：只有设备可以是顶层位置，其余节点不许移出设备变成根级平级
+        if (node.kind !== 'device') return reply.status(400).send({ error: '只有设备可以是顶层位置，其余位置必须挂在设备/层·侧/盒里' });
+        parent = null;
+      } else {
         if (!get('SELECT 1 FROM storage_node WHERE id=?', [target])) return reply.status(400).send({ error: '目标位置不存在' });
         if (target === node.id || isDescendant(node.id, target)) return reply.status(400).send({ error: '不能移动到自身或其下级' });
-        const targetDomain = (get('SELECT domain FROM storage_node WHERE id=?', [target]) || {}).domain || 'isolate';
+        const targetNode = get('SELECT kind, domain FROM storage_node WHERE id=?', [target]);
+        const targetDomain = targetNode.domain || 'isolate';
         if ((node.domain || 'isolate') !== targetDomain) return reply.status(400).send({ error: '子节点归属域必须与上级一致' });
+        // 层级规则（与 POST 一致）：层/侧只进设备；盒只进设备或层/侧；孔位随盒整体移动，不单独挪
+        if (node.kind === 'level' && targetNode.kind !== 'device') return reply.status(400).send({ error: '层/侧只能移动到设备下' });
+        if (node.kind === 'box' && !['device', 'level'].includes(targetNode.kind)) return reply.status(400).send({ error: '冻存盒只能移动到设备或层/侧下' });
+        if (node.kind === 'slot') return reply.status(400).send({ error: '孔位随冻存盒一起移动，不能单独移动' });
         parent = target;
       }
     }

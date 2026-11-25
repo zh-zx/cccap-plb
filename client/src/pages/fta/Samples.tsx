@@ -699,7 +699,7 @@ export default function Samples() {
               {draft.dna_location_node_id && <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>当前：{dnaPath || `${String(draft.dna_location_node_id).slice(0, 8)}…（路径未知）`}</span>}
               {locOpts.length === 0 && (
                 <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>
-                  还没有 FTA DNA 保存设备。到「存储位置」页，顶部切换到「FTA DNA 域」后新建设备与盒。
+                  还没有 FTA DNA 保存设备。到 FTA 卡管理的「位置树管理」（#/fta/locations）新建设备与盒。
                 </span>
               )}
               <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>这里选的是 FTA 卡提取的 DNA 存放孔位，与菌（冻存管）的存放位置分开管理。批量入盒更快：回到列表勾选样品点「入 DNA 盒」，系统自动找空孔连续排（没提取完也能先入盒占位）。</span>
@@ -752,7 +752,7 @@ export default function Samples() {
           </div>
           {dnaBoxes.length === 0 ? (
             <EmptyState icon={<Grid3x3 size={20} />} title="还没有 FTA DNA 保存盒"
-              hint="DNA 与菌株分开存放：到「存储位置」页，顶部切换到「FTA DNA 域」后新建设备（可设层），在设备/层下新建保存盒并填行列数（如 8×12 自动生成 96 个孔位）；建好后回来这里入盒。" />
+              hint="DNA 与菌株分开存放：到 FTA 卡管理的「位置树管理」新建设备（可设层），在设备/层下新建保存盒并填行列数（如 8×12 自动生成 96 个孔位）；建好后回来这里入盒。" />
           ) : (
             <>
               <div className="field" style={{ minWidth: 320 }}>
