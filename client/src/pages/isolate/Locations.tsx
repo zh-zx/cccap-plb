@@ -44,6 +44,11 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
   const [openIso, setOpenIso] = useState<any>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [nf, setNf] = useState<any>({ kind: 'device', name: '', rows: '', cols: '' });
+  // 角色感知（v1.20.11）：admin/editor 可管理；operator 只能「放回设备…」（后端窄特例），其余按钮隐藏
+  const [role, setRole] = useState('');
+  const canWrite = role === 'admin' || role === 'editor';
+  const isOperator = role === 'operator';
+  useEffect(() => { api('/api/auth/me').then((r: any) => setRole(r.user?.role || '')).catch(() => {}); }, []);
   // 层数/双开门（设备）
   const [lvOpen, setLvOpen] = useState(false);
   const [lvForm, setLvForm] = useState<any>({ count: 1, doubleDoor: false });
@@ -131,10 +136,11 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {domain === 'isolate' && <a className="btn btn-ghost btn-sm" href="#/operator/storage"><Boxes size={16} />3D 存储视图</a>}
           {trail.length > 0 && <button className="btn btn-ghost btn-sm" onClick={up}><ArrowLeft size={16} />上级</button>}
-          {nodeKind === 'device' && <button className="btn btn-ghost btn-sm" onClick={() => { setLvForm({ count: 1, doubleDoor: false }); setLvOpen(true); }}><Layers size={16} />设置层数/双开门</button>}
-          {isBox && <button className="btn btn-ghost btn-sm" onClick={() => { setCapForm({ rows: data?.rows || '', cols: data?.cols || '' }); setCapOpen(true); }}><Grid3x3 size={16} />容量/孔位</button>}
-          {isBox && <button className="btn btn-ghost btn-sm" onClick={openMove}><Move size={16} />移动到…</button>}
-          {kinds && <button className="btn btn-primary btn-sm" onClick={openAdd}><Plus size={16} />新建{newLabel}</button>}
+          {canWrite && nodeKind === 'device' && <button className="btn btn-ghost btn-sm" onClick={() => { setLvForm({ count: 1, doubleDoor: false }); setLvOpen(true); }}><Layers size={16} />设置层数/双开门</button>}
+          {canWrite && isBox && <button className="btn btn-ghost btn-sm" onClick={() => { setCapForm({ rows: data?.rows || '', cols: data?.cols || '' }); setCapOpen(true); }}><Grid3x3 size={16} />容量/孔位</button>}
+          {canWrite && isBox && <button className="btn btn-ghost btn-sm" onClick={openMove}><Move size={16} />移动到…</button>}
+          {isOperator && domain === 'isolate' && isBox && <button className="btn btn-ghost btn-sm" onClick={openMove}><Move size={16} />放回设备…</button>}
+          {canWrite && kinds && <button className="btn btn-primary btn-sm" onClick={openAdd}><Plus size={16} />新建{newLabel}</button>}
         </div>} />
 
       <div className="muted" style={{ marginBottom: 'var(--sp-4)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -249,8 +255,8 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
         </div>
       </Modal>
 
-      <Modal open={moveOpen} onClose={() => setMoveOpen(false)} title="移动到…"
-        footer={<><button className="btn btn-ghost" onClick={() => setMoveOpen(false)}>取消</button><button className="btn btn-primary" onClick={doMove} disabled={!moveTarget}>移动</button></>}>
+      <Modal open={moveOpen} onClose={() => setMoveOpen(false)} title={isOperator ? '放回设备…' : '移动到…'}
+        footer={<><button className="btn btn-ghost" onClick={() => setMoveOpen(false)}>取消</button><button className="btn btn-primary" onClick={doMove} disabled={!moveTarget}>{isOperator ? '放回' : '移动'}</button></>}>
         <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
           <div className="field" title="冻存盒只能放进设备或设备下的层/侧，不能与设备平级。">
             <span className="label">目标位置（设备 / 层·侧）</span>
@@ -259,7 +265,11 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
               {moveOpts.map(o => <option key={o.id} value={o.id}>{o.label}</option>)}
             </select>
           </div>
-          <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>把当前冻存盒移动到所选设备或层/侧之下。</div>
+          {isOperator ? (
+            <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>巡检完成后，把当前冻存盒放回所选设备或层/侧之下。改名、新建等请联系管理员。</div>
+          ) : (
+            <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>把当前冻存盒移动到所选设备或层/侧之下。</div>
+          )}
         </div>
       </Modal>
     </div>

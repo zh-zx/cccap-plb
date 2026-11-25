@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ScanLine, Search, X, ShieldCheck, Play, CheckCheck, Ban, ClipboardList } from 'lucide-react';
+import { ScanLine, Search, X, ShieldCheck, Play, CheckCheck, Ban, ClipboardList, ArchiveRestore, Boxes } from 'lucide-react';
 import { api, qs } from '../../api';
 import { PageHeader, SectionCard, EmptyState, SkeletonLines, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
@@ -57,6 +57,49 @@ export default function Inspection() {
   const [boxes, setBoxes] = useState<LocNode[]>([]);
   const [dev, setDev] = useState(''); const [lvl, setLvl] = useState(''); const [box, setBox] = useState('');
   const [hist, setHist] = useState<InspBatch[]>([]);
+
+  // —— 巡检后放回冻存盒（v1.20.11 窄特例：operator 仅可把盒放回设备/层）——
+  type PutBackBoxOpt = { id: string; name: string; device: string; current: string };
+  type PutBackTargetOpt = { id: string; label: string };
+  const [pbBoxOpts, setPbBoxOpts] = useState<PutBackBoxOpt[]>([]);
+  const [pbTargets, setPbTargets] = useState<PutBackTargetOpt[]>([]);
+  const [pbBox, setPbBox] = useState('');
+  const [pbTarget, setPbTarget] = useState('');
+  const [pbBusy, setPbBusy] = useState(false);
+
+  async function loadPutBack() {
+    try {
+      const r = await api<{ tree: any[] }>('/api/storage/overview?domain=isolate');
+      const boxOpts: PutBackBoxOpt[] = [];
+      const targets: PutBackTargetOpt[] = [];
+      for (const t of r.tree || []) {
+        const devName = t.device?.name || '设备';
+        targets.push({ id: t.device.id, label: devName });
+        for (const lv of t.levels || []) targets.push({ id: lv.id, label: `${devName} └ ${lv.label}` });
+        for (const b of t.boxes || []) {
+          const current = b.level ? `${devName} · ${b.level}` : devName;
+          boxOpts.push({ id: b.id, name: b.name, device: devName, current });
+        }
+      }
+      setPbBoxOpts(boxOpts); setPbTargets(targets);
+    } catch { /* 下拉为空态即可 */ }
+  }
+  useEffect(() => { void loadPutBack(); }, []);
+
+  async function putBack() {
+    if (!pbBox || !pbTarget) { toast('请先选择冻存盒和放回位置', 'warn'); return; }
+    setPbBusy(true);
+    try {
+      const b = pbBoxOpts.find(x => x.id === pbBox);
+      await api(`/api/locations/${pbBox}`, { method: 'PATCH', body: JSON.stringify({ parent_id: pbTarget }) });
+      toast(`已放回「${b?.name || '冻存盒'}」`, 'ok');
+      setPbBox(''); setPbTarget('');
+      void loadPutBack(); // 选项里的「当前位置」恢复最新
+    } catch (e: any) {
+      toast(e.message || '放回失败', 'danger');
+    } finally { setPbBusy(false); }
+  }
+  const pbDevices = Array.from(new Set(pbBoxOpts.map(b => b.device)));
 
   async function load() {
     try {
@@ -337,6 +380,48 @@ export default function Inspection() {
           </div>
         )}
       </SectionCard>
+
+      <div style={{ marginTop: 'var(--sp-5)' }}>
+        <SectionCard eyebrow="巡检收尾" title="巡检后放回冻存盒"
+          actions={pbBoxOpts.length > 0 && <button className="btn btn-ghost btn-sm" onClick={() => void loadPutBack()}>刷新</button>}>
+          {pbBoxOpts.length === 0 ? (
+            <EmptyState icon={<Boxes size={20} />} title="暂无冻存盒" hint="管理员建好设备和冻存盒后，这里可以把巡检取出的盒子放回去" />
+          ) : (
+            <>
+              <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 'var(--sp-3)' }}>
+                巡检时把冻存盒从设备取出来了？检查完放回来：先选盒子，再选放回哪里，点「放回」。放回原位置也可以，等于重新确认一遍位置；改名、新建设备等请联系管理员。
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 'var(--sp-4)' }}>
+                <div className="field" title="手里正在放回的是哪个冻存盒；括号里是系统记录的当前位置。">
+                  <span className="label">冻存盒（手里这个）</span>
+                  <select className="select" value={pbBox} onChange={e => setPbBox(e.target.value)}>
+                    <option value="">请选择冻存盒…</option>
+                    {pbDevices.map(d => (
+                      <optgroup key={d} label={d}>
+                        {pbBoxOpts.filter(b => b.device === d).map(b => (
+                          <option key={b.id} value={b.id}>{b.name}（当前在：{b.current}）</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+                <div className="field" title="放回哪台设备（或设备下的哪一层 / 哪一侧）。">
+                  <span className="label">放回到（设备 / 层·侧）</span>
+                  <select className="select" value={pbTarget} onChange={e => setPbTarget(e.target.value)}>
+                    <option value="">请选择位置…</option>
+                    {pbTargets.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--sp-4)' }}>
+                <button className="btn btn-primary" disabled={pbBusy || !pbBox || !pbTarget} onClick={putBack}>
+                  <ArchiveRestore size={16} /> {pbBusy ? '放回中…' : '放回'}
+                </button>
+              </div>
+            </>
+          )}
+        </SectionCard>
+      </div>
 
       <div style={{ marginTop: 'var(--sp-5)' }}>
         <SectionCard eyebrow="上报" title="登记异常（支持批量）"

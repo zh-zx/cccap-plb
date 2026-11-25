@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 import { all, get, run } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
-import { canEdit } from '../middleware/permissions.js';
+import { canEdit, canPutBackBox } from '../middleware/permissions.js';
+import { writeAudit } from '../lib/audit.js';
 import { computeDue, cycleMonths } from '../services/isolate.js';
 import { ftaBySlot } from '../services/fta-dna.js';
 const uuid = () => crypto.randomUUID();
@@ -155,7 +156,9 @@ export default async function locationsRoutes(fastify) {
     return { id, generated, domain };
   });
   // 更新节点：名称/编码/元数据/父节点（移动）；盒改行列或显式 generate_slots 时幂等补齐孔位。
-  fastify.patch('/api/locations/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+  // 守卫 canPutBackBox：admin/editor 全量放行（行为不变）；operator 仅放行「放回冻存盒」窄特例
+  // （body 恰好只有非空 parent_id、目标节点是菌域冻存盒），其余 403——层级/跨域校验仍由本处理器把关。
+  fastify.patch('/api/locations/:id', { preHandler: [authMiddleware, canPutBackBox] }, async (req, reply) => {
     const node = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
     if (!node) return reply.status(404).send({ error: '未找到' });
     const d = req.body || {};
@@ -195,6 +198,16 @@ export default async function locationsRoutes(fastify) {
     const rowsColsChanged = metaGiven && ((+prevMeta.rows || 0) !== rows || (+prevMeta.cols || 0) !== cols);
     if (node.kind === 'box' && rows > 0 && cols > 0 && (d.generate_slots || rowsColsChanged)) {
       generatedSlots = ensureSlots(node.id, rows, cols);
+    }
+    // v1.20.11：operator「放回冻存盒」落审计（放回原位无变化不写，避免噪音）。
+    // admin/editor 移动沿用既有行为（不写审计），不混入本次改动。
+    if (req.user?.role === 'operator' && 'parent_id' in d && parent !== node.parent_id) {
+      writeAudit({
+        table: 'storage_node', recordId: node.id, action: 'put_back_box',
+        before: { name: node.name, parent_id: node.parent_id },
+        after: { name, parent_id: parent },
+        req,
+      });
     }
     return { success: true, generatedSlots };
   });
