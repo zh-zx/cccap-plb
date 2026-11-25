@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { ScanLine, Search, X, ShieldCheck } from 'lucide-react';
-import { api } from '../../api';
+import { ScanLine, Search, X, ShieldCheck, Play, CheckCheck, Ban, ClipboardList } from 'lucide-react';
+import { api, qs } from '../../api';
 import { PageHeader, SectionCard, EmptyState, SkeletonLines, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
 import {
-  useDict, useIsolateSearch, IsoSearchResults, dictLabel, fmtDateTime,
+  useDict, useIsolateSearch, IsoSearchResults, dictLabel, fmtDateTime, localToday,
   type IsoRow,
 } from './shared';
 
@@ -16,6 +16,21 @@ type Inspection = {
   note?: string | null; operator: string; created_at: string;
 };
 type BatchResult = { code: string; ok: boolean; id?: string; isolate_no?: string; error?: string };
+
+// 巡检批次（v1.20.9）：先圈范围 → 批内报异常 → 提交时范围内未上报的自动补「正常」
+type InspBatch = {
+  id: string; operator: string; inspect_date: string;
+  scope_type: 'all' | 'location'; scope_node_id: string | null; scope_path: string | null;
+  category: string; status: 'open' | 'submitted' | 'cancelled';
+  created_at: string; submitted_at?: string | null;
+  summary?: { checked: number; abnormal: number; normal: number } | null;
+  reported_count?: number;
+};
+type LocNode = { id: string; name: string; kind: string };
+
+const STATUS_PILL: Record<string, string> = { open: 'warn', submitted: 'ok', cancelled: '' };
+const STATUS_LABEL: Record<string, string> = { open: '进行中', submitted: '已提交', cancelled: '已放弃' };
+const scopeLabel = (b: InspBatch) => (b.scope_type === 'all' ? '全库在存' : (b.scope_path || '指定存储位置'));
 
 export default function Inspection() {
   const issues = useDict('inspect_issue');
@@ -30,13 +45,107 @@ export default function Inspection() {
   const [resolving, setResolving] = useState('');
   const lastScan = useRef({ code: '', at: 0 });
 
+  // —— 巡检批次状态 ——
+  const [batch, setBatch] = useState<InspBatch | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [scopeType, setScopeType] = useState<'all' | 'location'>('all');
+  const [batchCategory, setBatchCategory] = useState('tube');
+  const [batchDate, setBatchDate] = useState(localToday());
+  // 位置级联：设备 → 层 → 盒（选到任意一级都行，范围含其下全部）
+  const [devs, setDevs] = useState<LocNode[]>([]);
+  const [levels, setLevels] = useState<LocNode[]>([]);
+  const [boxes, setBoxes] = useState<LocNode[]>([]);
+  const [dev, setDev] = useState(''); const [lvl, setLvl] = useState(''); const [box, setBox] = useState('');
+  const [hist, setHist] = useState<InspBatch[]>([]);
+
   async function load() {
     try {
       const r = await api<{ rows: Inspection[] }>('/api/inspections?status=open&limit=100');
       setRows(r.rows || []);
     } catch { /* 空态 */ } finally { setLoading(false); }
   }
-  useEffect(() => { void load(); }, []);
+  async function loadHist() {
+    try {
+      const r = await api<{ rows: InspBatch[] }>(`/api/inspection-batches${qs({ limit: 30 })}`);
+      setHist(r.rows || []);
+    } catch { /* 历史加载失败不阻断 */ }
+  }
+  async function loadBatch() {
+    try {
+      const r = await api<{ rows: InspBatch[] }>(`/api/inspection-batches${qs({ status: 'open', mine: 1, limit: 1 })}`);
+      const b = r.rows?.[0] || null;
+      if (!b) { setBatch(null); return; }
+      const d = await api<InspBatch>(`/api/inspection-batches/${b.id}`);
+      setBatch({ ...b, reported_count: d.reported_count });
+      setCategory(b.category); // 批内上报默认沿用批次的检查类别
+    } catch { /* 未恢复批次也可手动开始 */ }
+  }
+  useEffect(() => { void load(); void loadBatch(); void loadHist(); }, []);
+
+  async function loadChildren(parent: string, slot: 'lvl' | 'box') {
+    try {
+      const r = await api<{ rows: LocNode[] }>(`/api/locations${qs({ parent })}`);
+      const rows = (r.rows || []).filter(n => n.kind !== 'slot'); // 批次圈到盒就够了，不必选孔位
+      if (slot === 'lvl') { setLevels(rows); setBoxes([]); } else setBoxes(rows);
+    } catch { /* 级联加载失败时下拉为空 */ }
+  }
+  function pickDev(id: string) { setDev(id); setLvl(''); setBox(''); setLevels([]); setBoxes([]); if (id) void loadChildren(id, 'lvl'); }
+  function pickLvl(id: string) { setLvl(id); setBox(''); setBoxes([]); if (id) void loadChildren(id, 'box'); }
+  function pickBox(id: string) { setBox(id); }
+
+  async function startBatch() {
+    const scopeNodeId = box || lvl || dev;
+    if (scopeType === 'location' && !scopeNodeId) { toast('按位置巡检请先选存储位置（设备 / 层 / 盒选到任意一级即可）', 'warn'); return; }
+    setBatchBusy(true);
+    try {
+      const b = await api<InspBatch>('/api/inspection-batches', {
+        method: 'POST',
+        body: JSON.stringify({
+          scope_type: scopeType,
+          scope_node_id: scopeType === 'location' ? scopeNodeId : undefined,
+          category: batchCategory,
+          inspect_date: batchDate,
+        }),
+      });
+      setBatch(b); setCategory(b.category);
+      toast('巡检批次已开始：扫码 / 输入编号上报异常，完成后点「完成巡检」', 'ok');
+      void loadHist();
+    } catch (e: any) {
+      toast(e.message || '开始巡检失败', 'danger');
+    } finally { setBatchBusy(false); }
+  }
+
+  async function refreshReported(id: string) {
+    try {
+      const d = await api<InspBatch>(`/api/inspection-batches/${id}`);
+      setBatch(prev => (prev && prev.id === id ? { ...prev, reported_count: d.reported_count } : prev));
+    } catch { /* 忽略 */ }
+  }
+
+  async function finishBatch() {
+    if (!batch) return;
+    setBatchBusy(true);
+    try {
+      const r = await api<{ checked: number; abnormal: number; normal: number }>(`/api/inspection-batches/${batch.id}/submit`, { method: 'POST' });
+      toast(`巡检完成：共检查 ${r.checked} 支 · 异常 ${r.abnormal} · 正常 ${r.normal}`, 'ok');
+      setBatch(null); void loadHist(); void load();
+    } catch (e: any) {
+      toast(e.message || '提交失败', 'danger');
+    } finally { setBatchBusy(false); }
+  }
+
+  async function cancelBatch() {
+    if (!batch) return;
+    if (!window.confirm('放弃后，本次已上报的异常记录仍会保留，但不会为其他菌株自动补「正常」记录。确定放弃本次巡检？')) return;
+    setBatchBusy(true);
+    try {
+      await api(`/api/inspection-batches/${batch.id}/cancel`, { method: 'POST' });
+      toast('已放弃本次巡检', 'warn');
+      setBatch(null); void loadHist();
+    } catch (e: any) {
+      toast(e.message || '操作失败', 'danger');
+    } finally { setBatchBusy(false); }
+  }
 
   function addRow(r: IsoRow) {
     setItems(list => (list.some(i => i.isolate_no === r.isolate_no) ? list : [...list, r]));
@@ -78,12 +187,17 @@ export default function Inspection() {
     try {
       const r = await api<{ results: BatchResult[]; inserted: number }>('/api/inspections/batch', {
         method: 'POST',
-        body: JSON.stringify({ category, issue, note: note.trim() || undefined, items: items.map(i => i.isolate_no) }),
+        body: JSON.stringify({
+          category, issue, note: note.trim() || undefined,
+          items: items.map(i => i.isolate_no),
+          batch_id: batch?.id || undefined, // 有进行中的批次时挂到批次下
+        }),
       });
       const bad = r.results.filter(x => !x.ok);
       if (!bad.length) toast(`已统一上报 ${r.inserted} 条异常`, 'warn');
       else toast(`成功 ${r.inserted} 条、失败 ${bad.length} 条：${bad.slice(0, 2).map(b => `${b.code}（${b.error}）`).join('；')}${bad.length > 2 ? '…' : ''}`, 'danger');
       setItems([]); setIssue(''); setNote(''); clearResults();
+      if (batch) void refreshReported(batch.id);
       void load();
     } catch (e: any) {
       toast(e.message || '上报失败', 'danger');
@@ -110,88 +224,201 @@ export default function Inspection() {
       <PageHeader
         eyebrow="操作员 · 晚疫病菌"
         title="巡检异常"
-        subtitle="先连续扫 / 输入多个编号，再选问题类型统一提交；未解决异常会在存储总览中高亮。"
+        subtitle="先开始一个巡检批次，再连续扫 / 输入编号上报异常；提交后批次内其余菌株自动记为「正常」，每次巡检都有迹可循。"
         actions={<a className="btn btn-ghost btn-sm" href="#/operator">← 返回工作台</a>}
       />
 
-      <SectionCard eyebrow="上报" title="登记异常（支持批量）">
-        {/* ① 收集编号：扫码（弹窗不关，连续扫）/ 手动输入回车 / 模糊结果点选 */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-          <button className="btn btn-primary" onClick={() => setScanOpen(true)}>
-            <ScanLine size={18} /> 扫码添加
-          </button>
-          <div className="field" style={{ flex: '1 1 260px', maxWidth: 460 }}>
-            <span className="label">输入菌株号 / 条码，回车加入本批</span>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <input
-                className="input mono" value={q} placeholder="如 PI-2024-001"
-                onChange={e => setQ(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') submitSearch(); }}
-              />
-              <button className="btn btn-ghost" onClick={submitSearch} disabled={!q.trim() || searching}>
-                <Search size={16} /> 加入
+      <SectionCard eyebrow="巡检批次" title={batch ? '巡检进行中' : '开始一次巡检'}
+        actions={batch && <span className="pill warn">{STATUS_LABEL.open}</span>}>
+        {batch ? (
+          /* ② 有进行中的批次：横幅 + 提交 / 放弃 */
+          <div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-4)', alignItems: 'center' }}>
+              <div>
+                <div className="label">检查范围</div>
+                <div style={{ fontWeight: 600 }}>{scopeLabel(batch)}</div>
+              </div>
+              <div>
+                <div className="label">检查类别</div>
+                <div style={{ fontWeight: 600 }}>{catLabel(batch.category)}</div>
+              </div>
+              <div>
+                <div className="label">巡检日期</div>
+                <div className="num" style={{ fontWeight: 600 }}>{batch.inspect_date}</div>
+              </div>
+              <div>
+                <div className="label">已上报异常</div>
+                <div className="num" style={{ fontWeight: 600 }}>{batch.reported_count ?? 0} 条</div>
+              </div>
+            </div>
+            <div className="muted" style={{ marginTop: 'var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
+              巡检中只上报异常菌株；点「完成巡检」后，范围内没有上报异常的菌株会自动记为「正常」。
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 'var(--sp-4)' }}>
+              <button className="btn btn-ghost" disabled={batchBusy} onClick={cancelBatch}>
+                <Ban size={16} /> {batchBusy ? '处理中…' : '放弃巡检'}
+              </button>
+              <button className="btn btn-primary" disabled={batchBusy} onClick={finishBatch}>
+                <CheckCheck size={16} /> {batchBusy ? '提交中…' : '完成巡检（提交）'}
               </button>
             </div>
           </div>
-        </div>
-
-        <IsoSearchResults rows={results} searching={searching} onPick={pick} />
-
-        {/* ② 已收集编号（chips，可单个移除 / 一键清空） */}
-        {items.length > 0 ? (
-          <div className="card" style={{ marginTop: 'var(--sp-3)', padding: 'var(--sp-3) var(--sp-4)' }}>
-            <div className="label" style={{ marginBottom: 8 }}>已收集 {items.length} 个编号（重复自动去重）</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {items.map(i => (
-                <span key={i.id} className="pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 8px 6px 12px' }}>
-                  <span className="mono" style={{ fontWeight: 600 }}>{i.isolate_no}</span>
-                  <button type="button" title="从本批移除" aria-label={`移除 ${i.isolate_no}`}
-                    onClick={() => removeRow(i.id)}
-                    style={{ display: 'inline-flex', alignItems: 'center', background: 'transparent', border: 0, color: 'inherit', cursor: 'pointer', padding: 0, lineHeight: 1 }}>
-                    <X size={13} />
-                  </button>
+        ) : (
+          /* ① 无进行中的批次：圈范围 → 开始 */
+          <div>
+            <div className="muted" style={{ marginBottom: 'var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
+              巡检批次 = 一次巡检的完整记录：先圈定这次要检查哪些菌株，巡检中只上报发现的异常；点「完成巡检」后其余菌株自动记为「正常」。
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 'var(--sp-4)' }}>
+              <div className="field" title="「全库在存」= 这次把库里有在存冻存管的菌株都查一遍（最常用）；「按存储位置」= 只查某个冰箱 / 层 / 盒里的菌株。">
+                <span className="label">检查范围</span>
+                <select className="select" value={scopeType} onChange={e => {
+                  const t = e.target.value === 'location' ? 'location' : 'all';
+                  setScopeType(t);
+                  if (t === 'location' && devs.length === 0) {
+                    void api<{ rows: LocNode[] }>(`/api/locations${qs({ root: 1, domain: 'isolate' })}`)
+                      .then(r => setDevs(r.rows || [])).catch(() => {});
+                  }
+                }}>
+                  <option value="all">全库在存（推荐）</option>
+                  <option value="location">按存储位置…</option>
+                </select>
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
+                  全库在存 = 库里有在存冻存管的菌株都算这次要查的
                 </span>
-              ))}
+              </div>
+              <div className="field" title="本次巡检主要以什么形式查看菌株，默认是清点冻存管。">
+                <span className="label">检查类别</span>
+                <select className="select" value={batchCategory} onChange={e => setBatchCategory(e.target.value)}>
+                  {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              </div>
+              <div className="field" title="这次巡检是哪天做的，默认今天；补记历史巡检时改成实际日期。">
+                <span className="label">巡检日期</span>
+                <input type="date" className="input" value={batchDate} onChange={e => setBatchDate(e.target.value)} />
+              </div>
+            </div>
+
+            {scopeType === 'location' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 'var(--sp-4)', marginTop: 'var(--sp-4)' }}>
+                <div className="field" title="只查这台设备（冰箱 / 冰柜）里的菌株。">
+                  <span className="label">设备（冰箱 / 冰柜）</span>
+                  <select className="select" value={dev} onChange={e => pickDev(e.target.value)}>
+                    <option value="">请选择…</option>
+                    {devs.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
+                  </select>
+                </div>
+                {levels.length > 0 && (
+                  <div className="field" title="只查这一层 / 这一侧；不需要可以留空。">
+                    <span className="label">层 / 侧（可选）</span>
+                    <select className="select" value={lvl} onChange={e => pickLvl(e.target.value)}>
+                      <option value="">全部层</option>
+                      {levels.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
+                    </select>
+                  </div>
+                )}
+                {boxes.length > 0 && (
+                  <div className="field" title="只查这一盒；不需要可以留空。">
+                    <span className="label">盒（可选）</span>
+                    <select className="select" value={box} onChange={e => pickBox(e.target.value)}>
+                      <option value="">全部盒</option>
+                      {boxes.map(n => <option key={n.id} value={n.id}>{n.name}</option>)}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--sp-4)' }}>
+              <button className="btn btn-primary" disabled={batchBusy} onClick={startBatch}>
+                <Play size={16} /> {batchBusy ? '创建中…' : '开始巡检'}
+              </button>
             </div>
           </div>
-        ) : (
-          <div className="muted" style={{ marginTop: 'var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
-            尚未收集编号 — 连续扫码或逐个输入后回车，都会加入同一个列表，最后统一提交。
-          </div>
         )}
-
-        {/* ③ 类别 + 问题 + 共用备注 */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 'var(--sp-4)', marginTop: 'var(--sp-4)' }}>
-          <div className="field">
-            <span className="label">检查类别（本批统一）</span>
-            <select className="select" value={category} onChange={e => setCategory(e.target.value)}>
-              {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
-          </div>
-          <div className="field">
-            <span className="label">问题类型（本批统一）</span>
-            <select className="select" value={issue} onChange={e => setIssue(e.target.value)}>
-              <option value="">请选择…</option>
-              {issues.map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
-            </select>
-          </div>
-        </div>
-
-        <div className="field" style={{ marginTop: 'var(--sp-4)' }}>
-          <span className="label">备注（可选，对本批每一条生效）</span>
-          <input className="input" value={note} onChange={e => setNote(e.target.value)} placeholder="现象描述、孔位等补充信息…" />
-        </div>
-
-        {/* ④ 统一提交 */}
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 'var(--sp-5)' }}>
-          {items.length > 0 && (
-            <button className="btn btn-ghost" disabled={submitting} onClick={() => setItems([])}>清空列表</button>
-          )}
-          <button className="btn btn-primary" disabled={!items.length || !issue || submitting} onClick={submit}>
-            {submitting ? '提交中…' : items.length ? `统一提交 ${items.length} 条异常` : '统一提交'}
-          </button>
-        </div>
       </SectionCard>
+
+      <div style={{ marginTop: 'var(--sp-5)' }}>
+        <SectionCard eyebrow="上报" title="登记异常（支持批量）"
+          actions={batch && <span className="pill ok">记入本次巡检批次</span>}>
+          {/* ① 收集编号：扫码（弹窗不关，连续扫）/ 手动输入回车 / 模糊结果点选 */}
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            <button className="btn btn-primary" onClick={() => setScanOpen(true)}>
+              <ScanLine size={18} /> 扫码添加
+            </button>
+            <div className="field" style={{ flex: '1 1 260px', maxWidth: 460 }}>
+              <span className="label">输入菌株号 / 条码，回车加入本批</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="input mono" value={q} placeholder="如 PI-2024-001"
+                  onChange={e => setQ(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') submitSearch(); }}
+                />
+                <button className="btn btn-ghost" onClick={submitSearch} disabled={!q.trim() || searching}>
+                  <Search size={16} /> 加入
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <IsoSearchResults rows={results} searching={searching} onPick={pick} />
+
+          {/* ② 已收集编号（chips，可单个移除 / 一键清空） */}
+          {items.length > 0 ? (
+            <div className="card" style={{ marginTop: 'var(--sp-3)', padding: 'var(--sp-3) var(--sp-4)' }}>
+              <div className="label" style={{ marginBottom: 8 }}>已收集 {items.length} 个编号（重复自动去重）</div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {items.map(i => (
+                  <span key={i.id} className="pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 8px 6px 12px' }}>
+                    <span className="mono" style={{ fontWeight: 600 }}>{i.isolate_no}</span>
+                    <button type="button" title="从本批移除" aria-label={`移除 ${i.isolate_no}`}
+                      onClick={() => removeRow(i.id)}
+                      style={{ display: 'inline-flex', alignItems: 'center', background: 'transparent', border: 0, color: 'inherit', cursor: 'pointer', padding: 0, lineHeight: 1 }}>
+                      <X size={13} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="muted" style={{ marginTop: 'var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
+              尚未收集编号 — 连续扫码或逐个输入后回车，都会加入同一个列表，最后统一提交。
+            </div>
+          )}
+
+          {/* ③ 类别 + 问题 + 共用备注 */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 'var(--sp-4)', marginTop: 'var(--sp-4)' }}>
+            <div className="field" title="这次发现的异常是在什么检查环节看到的（活化 / 转板 / 冻存管）。">
+              <span className="label">检查类别（本批统一）</span>
+              <select className="select" value={category} onChange={e => setCategory(e.target.value)}>
+                {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              </select>
+            </div>
+            <div className="field" title="从字典里选一个最接近的现象，不能手写。">
+              <span className="label">问题类型（本批统一）</span>
+              <select className="select" value={issue} onChange={e => setIssue(e.target.value)}>
+                <option value="">请选择…</option>
+                {issues.map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
+              </select>
+            </div>
+          </div>
+
+          <div className="field" style={{ marginTop: 'var(--sp-4)' }}>
+            <span className="label">备注（可选，对本批每一条生效）</span>
+            <input className="input" value={note} onChange={e => setNote(e.target.value)} placeholder="现象描述、孔位等补充信息…" />
+          </div>
+
+          {/* ④ 统一提交 */}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 'var(--sp-5)' }}>
+            {items.length > 0 && (
+              <button className="btn btn-ghost" disabled={submitting} onClick={() => setItems([])}>清空列表</button>
+            )}
+            <button className="btn btn-primary" disabled={!items.length || !issue || submitting} onClick={submit}>
+              {submitting ? '提交中…' : items.length ? `统一提交 ${items.length} 条异常` : '统一提交'}
+            </button>
+          </div>
+        </SectionCard>
+      </div>
 
       <div style={{ marginTop: 'var(--sp-5)' }}>
         <SectionCard eyebrow="待办" title={<>未解决异常 {rows.length > 0 && <span className="pill danger">{rows.length}</span>}</>} bleed
@@ -220,6 +447,43 @@ export default function Inspection() {
                           {resolving === r.id ? '处理中…' : '标记解决'}
                         </button>
                       </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </SectionCard>
+      </div>
+
+      <div style={{ marginTop: 'var(--sp-5)' }}>
+        <SectionCard eyebrow="历史" title="最近巡检批次" bleed
+          actions={<button className="btn btn-ghost btn-sm" onClick={() => void loadHist()}>刷新</button>}>
+          {hist.length === 0 ? (
+            <EmptyState icon={<ClipboardList size={20} />} title="还没有巡检批次"
+              hint="点上方「开始巡检」创建第一批：之后每次巡检（含自动补记的正常菌株）都会在这里留一条记录" />
+          ) : (
+            <div style={{ overflow: 'auto' }}>
+              <table className="table">
+                <thead><tr><th>巡检日期</th><th>范围</th><th>类别</th><th>状态</th><th>汇总</th><th>操作人</th><th className="num">提交时间</th></tr></thead>
+                <tbody>
+                  {hist.map(b => (
+                    <tr key={b.id}>
+                      <td className="num">{b.inspect_date}</td>
+                      <td>{scopeLabel(b)}</td>
+                      <td>{catLabel(b.category)}</td>
+                      <td><span className={`pill ${STATUS_PILL[b.status] || ''}`}>{STATUS_LABEL[b.status] || b.status}</span></td>
+                      <td>
+                        {b.status === 'submitted' && b.summary ? (
+                          <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+                            共查 {b.summary.checked} · 异常 {b.summary.abnormal} · 正常 {b.summary.normal}
+                          </span>
+                        ) : b.status === 'open' ? (
+                          <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>已报异常 {b.reported_count ?? '—'} 条</span>
+                        ) : '—'}
+                      </td>
+                      <td>{b.operator || '—'}</td>
+                      <td className="num">{fmtDateTime(b.submitted_at || b.created_at)}</td>
                     </tr>
                   ))}
                 </tbody>

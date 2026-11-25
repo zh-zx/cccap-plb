@@ -243,13 +243,13 @@ export default function Isolates() {
           <div style={{marginTop:'var(--sp-4)'}}>
           <SectionCard eyebrow="巡检" title={<>巡检记录（{detail.inspections?.length||0}）{(detail.inspections||[]).some((x:any)=>x.status==='open') && <span className="pill danger">未解决</span>}</>} bleed>
             {(detail.inspections||[]).length === 0 ? (
-              <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="本菌株暂无巡检记录" hint="操作员上报异常后在这里与存储总览中同步显示" /></div>
+              <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="本菌株暂无巡检记录" hint="操作员巡检后，异常与自动补记的「正常」都会显示在这里" /></div>
             ) : (
               (detail.inspections||[]).map((x:any)=>
                   <div key={x.id} style={{display:'flex',alignItems:'center',gap:'var(--sp-3)',padding:'10px var(--sp-5)',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)',flexWrap:'wrap',
                     ...(x.status==='open'?{borderLeft:'3px solid var(--danger)',background:'color-mix(in srgb, var(--danger) 6%, transparent)'}:{})}}>
                     <span className="num" style={{minWidth:88}}>{x.inspect_date||'—'}</span>
-                    <span className={`pill ${x.status==='open'?'danger':''}`}>{x.issue_zh||x.issue}</span>
+                    <span className={`pill ${x.status==='open'?'danger':x.status==='normal'?'ok':''}`}>{x.status==='normal'?'正常':(x.issue_zh||x.issue||'—')}</span>
                     <span className="muted">{CAT_LABEL[x.category]||x.category}</span>
                     {x.note && <span className="muted" style={{flex:'1 1 120px',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{x.note}</span>}
                     <span className="muted" style={{marginLeft:'auto'}}>{x.operator||'—'}</span>

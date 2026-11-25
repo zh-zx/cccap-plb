@@ -41,6 +41,7 @@ import mapCfgRoutes from './routes/mapcfg.js';
 import generalSettingsRoutes from './routes/general-settings.js';
 import workRecordsRoutes from './routes/work-records.js';
 import inspectionsRoutes from './routes/inspections.js';
+import inspectionBatchRoutes from './routes/inspection-batches.js';
 import thresholdsRoutes from './routes/thresholds.js';
 import storageRoutes from './routes/storage.js';
 import primersRoutes from './routes/primers.js';
@@ -119,6 +120,7 @@ export async function buildApp() {
   await fastify.register(generalSettingsRoutes);
   await fastify.register(workRecordsRoutes);
   await fastify.register(inspectionsRoutes);
+  await fastify.register(inspectionBatchRoutes);
   await fastify.register(thresholdsRoutes);
   await fastify.register(storageRoutes);
   await fastify.register(primersRoutes);

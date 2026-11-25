@@ -133,6 +133,13 @@ export function runMigrations() {
     CREATE TABLE IF NOT EXISTS inspection (
       id TEXT PRIMARY KEY, user_id TEXT, operator TEXT, inspect_date TEXT, category TEXT,
       isolate_id TEXT, isolate_no TEXT, issue TEXT, note TEXT, status TEXT DEFAULT 'open',
+      batch_id TEXT, created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS inspection_batch (
+      id TEXT PRIMARY KEY, user_id TEXT, operator TEXT, inspect_date TEXT,
+      scope_type TEXT DEFAULT 'all', scope_node_id TEXT, scope_path TEXT, category TEXT DEFAULT 'tube',
+      status TEXT DEFAULT 'open', submitted_at TEXT,
+      checked_count INTEGER, abnormal_count INTEGER, normal_count INTEGER,
       created_at TEXT DEFAULT (datetime('now'))
     );
     CREATE TABLE IF NOT EXISTS threshold_rule (
@@ -141,8 +148,13 @@ export function runMigrations() {
     );
     CREATE INDEX IF NOT EXISTS idx_inspection_isolate ON inspection(isolate_id);
     CREATE INDEX IF NOT EXISTS idx_inspection_status ON inspection(status);
+    CREATE INDEX IF NOT EXISTS idx_inspection_batch_user ON inspection_batch(user_id, status);
     CREATE INDEX IF NOT EXISTS idx_work_record_date ON work_record(op_date);
   `);
+  // 巡检批次（v1.20.9）：inspection 关联批次 —— 批内异常上报与自动补的「正常」记录同批挂账
+  try { db.exec('ALTER TABLE inspection ADD COLUMN batch_id TEXT'); } catch (e) { /* 已存在 */ }
+  // 批次索引必须在补列之后建（旧库此列刚补上，新库建表已含）
+  db.exec('CREATE INDEX IF NOT EXISTS idx_inspection_batch ON inspection(batch_id)');
   // subculture_event 扩展列（幂等）：kind = 操作类型 'plate'(转平板/活化) | 'tube'(转冻存管保存)
   for (const [col, ddl] of [['kind', 'TEXT']]) {
     try { db.exec(`ALTER TABLE subculture_event ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ }

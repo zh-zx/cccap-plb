@@ -35,7 +35,7 @@ export default async function isolatesRoutes(fastify) {
     const events = all('SELECT * FROM subculture_event WHERE isolate_id=? ORDER BY activation_date DESC', [req.params.id]);
     // 巡检记录：未解决在前，再按登记时间倒序；issue 中文由字典联查带出
     const inspections = all(
-      `SELECT i.id, i.inspect_date, i.category, i.issue, i.note, i.status, i.operator, i.created_at,
+      `SELECT i.id, i.inspect_date, i.category, i.issue, i.note, i.status, i.operator, i.created_at, i.batch_id,
         (SELECT title_zh FROM code_value WHERE group_code='inspect_issue' AND code=i.issue) AS issue_zh
        FROM inspection i WHERE i.isolate_id=?
        ORDER BY (i.status='open') DESC, i.created_at DESC, i.inspect_date DESC LIMIT 20`,
