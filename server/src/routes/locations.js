@@ -1,7 +1,7 @@
 import crypto from 'crypto';
-import { all, get, run } from '../db/connection.js';
+import { all, get, run, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
-import { canEdit, canPutBackBox } from '../middleware/permissions.js';
+import { adminOnly, canEdit, canPutBackBox } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { computeDue, cycleMonths } from '../services/isolate.js';
 import { ftaBySlot } from '../services/fta-dna.js';
@@ -233,12 +233,28 @@ export default async function locationsRoutes(fastify) {
     }
     return { created };
   });
-  fastify.delete('/api/locations/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+  // 删除仅 admin（v1.20.12 需求 3）：
+  // - 删「盒」时孔位随盒一起删（孔位是盒的从属物，不单独提供删除入口）；
+  // - 设备/层下还有子节点仍要求先删子节点；
+  // - 有冻存管（菌域）或有样品 DNA 存放（FTA DNA 域）的位置一律拒删，避免悬挂引用。
+  fastify.delete('/api/locations/:id', { preHandler: [authMiddleware, adminOnly] }, async (req, reply) => {
+    const node = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
+    if (!node) return reply.status(404).send({ error: '未找到' });
     const kids = get('SELECT COUNT(*) c FROM storage_node WHERE parent_id=?', [req.params.id]).c;
-    if (kids) return reply.status(400).send({ error: '请先删除子节点' });
-    const used = get('SELECT COUNT(*) c FROM tube WHERE storage_node_id=?', [req.params.id]).c;
+    if (kids) {
+      if (node.kind !== 'box') return reply.status(400).send({ error: '请先删除里面的子节点' });
+      const slots = get("SELECT COUNT(*) c FROM storage_node WHERE parent_id=? AND kind='slot'", [req.params.id]).c;
+      if (kids !== slots) return reply.status(400).send({ error: '请先删除里面的子节点' });
+    }
+    // 管挂在孔位上（盒的直接子节点），必须连子孔位一起查——否则删盒会留下悬挂的管
+    const used = get('SELECT COUNT(*) c FROM tube WHERE storage_node_id IN (SELECT id FROM storage_node WHERE id=? OR parent_id=?)', [req.params.id, req.params.id]).c;
     if (used) return reply.status(400).send({ error: '该位置仍有冻存管' });
-    run('DELETE FROM storage_node WHERE id=?', [req.params.id]);
+    const dnaUsed = get('SELECT COUNT(*) c FROM fta_sample WHERE dna_location_node_id IN (SELECT id FROM storage_node WHERE id=? OR parent_id=?)', [req.params.id, req.params.id]).c;
+    if (dnaUsed) return reply.status(400).send({ error: '该位置（或其孔位）仍有样品 DNA 存放' });
+    tx(() => {
+      run("DELETE FROM storage_node WHERE parent_id=? AND kind='slot'", [req.params.id]);
+      run('DELETE FROM storage_node WHERE id=?', [req.params.id]);
+    });
     return { success: true };
   });
 }

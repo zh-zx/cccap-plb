@@ -46,6 +46,7 @@ import thresholdsRoutes from './routes/thresholds.js';
 import storageRoutes from './routes/storage.js';
 import primersRoutes from './routes/primers.js';
 import filesRoutes from './routes/files.js';
+import prefRoutes from './routes/prefs.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const USE_HTTPS = !!process.env.PLB_HTTPS;
@@ -125,6 +126,7 @@ export async function buildApp() {
   await fastify.register(storageRoutes);
   await fastify.register(primersRoutes);
   await fastify.register(filesRoutes);
+  await fastify.register(prefRoutes);
 
   // 访问地址信息（登录后）：局域网地址 / 本机地址 / 端口 / 是否 HTTPS + 局域网地址二维码（base64 PNG）。
   // 二维码内联在 JSON 里，前端 <img src> 无需额外带鉴权头，避免图片请求无法附 Bearer 的问题。

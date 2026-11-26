@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode, CSSProperties } from 'react';
-import { Boxes, Warehouse, ScanBox, ChevronRight } from 'lucide-react';
+import { Boxes, Warehouse, ScanBox, ChevronRight, ArrowLeft } from 'lucide-react';
 import { api } from '../../api';
 import { PageHeader, EmptyState, SkeletonLines, Drawer } from '../../components/ui';
 
@@ -125,6 +125,13 @@ export default function StorageOverview() {
     box ? 'grid' : lv ? 'boxes' : device ? (hasLevels ? 'levels' : 'boxes') : 'devices';
   const boxesToShow = lv ? lv.boxes : (device?.boxes || []);
 
+  // 返回上一级：盒内 → 盒列表 →（层 →）设备列表。盒直接挂设备时跳过层。
+  function goBack() {
+    if (box) setBox(null);
+    else if (lv) setLv(null);
+    else if (device) setDevice(null);
+  }
+
   return (
     <div className="fade-up">
       <PageHeader
@@ -143,12 +150,18 @@ export default function StorageOverview() {
       ) : tree.length === 0 ? (
         <div className="card card-pad">
           <EmptyState icon={<Warehouse size={20} />} title="暂无存储设备"
-            hint="在「晚疫病菌库 → 冻存管与位置」中创建设备与冻存盒后，这里会显示等距占用视图" />
+            hint="在「晚疫病菌库 → 储存位置」中创建设备与冻存盒后，这里会显示等距占用视图" />
         </div>
       ) : (
         <>
-          {/* 面包屑 */}
+          {/* 返回上一级：醒目按钮，任何非顶层层级都显示（v1.20.12 需求 1——面包屑太淡，用户感知不到返回功能） */}
           <div className="iso-crumbs">
+            {stage !== 'devices' && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={goBack}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: 600, background: 'var(--surface-2)', border: '1px solid var(--border-strong)' }}>
+                <ArrowLeft size={15} /> 返回上一级
+              </button>
+            )}
             <button type="button" className={`iso-crumb${stage === 'devices' ? ' current' : ''}`}
               onClick={() => { setDevice(null); setLv(null); setBox(null); }}>培养箱</button>
             {device && <span className="iso-sep">/</span>}

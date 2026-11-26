@@ -29,6 +29,7 @@ type WorkRecord = { id: string; op_date: string; op_type: string; count: number;
 export default function BatchRecord() {
   const opTypes = useDict('op_type');
   const media = useDict('medium');
+  const cultureMedia = useDict('culture_medium'); // 转板/转接培养基的预设培养基（管理员字典可编辑）
   const { q, setQ, results, searching, search, clearResults, scanOpen, setScanOpen } = useIsolateSearch();
   const [opType, setOpType] = useState(() => hashOpType() || 'activate');
   const [date, setDate] = useState(today());
@@ -111,7 +112,7 @@ export default function BatchRecord() {
     else if (rows.length === 0) toast(`未找到匹配菌株：${code}`, 'danger');
     else { setQ(code); setScanOpen(false); }             // 多条 → 关掉扫码，从结果中点选
   }
-  useUsbScan(onScan, !scanOpen);
+  useUsbScan(onScan, true); // 弹窗开着也监听：扫码窗内无输入框（不弹平板输入法），扫码枪靠全局键盘监听
 
   function submitSearch() {
     if (!q.trim()) return;
@@ -156,7 +157,7 @@ export default function BatchRecord() {
     <div className="fade-up">
       <PageHeader
         eyebrow="操作员 · 晚疫病菌"
-        title="批量补录"
+        title="批量录入"
         subtitle="做完实验后一次记录：选操作、连续扫码或搜索加多株，提交即可生成工作记录与每株履历。"
         actions={<a className="btn btn-ghost btn-sm" href="#/operator">← 返回工作台</a>}
       />
@@ -178,27 +179,22 @@ export default function BatchRecord() {
             <input className="input" type="date" value={date} onChange={e => setDate(e.target.value)} />
           </div>
           <div className="field">
-            <span className="label">介质（可选）</span>
+            <span className="label">{opType === 'plate' || opType === 'medium' ? '培养基' : '介质（可选）'}</span>
             <select className="select" value={medium} onChange={e => setMedium(e.target.value)}>
               <option value="">不记录</option>
-              {media.map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
+              {(opType === 'plate' || opType === 'medium' ? cultureMedia : media).map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
             </select>
+            {opType === 'plate' || opType === 'medium' ? (
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
+                新皿/新板用的培养基；预设列表由管理员在「系统 → 字典管理」里维护。
+              </span>
+            ) : opType === 'tube' ? (
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
+                新管的保存介质（水 12 个月、液氮/DMSO 60 个月），影响到期计算。
+              </span>
+            ) : null}
           </div>
-          {opType === 'tube' && (
-            <div className="field">
-              <span className="label">目标冻存盒（可选）</span>
-              <select className="select" value={boxId} onChange={e => setBoxId(e.target.value)}>
-                <option value="">不放管，仅记录</option>
-                {boxes.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
-              </select>
-            </div>
-          )}
         </div>
-        {opType === 'tube' && boxId && (
-          <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginTop: 'var(--sp-3)' }}>
-            将按盒内空格顺序自动放管；孔位不足时仅放入可用的空格。
-          </div>
-        )}
 
         <div style={{ borderTop: '1px solid var(--border)', margin: 'var(--sp-5) 0' }} />
 
@@ -245,6 +241,20 @@ export default function BatchRecord() {
           </div>
         )}
 
+        {/* 转冻存管：先加好菌株，再选盒（v1.20.12 需求 4——「冻存管入冻存盒」的操作顺序） */}
+        {opType === 'tube' && (
+          <div className="field" style={{ marginTop: 'var(--sp-4)' }}>
+            <span className="label">放入冻存盒（可选）</span>
+            <select className="select" value={boxId} onChange={e => setBoxId(e.target.value)}>
+              <option value="">不放管，仅记录</option>
+              {boxes.map(b => <option key={b.id} value={b.id}>{b.label}</option>)}
+            </select>
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
+              先在上面扫码或搜索把菌株加进列表，再在这里选盒子；提交后按盒内空格顺序自动放管，孔位不足时只放能放下的。
+            </span>
+          </div>
+        )}
+
         <div className="field" style={{ marginTop: 'var(--sp-4)' }}>
           <span className="label">备注（可选）</span>
           <input className="input" value={note} onChange={e => setNote(e.target.value)} placeholder="如同一批操作的分组、异常说明…" />
@@ -255,7 +265,7 @@ export default function BatchRecord() {
             {dictLabel(opTypes, opType)} · {date} · 共 {selected.length} 株{opType === 'tube' && boxId ? '（提交时自动放管）' : ''}
           </span>
           <button className="btn btn-primary" disabled={!selected.length || submitting} onClick={submit}>
-            {submitting ? '提交中…' : `提交补录（${selected.length} 株）`}
+            {submitting ? '提交中…' : `提交录入（${selected.length} 株）`}
           </button>
         </div>
       </SectionCard>
@@ -266,7 +276,7 @@ export default function BatchRecord() {
           {recentLoading ? (
             <div style={{ padding: 'var(--sp-5)' }}><SkeletonLines rows={4} /></div>
           ) : recent.length === 0 ? (
-            <EmptyState icon={<ClipboardList size={20} />} title="暂无工作记录" hint="提交本页补录后，记录会显示在这里" />
+            <EmptyState icon={<ClipboardList size={20} />} title="暂无工作记录" hint="提交本页录入后，记录会显示在这里" />
           ) : (
             <div style={{ overflow: 'auto' }}>
               <table className="table">
@@ -287,7 +297,7 @@ export default function BatchRecord() {
         </SectionCard>
       </div>
 
-      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码添加菌株（可连续扫）" />
+      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码添加菌株（可连续扫）" noInput />
     </div>
   );
 }

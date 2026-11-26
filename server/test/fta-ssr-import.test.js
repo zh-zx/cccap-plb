@@ -335,7 +335,7 @@ test('路由边界与权限：坏文件 400 / 无文件 400 / 非法 mode 400 / 
   assert.equal(r4.statusCode, 400);
   // 确认不存在的导入 → 404
   assert.equal((await confirm(app, H, 'no-such-id')).statusCode, 404);
-  // operator：上传/确认 403，档案列表登录即可
+  // operator：上传/确认/档案列表都 403（v1.20.12 需求 6：FTA 对 operator 全面关闭，只读也不给看）
   const opTok = await makeUserAndToken(app, { username: 'op', password: 'p', role: 'operator' });
   const cntBefore = get('SELECT COUNT(*) c FROM fta_import').c; // 坏文件 400 已留 1 条 parse_failed 档案
   const opMp = multipartBody({ mode: 'fill_blank' }, 'f.xlsx', toXlsx(doubleRowAoa([{ name: 'BD202401', genotype: 'EU_13_A2', alleles: ALLELES36 }])));
@@ -343,7 +343,7 @@ test('路由边界与权限：坏文件 400 / 无文件 400 / 非法 mode 400 / 
   assert.equal(r5.statusCode, 403);
   const r6 = await app.inject({ method: 'POST', url: '/api/fta/ssr-import/x/confirm', headers: { authorization: `Bearer ${opTok}`, 'content-type': 'application/json' }, payload: { mode: 'fill_blank' } });
   assert.equal(r6.statusCode, 403);
-  assert.equal((await app.inject({ url: '/api/fta/imports', headers: { authorization: `Bearer ${opTok}` } })).statusCode, 200);
+  assert.equal((await app.inject({ url: '/api/fta/imports', headers: { authorization: `Bearer ${opTok}` } })).statusCode, 403);
   assert.equal((await app.inject({ method: 'POST', url: '/api/fta/ssr-import', headers: opMp.headers, payload: opMp.payload })).statusCode, 401);
   assert.equal(get('SELECT COUNT(*) c FROM fta_import').c, cntBefore); // 403 请求未产生新档案
 });

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { Drawer, Modal, EmptyState, toast, SubHeader } from '../../components/ui';
-import { ArrowLeft, Boxes, Plus, Layers, Move, Grid3x3 } from 'lucide-react';
+import { ArrowLeft, Boxes, Plus, Layers, Move, Grid3x3, Trash2 } from 'lucide-react';
 
 type Cell = { slotId: string; name: string; code?: string; occupancy: any };
 function layoutCells(cells: Cell[], rows?: number | null, cols?: number | null) {
@@ -25,7 +25,7 @@ type DomainKey = 'isolate' | 'fta_dna';
 // FTA 卡管理页固定「FTA DNA 域」；跨域混排的页签已取消，FTA DNA 的位置树管理入口在 FTA 卡管理。
 const DOMAIN_TEXT: Record<DomainKey, { title: string; hint: string; emptyHint: string }> = {
   isolate: {
-    title: '冻存管与位置',
+    title: '储存位置',
     hint: '层级由外到内：设备（冰箱、摇床、培养箱等）→ 层/侧（可选）→ 冻存盒 → 孔位（冻存管）；冻存盒必须放在设备里，不能与设备平级。颜色即到期状态，点有菌的孔位查看菌株。',
     emptyHint: '这台设备还没有冻存盒，点右上「新建」添加（或先设置层数/双开门）',
   },
@@ -48,6 +48,9 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
   const [role, setRole] = useState('');
   const canWrite = role === 'admin' || role === 'editor';
   const isOperator = role === 'operator';
+  const isAdmin = role === 'admin';
+  // 删除仅 admin（v1.20.12 需求 3）：后端要求先删空（无子节点、无冻存管）
+  const [delOpen, setDelOpen] = useState(false);
   useEffect(() => { api('/api/auth/me').then((r: any) => setRole(r.user?.role || '')).catch(() => {}); }, []);
   // 层数/双开门（设备）
   const [lvOpen, setLvOpen] = useState(false);
@@ -69,6 +72,12 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
   useEffect(() => { load(); }, [current, domain]);
   const enter = (t: any) => setTrail(s => [...s, { id: t.id, name: t.name || t.code }]);
   const up = () => setTrail(s => s.slice(0, -1));
+  async function doDelete() {
+    try {
+      await api(`/api/locations/${current}`, { method: 'DELETE' });
+      setDelOpen(false); toast('已删除', 'ok'); setTrail(s => s.slice(0, -1)); // 返回上级刷新
+    } catch (e: any) { setDelOpen(false); toast(e.message || '删除失败', 'danger'); }
+  }
 
   async function viewIso(id: string) { const d = await api(`/api/isolates/${id}`); setOpenIso(d); }
   // 层级规则（与后端一致）：根级只能建设备；设备下可建盒或层/侧；层/侧下只能建盒；盒下不手工建（孔位由容量生成）。
@@ -136,6 +145,7 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {domain === 'isolate' && <a className="btn btn-ghost btn-sm" href="#/operator/storage"><Boxes size={16} />3D 存储视图</a>}
           {trail.length > 0 && <button className="btn btn-ghost btn-sm" onClick={up}><ArrowLeft size={16} />上级</button>}
+          {isAdmin && current && <button className="btn btn-ghost btn-sm" onClick={() => setDelOpen(true)} style={{ color: 'var(--danger)' }}><Trash2 size={16} />删除</button>}
           {canWrite && nodeKind === 'device' && <button className="btn btn-ghost btn-sm" onClick={() => { setLvForm({ count: 1, doubleDoor: false }); setLvOpen(true); }}><Layers size={16} />设置层数/双开门</button>}
           {canWrite && isBox && <button className="btn btn-ghost btn-sm" onClick={() => { setCapForm({ rows: data?.rows || '', cols: data?.cols || '' }); setCapOpen(true); }}><Grid3x3 size={16} />容量/孔位</button>}
           {canWrite && isBox && <button className="btn btn-ghost btn-sm" onClick={openMove}><Move size={16} />移动到…</button>}
@@ -270,6 +280,17 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
           ) : (
             <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>把当前冻存盒移动到所选设备或层/侧之下。</div>
           )}
+        </div>
+      </Modal>
+      <Modal open={delOpen} onClose={() => setDelOpen(false)} title="删除这个位置？"
+        footer={<><button className="btn btn-ghost" onClick={() => setDelOpen(false)}>取消</button>
+          <button className="btn btn-ghost" onClick={doDelete} style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }}>确认删除</button></>}>
+        <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
+          <div>要删除的是：<b>{trail.length ? trail[trail.length - 1].name : ''}</b>{nodeKind ? `（${kindZh(nodeKind)}）` : ''}</div>
+          <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>
+            只能删除「空」的位置：里面还有冻存盒或层/侧的会要求先删里面的；盒内的孔位会随盒一起删除；
+            有冻存管（或 DNA 盒里有样品）的会被系统拒绝。删除后不可恢复。仅管理员可用此功能。
+          </div>
         </div>
       </Modal>
     </div>

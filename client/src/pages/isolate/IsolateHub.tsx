@@ -4,7 +4,7 @@ import Isolates from './Isolates';
 import Due from './Due';
 import Locations from './Locations';
 
-const TABS: [string, string][] = [['isolates', '菌株台账'], ['due', '到期/传代'], ['locations', '冻存管与位置']];
+const TABS: [string, string][] = [['isolates', '菌株台账'], ['due', '到期/传代'], ['locations', '储存位置']];
 export default function IsolateHub() {
   const [tab, setTab] = useState('isolates');
   return (

@@ -146,6 +146,10 @@ export function runMigrations() {
       id TEXT PRIMARY KEY, key TEXT UNIQUE, label_zh TEXT, days INTEGER, ref TEXT,
       enabled INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS user_pref (
+      user_id TEXT, key TEXT, value TEXT,
+      PRIMARY KEY (user_id, key)
+    );
     CREATE INDEX IF NOT EXISTS idx_inspection_isolate ON inspection(isolate_id);
     CREATE INDEX IF NOT EXISTS idx_inspection_status ON inspection(status);
     CREATE INDEX IF NOT EXISTS idx_inspection_batch_user ON inspection_batch(user_id, status);
@@ -375,6 +379,9 @@ function seedExtras() {
     .forEach(([code, zh], i) => ins('op_type', code, zh, i));
   [['contaminated','污染'],['nogrowth','未生长'],['abnormal','形态/生长异常'],['suspect','疑似染菌'],['other','其他'],['nolabel','编号缺失']]
     .forEach(([code, zh], i) => ins('inspect_issue', code, zh, i));
+  // 转板/转接培养基用的「培养基」预设（v1.20.12 需求 5）：与 medium（冻存管介质：水/液氮/DMSO）是两回事
+  [['pda','PDA（马铃薯葡萄糖琼脂）'],['ryea','黑麦A培养基（RYA）'],['v8','V8 汁琼脂'],['oatmeal','燕麦片琼脂'],['carrot','胡萝卜琼脂'],['other','其他']]
+    .forEach(([code, zh], i) => ins('culture_medium', code, zh, i));
 }
 
 // 引物库（B 阶段）种子：三个新字典分组 + primer.low 阈值规则。

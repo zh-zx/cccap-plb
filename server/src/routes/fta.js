@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { all, run, get, tx } from '../db/connection.js';
-import { authMiddleware } from '../middleware/auth.js';
+import { authMiddleware, verifyToken } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { normalizeSample } from '../services/fta.js';
@@ -51,6 +51,16 @@ function validateRegistry(input = {}) {
 }
 
 export default async function ftaRoutes(fastify) {
+  // v1.20.12 需求 6：FTA 卡管理对 operator 全面关闭——前端隐藏不算防护，后端 403 是最终防线。
+  // 插件级 hook 覆盖本文件全部 /api/fta/* 路由；hook 先于路由级 authMiddleware 执行，
+  // 此时 req.user 未设置，需自解 token（过期/无效 token 放行 → authMiddleware 兜底 401）。
+  fastify.addHook('preHandler', async (req, reply) => {
+    const h = req.headers.authorization || '';
+    const payload = h.startsWith('Bearer ') ? verifyToken(h.slice(7)) : null;
+    if (payload?.role === 'operator') {
+      return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+    }
+  });
   // ---- 批次 ----
   fastify.get('/api/fta/batches', { preHandler: [authMiddleware] }, async (req) => {
     const { q, limit = 50, offset = 0, sort, dir } = req.query;

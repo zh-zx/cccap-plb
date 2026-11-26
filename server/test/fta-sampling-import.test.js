@@ -313,7 +313,8 @@ test('采样导入权限：operator 上传/确认 403，登录即可看档案', 
   assert.equal(r1.statusCode, 403);
   const r2 = await app.inject({ method: 'POST', url: '/api/fta/sampling-import/x/confirm', headers: { authorization: `Bearer ${opTok}`, 'content-type': 'application/json' }, payload: { mode: 'fill_blank' } });
   assert.equal(r2.statusCode, 403);
-  assert.equal((await app.inject({ url: '/api/fta/imports', headers: { authorization: `Bearer ${opTok}` } })).statusCode, 200);
+  // v1.20.12 需求 6：FTA 对 operator 全面关闭（只读也不给看），连档案列表都 403
+  assert.equal((await app.inject({ url: '/api/fta/imports', headers: { authorization: `Bearer ${opTok}` } })).statusCode, 403);
   assert.equal((await app.inject({ url: '/api/fta/imports' })).statusCode, 401);
   assert.ok(H);
   assert.equal(get('SELECT COUNT(*) c FROM fta_import').c, 0); // 403 请求未产生档案
