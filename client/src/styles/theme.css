@@ -303,8 +303,13 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
 @keyframes pop{ from{opacity:0; transform:scale(.98)} to{opacity:1; transform:none} }
 @keyframes toastIn{ from{opacity:0; transform:translateY(12px) scale(.98)} to{opacity:1; transform:none} }
 
-/* 页面 / 区块进入：小 8px 上浮 */
-.fade-up{ animation:fadeUp var(--t-slow) var(--ease) both; }
+/* 页面 / 区块进入：小 8px 上浮。
+   v1.20.13 需求 7 修复：fill-mode both → backwards。
+   both 会在动画结束后一直保留 to 帧的 computed 值（transform = 恒等矩阵，不是 none），
+   而规范里「有 transform 的祖先」会成为 fixed 子元素的包含块——手机端 position:fixed
+   的底部导航被劫持为相对页面容器定位，长页面（如消息中心）要滑到最底才能看到导航条。
+   backwards 不保留结束帧：动画一结束 transform 归 none，fixed 恢复视口定位；视觉完全不变。 */
+.fade-up{ animation:fadeUp var(--t-slow) var(--ease) backwards; }
 /* 轻量交叉淡入 (切标签等，无位移) */
 .anim-fade{ animation:fadeIn var(--t-base) var(--ease) both; }
 /* 模态面板：淡入 + 微缩放 .98→1 */
@@ -313,8 +318,8 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
 .anim-slide-right{ animation:slideIn var(--t-base) var(--ease) both; }
 /* 遮罩：纯淡入 */
 .anim-overlay{ animation:fadeIn var(--t-base) var(--ease) both; }
-/* 交错揭示：容器 .stagger，子项按 --i 递增延迟 */
-.reveal{ animation:fadeUp var(--t-slow) var(--ease) both; animation-delay:calc(var(--i,0) * 40ms); }
+/* 交错揭示：容器 .stagger，子项按 --i 递增延迟（同样 backwards，理由同上） */
+.reveal{ animation:fadeUp var(--t-slow) var(--ease) backwards; animation-delay:calc(var(--i,0) * 40ms); }
 .stagger>*{ animation-delay:calc(var(--i,0) * 50ms); }
 
 /* 尊重系统 reduced-motion：中和全部动效 */

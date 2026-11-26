@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ScanLine, Search, X, ShieldCheck, Play, CheckCheck, Ban, ClipboardList, ArchiveRestore, Boxes } from 'lucide-react';
 import { api, qs } from '../../api';
 import { PageHeader, SectionCard, EmptyState, SkeletonLines, toast } from '../../components/ui';
-import { ScanDialog, useUsbScan } from '../../components/Scan';
+import { ScanDialog, useUsbScan, type ScanLogEntry } from '../../components/Scan';
 import {
   useDict, useIsolateSearch, IsoSearchResults, dictLabel, fmtDateTime, localToday,
   type IsoRow,
@@ -37,6 +37,7 @@ export default function Inspection() {
   const { q, setQ, results, searching, search, clearResults, scanOpen, setScanOpen } = useIsolateSearch();
   const [category, setCategory] = useState('activate');
   const [items, setItems] = useState<IsoRow[]>([]);
+  const itemsRef = useRef<IsoRow[]>([]); // 与 items 同步：扫码回调（可能持旧闭包）也能读到最新列表
   const [issue, setIssue] = useState('');
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -44,6 +45,9 @@ export default function Inspection() {
   const [loading, setLoading] = useState(true);
   const [resolving, setResolving] = useState('');
   const lastScan = useRef({ code: '', at: 0 });
+  const [scanLog, setScanLog] = useState<ScanLogEntry[]>([]); // 弹窗内回显：这支扫上没有（v1.20.13 需求 2）
+  const pushScanLog = (code: string, ok: boolean, note?: string) =>
+    setScanLog(l => [{ code, ok, note }, ...l].slice(0, 30));
 
   // —— 巡检批次状态 ——
   const [batch, setBatch] = useState<InspBatch | null>(null);
@@ -190,10 +194,19 @@ export default function Inspection() {
     } finally { setBatchBusy(false); }
   }
 
-  function addRow(r: IsoRow) {
-    setItems(list => (list.some(i => i.isolate_no === r.isolate_no) ? list : [...list, r]));
+  function addRow(r: IsoRow): boolean {
+    if (itemsRef.current.some(i => i.id === r.id)) return false;
+    const next = [...itemsRef.current, r];
+    itemsRef.current = next;
+    setItems(next);
+    return true;
   }
-  function removeRow(id: string) { setItems(list => list.filter(i => i.id !== id)); }
+  function removeRow(id: string) {
+    const next = itemsRef.current.filter(i => i.id !== id);
+    itemsRef.current = next;
+    setItems(next);
+  }
+  function clearItems() { itemsRef.current = []; setItems([]); }
 
   // 扫码 / 扫码枪：唯一精确命中即加入本批；弹窗保持打开，可连续扫多个。
   async function onScan(raw: string) {
@@ -204,11 +217,18 @@ export default function Inspection() {
     lastScan.current = { code, at: now };
     const found = await search(code);
     const exact = found.find(r => r.isolate_no.toLowerCase() === code.toLowerCase());
-    if (exact) { addRow(exact); toast(`已加入：${exact.isolate_no}`, 'ok'); }
-    else if (found.length === 0) toast(`未找到匹配菌株：${code}`, 'danger');
-    else { setQ(code); setScanOpen(false); toast(`「${code}」模糊匹配 ${found.length} 条，从下方点选加入`, 'warn'); }
+    if (exact) {
+      const added = addRow(exact);
+      pushScanLog(code, true, added ? exact.isolate_no : `${exact.isolate_no}（已在列表）`);
+      toast(added ? `已加入：${exact.isolate_no}` : `${exact.isolate_no} 已在列表中`, added ? 'ok' : 'info');
+    }
+    else if (found.length === 0) { pushScanLog(code, false, '未找到匹配菌株'); toast(`未找到匹配菌株：${code}`, 'danger'); }
+    else {
+      pushScanLog(code, false, `模糊匹配 ${found.length} 条，请在页面点选`);
+      setQ(code); setScanOpen(false); toast(`「${code}」模糊匹配 ${found.length} 条，从下方点选加入`, 'warn');
+    }
   }
-  useUsbScan(onScan, !scanOpen);
+  useUsbScan(onScan, true); // 弹窗开着也监听：扫码窗内无输入框（不弹平板输入法），扫码枪靠全局键盘监听
 
   function submitSearch() {
     const term = q.trim();
@@ -239,7 +259,7 @@ export default function Inspection() {
       const bad = r.results.filter(x => !x.ok);
       if (!bad.length) toast(`已统一上报 ${r.inserted} 条异常`, 'warn');
       else toast(`成功 ${r.inserted} 条、失败 ${bad.length} 条：${bad.slice(0, 2).map(b => `${b.code}（${b.error}）`).join('；')}${bad.length > 2 ? '…' : ''}`, 'danger');
-      setItems([]); setIssue(''); setNote(''); clearResults();
+      setItems([]); itemsRef.current = []; setIssue(''); setNote(''); clearResults();
       if (batch) void refreshReported(batch.id);
       void load();
     } catch (e: any) {
@@ -295,15 +315,7 @@ export default function Inspection() {
               </div>
             </div>
             <div className="muted" style={{ marginTop: 'var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
-              巡检中只上报异常菌株；点「完成巡检」后，范围内没有上报异常的菌株会自动记为「正常」。
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 'var(--sp-4)' }}>
-              <button className="btn btn-ghost" disabled={batchBusy} onClick={cancelBatch}>
-                <Ban size={16} /> {batchBusy ? '处理中…' : '放弃巡检'}
-              </button>
-              <button className="btn btn-primary" disabled={batchBusy} onClick={finishBatch}>
-                <CheckCheck size={16} /> {batchBusy ? '提交中…' : '完成巡检（提交）'}
-              </button>
+              巡检中只上报异常菌株；完成「上报异常 → 放回冻存盒」后，到下方「巡检收尾」点「完成巡检」——范围内没有上报异常的菌株会自动记为「正常」。
             </div>
           </div>
         ) : (
@@ -382,57 +394,17 @@ export default function Inspection() {
       </SectionCard>
 
       <div style={{ marginTop: 'var(--sp-5)' }}>
-        <SectionCard eyebrow="巡检收尾" title="巡检后放回冻存盒"
-          actions={pbBoxOpts.length > 0 && <button className="btn btn-ghost btn-sm" onClick={() => void loadPutBack()}>刷新</button>}>
-          {pbBoxOpts.length === 0 ? (
-            <EmptyState icon={<Boxes size={20} />} title="暂无冻存盒" hint="管理员建好设备和冻存盒后，这里可以把巡检取出的盒子放回去" />
-          ) : (
-            <>
-              <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 'var(--sp-3)' }}>
-                巡检时把冻存盒从设备取出来了？检查完放回来：先选盒子，再选放回哪里，点「放回」。放回原位置也可以，等于重新确认一遍位置；改名、新建设备等请联系管理员。
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 'var(--sp-4)' }}>
-                <div className="field" title="手里正在放回的是哪个冻存盒；括号里是系统记录的当前位置。">
-                  <span className="label">冻存盒（手里这个）</span>
-                  <select className="select" value={pbBox} onChange={e => setPbBox(e.target.value)}>
-                    <option value="">请选择冻存盒…</option>
-                    {pbDevices.map(d => (
-                      <optgroup key={d} label={d}>
-                        {pbBoxOpts.filter(b => b.device === d).map(b => (
-                          <option key={b.id} value={b.id}>{b.name}（当前在：{b.current}）</option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                </div>
-                <div className="field" title="放回哪台设备（或设备下的哪一层 / 哪一侧）。">
-                  <span className="label">放回到（设备 / 层·侧）</span>
-                  <select className="select" value={pbTarget} onChange={e => setPbTarget(e.target.value)}>
-                    <option value="">请选择位置…</option>
-                    {pbTargets.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--sp-4)' }}>
-                <button className="btn btn-primary" disabled={pbBusy || !pbBox || !pbTarget} onClick={putBack}>
-                  <ArchiveRestore size={16} /> {pbBusy ? '放回中…' : '放回'}
-                </button>
-              </div>
-            </>
-          )}
-        </SectionCard>
-      </div>
-
-      <div style={{ marginTop: 'var(--sp-5)' }}>
         <SectionCard eyebrow="上报" title="登记异常（支持批量）"
           actions={batch && <span className="pill ok">记入本次巡检批次</span>}>
-          {/* ① 收集编号：扫码（弹窗不关，连续扫）/ 手动输入回车 / 模糊结果点选 */}
+          {/* ① 收集编号（双模式，v1.20.13 需求 4）：
+              扫码模式 = 纯摄像头弹窗（无输入框、不弹平板输入法），收集后在页面列表确认/修改/删除再统一提交；
+              手动模式 = 下面这个输入框（键盘打字或扫码枪打码+回车），两种模式最终都汇入同一个列表 */}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-            <button className="btn btn-primary" onClick={() => setScanOpen(true)}>
-              <ScanLine size={18} /> 扫码添加
+            <button className="btn btn-primary" onClick={() => { setScanLog([]); setScanOpen(true); }}>
+              <ScanLine size={18} /> 扫码模式
             </button>
             <div className="field" style={{ flex: '1 1 260px', maxWidth: 460 }}>
-              <span className="label">输入菌株号 / 条码，回车加入本批</span>
+              <span className="label">手动输入：菌株号 / 条码，回车加入本批（扫码枪可用）</span>
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
                   className="input mono" value={q} placeholder="如 PI-2024-001"
@@ -475,9 +447,17 @@ export default function Inspection() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 'var(--sp-4)', marginTop: 'var(--sp-4)' }}>
             <div className="field" title="这次发现的异常是在什么检查环节看到的（活化 / 转板 / 冻存管）。">
               <span className="label">检查类别（本批统一）</span>
-              <select className="select" value={category} onChange={e => setCategory(e.target.value)}>
-                {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-              </select>
+              {batch ? (
+                /* v1.20.13 需求 5：批次进行中自动锁定为开始巡检时选的类别，操作员不可改 */
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 38, flexWrap: 'wrap' }}>
+                  <span className="pill ok">{catLabel(batch.category)}</span>
+                  <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>自动跟随本次巡检批次，无需选择</span>
+                </div>
+              ) : (
+                <select className="select" value={category} onChange={e => setCategory(e.target.value)}>
+                  {CATEGORIES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+                </select>
+              )}
             </div>
             <div className="field" title="从字典里选一个最接近的现象，不能手写。">
               <span className="label">问题类型（本批统一）</span>
@@ -496,12 +476,71 @@ export default function Inspection() {
           {/* ④ 统一提交 */}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 'var(--sp-5)' }}>
             {items.length > 0 && (
-              <button className="btn btn-ghost" disabled={submitting} onClick={() => setItems([])}>清空列表</button>
+              <button className="btn btn-ghost" disabled={submitting} onClick={clearItems}>清空列表</button>
             )}
             <button className="btn btn-primary" disabled={!items.length || !issue || submitting} onClick={submit}>
               {submitting ? '提交中…' : items.length ? `统一提交 ${items.length} 条异常` : '统一提交'}
             </button>
           </div>
+        </SectionCard>
+      </div>
+
+      {/* v1.20.13 需求 3：巡检收尾移到上报之后、待办之前——按操作顺序排（报异常 → 放回盒 → 完成巡检），
+          「完成巡检 / 放弃巡检」按钮也从批次横幅移到这里 */}
+      <div style={{ marginTop: 'var(--sp-5)' }}>
+        <SectionCard eyebrow="巡检收尾" title="放回冻存盒并结束巡检"
+          actions={pbBoxOpts.length > 0 && <button className="btn btn-ghost btn-sm" onClick={() => void loadPutBack()}>刷新</button>}>
+          {pbBoxOpts.length === 0 ? (
+            <EmptyState icon={<Boxes size={20} />} title="暂无冻存盒" hint="管理员建好设备和冻存盒后，这里可以把巡检取出的盒子放回去" />
+          ) : (
+            <>
+              <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 'var(--sp-3)' }}>
+                巡检时把冻存盒从设备取出来了？检查完放回来：先选盒子，再选放回哪里，点「放回」。放回原位置也可以，等于重新确认一遍位置；改名、新建设备等请联系管理员。
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 'var(--sp-4)' }}>
+                <div className="field" title="手里正在放回的是哪个冻存盒；括号里是系统记录的当前位置。">
+                  <span className="label">冻存盒（手里这个）</span>
+                  <select className="select" value={pbBox} onChange={e => setPbBox(e.target.value)}>
+                    <option value="">请选择冻存盒…</option>
+                    {pbDevices.map(d => (
+                      <optgroup key={d} label={d}>
+                        {pbBoxOpts.filter(b => b.device === d).map(b => (
+                          <option key={b.id} value={b.id}>{b.name}（当前在：{b.current}）</option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+                <div className="field" title="放回哪台设备（或设备下的哪一层 / 哪一侧）。">
+                  <span className="label">放回到（设备 / 层·侧）</span>
+                  <select className="select" value={pbTarget} onChange={e => setPbTarget(e.target.value)}>
+                    <option value="">请选择位置…</option>
+                    {pbTargets.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
+                  </select>
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--sp-4)' }}>
+                <button className="btn btn-primary" disabled={pbBusy || !pbBox || !pbTarget} onClick={putBack}>
+                  <ArchiveRestore size={16} /> {pbBusy ? '放回中…' : '放回'}
+                </button>
+              </div>
+            </>
+          )}
+          {batch && (
+            <div style={{ borderTop: '1px solid var(--border)', marginTop: 'var(--sp-4)', paddingTop: 'var(--sp-4)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+              <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+                异常上报完、盒子放回后，点「完成巡检」收尾——范围内未上报异常的菌株会自动记为「正常」。
+              </span>
+              <span style={{ display: 'inline-flex', gap: 8, flex: '0 0 auto' }}>
+                <button className="btn btn-ghost" disabled={batchBusy} onClick={cancelBatch}>
+                  <Ban size={16} /> {batchBusy ? '处理中…' : '放弃巡检'}
+                </button>
+                <button className="btn btn-primary" disabled={batchBusy} onClick={finishBatch}>
+                  <CheckCheck size={16} /> {batchBusy ? '提交中…' : '完成巡检（提交）'}
+                </button>
+              </span>
+            </div>
+          )}
         </SectionCard>
       </div>
 
@@ -578,7 +617,7 @@ export default function Inspection() {
         </SectionCard>
       </div>
 
-      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="连续扫码加入本批" />
+      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码模式：连续扫码收集编号" noInput log={scanLog} />
     </div>
   );
 }

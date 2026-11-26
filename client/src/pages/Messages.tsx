@@ -16,10 +16,12 @@ function broadcastUnread(n: number) {
   window.dispatchEvent(new CustomEvent('plb:unread', { detail: n }));
 }
 
-export default function Messages() {
+export default function Messages({ user }: { user?: any }) {
   const [items, setItems] = useState<Msg[]>([]);
   const [unread, setUnread] = useState(0);
   const [loading, setLoading] = useState(true);
+  // v1.20.13 需求 7：操作员点消息只标已读、不跳转——消息可能指向管理员界面（如病菌库台账），不允许越权进入
+  const isOperator = user?.role === 'operator';
 
   async function load() {
     try {
@@ -36,7 +38,7 @@ export default function Messages() {
       setUnread(n); broadcastUnread(n);
       setItems(prev => prev.map(x => (x.id === m.id ? { ...x, read_flag: 1 } : x)));
     }
-    if (m.ref_table && REF_ROUTE[m.ref_table]) location.hash = REF_ROUTE[m.ref_table];
+    if (!isOperator && m.ref_table && REF_ROUTE[m.ref_table]) location.hash = REF_ROUTE[m.ref_table];
   }
 
   async function readAll() {
@@ -51,6 +53,8 @@ export default function Messages() {
     <div className="fade-up">
       <PageHeader eyebrow="概览" title="消息中心" actions={
         <>
+          {/* v1.20.13 需求 7：长列表下不用滑到底找底部导航——顶部就有返回工作台 */}
+          {isOperator && <a className="btn btn-ghost btn-sm" href="#/operator">← 返回工作台</a>}
           <span className="muted num" style={{ fontSize: 'var(--fs-sm)' }}>{unread} 条未读</span>
           <button className="btn btn-ghost btn-sm" disabled={unread === 0 || loading} onClick={readAll}>全部标为已读</button>
         </>
@@ -60,7 +64,7 @@ export default function Messages() {
           items.length === 0 ? <EmptyState icon={<Inbox size={20} />} title="暂无消息" hint="系统提醒与通知会出现在这里" /> : (
             <div>
               {items.map(m => (
-                <button key={m.id} onClick={() => open(m)}
+                <button key={m.id} onClick={() => open(m)} title={isOperator ? '操作员：点击仅标记已读，不跳转' : undefined}
                   style={{ display: 'block', width: '100%', textAlign: 'left', background: 'transparent', border: 0, borderBottom: '1px solid var(--border)', padding: 'var(--sp-4) var(--sp-5)', cursor: 'pointer', color: 'inherit', font: 'inherit' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

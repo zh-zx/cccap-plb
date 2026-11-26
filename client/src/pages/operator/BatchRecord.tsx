@@ -5,7 +5,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { api } from '../../api';
 import { PageHeader, SectionCard, EmptyState, SkeletonLines, toast } from '../../components/ui';
-import { ScanDialog, useUsbScan } from '../../components/Scan';
+import { ScanDialog, useUsbScan, type ScanLogEntry } from '../../components/Scan';
 import {
   useDict, useIsolateSearch, IsoSearchResults, dictLabel,
   type IsoRow, type DictItem,
@@ -43,6 +43,9 @@ export default function BatchRecord() {
   const [recent, setRecent] = useState<WorkRecord[]>([]);
   const [recentLoading, setRecentLoading] = useState(true);
   const lastScan = useRef({ code: '', at: 0 });
+  const [scanLog, setScanLog] = useState<ScanLogEntry[]>([]); // 弹窗内回显：这支扫上没有（v1.20.13 需求 2）
+  const pushScanLog = (code: string, ok: boolean, note?: string) =>
+    setScanLog(l => [{ code, ok, note }, ...l].slice(0, 30));
 
   // 字典加载后校正预选值（防止地址栏带入无效 code）
   useEffect(() => {
@@ -108,9 +111,13 @@ export default function BatchRecord() {
     if (lastScan.current.code === code && now - lastScan.current.at < 2500) return;
     lastScan.current = { code, at: now };
     const rows = await search(code);
-    if (rows.length === 1) add(rows[0], true);           // 扫码命中唯一 → 直接入列，可继续扫下一支
-    else if (rows.length === 0) toast(`未找到匹配菌株：${code}`, 'danger');
-    else { setQ(code); setScanOpen(false); }             // 多条 → 关掉扫码，从结果中点选
+    if (rows.length === 1) {
+      const dup = selectedRef.current.some(x => x.id === rows[0].id);
+      pushScanLog(code, true, dup ? `${rows[0].isolate_no}（已在列表）` : rows[0].isolate_no);
+      add(rows[0], true);           // 扫码命中唯一 → 直接入列，可继续扫下一支
+    }
+    else if (rows.length === 0) { pushScanLog(code, false, '未找到匹配菌株'); toast(`未找到匹配菌株：${code}`, 'danger'); }
+    else { pushScanLog(code, false, `模糊匹配 ${rows.length} 条，请在页面点选`); setQ(code); setScanOpen(false); }  // 多条 → 关掉扫码，从结果中点选
   }
   useUsbScan(onScan, true); // 弹窗开着也监听：扫码窗内无输入框（不弹平板输入法），扫码枪靠全局键盘监听
 
@@ -199,7 +206,7 @@ export default function BatchRecord() {
         <div style={{ borderTop: '1px solid var(--border)', margin: 'var(--sp-5) 0' }} />
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
-          <button className="btn btn-primary" onClick={() => setScanOpen(true)}>
+          <button className="btn btn-primary" onClick={() => { setScanLog([]); setScanOpen(true); }}>
             <ScanLine size={18} /> 扫码添加
           </button>
           <div className="field" style={{ flex: '1 1 260px', maxWidth: 420 }}>
@@ -297,7 +304,7 @@ export default function BatchRecord() {
         </SectionCard>
       </div>
 
-      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码添加菌株（可连续扫）" noInput />
+      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码添加菌株（可连续扫）" noInput log={scanLog} />
     </div>
   );
 }

@@ -1,24 +1,27 @@
 import { useEffect, useState } from 'react';
 import {
-  Sprout, ArrowRightLeft, Snowflake, ClipboardCheck, Boxes, ScanLine,
+  Sprout, ArrowRightLeft, Snowflake, ClipboardCheck, Boxes, ScanLine, ArrowRight,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { api } from '../../api';
 import { PageHeader } from '../../components/ui';
 import { localToday as todayISO } from '../../time';
 
-type OpAction = { href: string; label: string; desc: string; icon: LucideIcon };
-
-// v1.20.12 需求 6：工作台大改——去掉 FTA 卡入口（对 operator 全面关闭），
-// 不再折叠展开，常用操作直接平铺；「批量录入」是统一入口（页面内可切换操作类型）。
-const ACTIONS: OpAction[] = [
-  { href: '#/operator/record', label: '批量录入', desc: '扫码/搜索一次录多株', icon: ScanLine },
-  { href: '#/operator/record?type=activate', label: '活化', desc: '批量记录活化菌株', icon: Sprout },
-  { href: '#/operator/record?type=plate', label: '转板', desc: '批量记录转培养皿', icon: ArrowRightLeft },
-  { href: '#/operator/record?type=tube', label: '转冻存管', desc: '记录并自动放管入盒', icon: Snowflake },
-  { href: '#/operator/inspection', label: '巡检', desc: '异常上报与解决', icon: ClipboardCheck },
-  { href: '#/operator/storage', label: '存储查看', desc: '设备 / 冻存盒占用', icon: Boxes },
+// v1.20.13 需求 6：批量录入已包含活化 / 转板 / 转冻存管（页面内可切换类型），
+// 独立卡是赘余——改为「批量录入」一张主卡，内嵌常用类型的快捷跳转；功能一个不少。
+type QuickType = { href: string; label: string; icon: LucideIcon };
+const QUICK_TYPES: QuickType[] = [
+  { href: '#/operator/record?type=activate', label: '活化', icon: Sprout },
+  { href: '#/operator/record?type=plate', label: '转板', icon: ArrowRightLeft },
+  { href: '#/operator/record?type=tube', label: '转冻存管', icon: Snowflake },
 ];
+type OpAction = { href: string; label: string; desc: string; icon: LucideIcon };
+const SECONDARY: OpAction[] = [
+  { href: '#/operator/inspection', label: '巡检', desc: '异常上报与解决', icon: ClipboardCheck },
+  { href: '#/operator/storage', label: '存储查看', desc: '设备 / 冻存盒占用（3D）', icon: Boxes },
+];
+
+const chipStyle = { display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 999, border: '1px solid var(--border-strong)', background: 'var(--surface-2)', color: 'inherit', textDecoration: 'none', fontSize: 'var(--fs-sm)', fontWeight: 600 } as const;
 
 export default function OperatorHome({ user }: { user?: any }) {
   const name = user?.display_name || user?.username || '操作员';
@@ -48,8 +51,31 @@ export default function OperatorHome({ user }: { user?: any }) {
           <div className="subhead-hint">扫码 / 搜索菌株后批量或单株录入</div>
         </div>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(176px, 1fr))', gap: 'var(--sp-4)' }}>
-        {ACTIONS.map(a => {
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 'var(--sp-4)' }}>
+        {/* 主卡：批量录入（含全部操作类型；常用类型给快捷跳转，点卡片进入后可任意切换） */}
+        <div className="card card-pad card-hover" style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <span className="empty-ico" style={{ margin: 0, width: 38, height: 38, flex: '0 0 38px' }}><ScanLine size={19} /></span>
+            <div style={{ flex: '1 1 200px', minWidth: 0 }}>
+              <div style={{ fontWeight: 700 }}>批量录入</div>
+              <div className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 2 }}>活化 / 转板 / 转冻存管等全部类型都在这里：连续扫码或搜索，一次录多株</div>
+            </div>
+            <a className="btn btn-primary btn-sm" href="#/operator/record" style={{ flex: '0 0 auto' }}>进入录入 <ArrowRight size={14} /></a>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>常用类型直达：</span>
+            {QUICK_TYPES.map(c => {
+              const Icon = c.icon;
+              return (
+                <a key={c.href} href={c.href} className="pill" style={chipStyle} title={`直接以「${c.label}」开始批量录入`}>
+                  <Icon size={14} /> {c.label}
+                </a>
+              );
+            })}
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>其他类型进入后可选</span>
+          </div>
+        </div>
+        {SECONDARY.map(a => {
           const Icon = a.icon;
           return (
             <a key={a.href} href={a.href} className="card card-pad card-hover"

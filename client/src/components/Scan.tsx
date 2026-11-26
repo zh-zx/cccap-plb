@@ -2,10 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { Modal } from './ui';
 
+// 扫码回显（v1.20.13 需求 2）：弹窗内显示本次扫码结果——命中（✓ + 菌株号）/ 未找到（✗），
+// 由父组件维护并传入；操作员不用猜「刚才那支扫上没有」。
+export type ScanLogEntry = { code: string; ok: boolean; note?: string };
+
 // noInput（v1.20.12 需求 3）：弹窗只保留摄像头扫码界面——
 // 平板上 autofocus 输入框会立刻弹输入法盖住画面；手动输入/搜索走页面上的搜索框，
 // 扫码枪走 useUsbScan 全局键盘监听（无需弹窗内有输入框）。默认 false 保持旧行为。
-export function ScanDialog({ open, onClose, onCode, title = '扫码', noInput = false }: { open: boolean; onClose: () => void; onCode: (c: string) => void; title?: string; noInput?: boolean }) {
+export function ScanDialog({ open, onClose, onCode, title = '扫码', noInput = false, log }: { open: boolean; onClose: () => void; onCode: (c: string) => void; title?: string; noInput?: boolean; log?: ScanLogEntry[] }) {
   const [manual, setManual] = useState('');
   const [err, setErr] = useState('');
   const ref = useRef<Html5Qrcode | null>(null);
@@ -24,6 +28,18 @@ export function ScanDialog({ open, onClose, onCode, title = '扫码', noInput = 
   return (
     <Modal open={open} onClose={onClose} title={title} footer={<button className="btn btn-ghost" onClick={onClose}>关闭</button>}>
       <div id="plb-scan-region" style={{ width: '100%', minHeight: 240, borderRadius: 12, overflow: 'hidden', background: '#0c0f0c' }} />
+      {log && log.length > 0 && (
+        <div style={{ marginTop: 'var(--sp-3)', border: '1px solid var(--border)', borderRadius: 10, padding: '8px 12px', maxHeight: 160, overflow: 'auto' }}>
+          <div className="label" style={{ marginBottom: 4 }}>本次扫码记录（新的在上，共 {log.length} 条）</div>
+          {log.map((e, i) => (
+            <div key={`${e.code}-${i}`} style={{ display: 'flex', alignItems: 'baseline', gap: 8, padding: '3px 0', fontSize: 'var(--fs-sm)', borderBottom: i === log.length - 1 ? 0 : '1px dashed var(--border)' }}>
+              <span style={{ color: e.ok ? 'var(--ok)' : 'var(--danger)', fontWeight: 700, flex: '0 0 auto' }}>{e.ok ? '✓' : '✗'}</span>
+              <span className="mono" style={{ fontWeight: 600 }}>{e.code}</span>
+              {e.note && <span className="muted" style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{e.note}</span>}
+            </div>
+          ))}
+        </div>
+      )}
       {err && <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginTop: 8 }}>{err}</div>}
       {noInput ? (
         <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginTop: 8 }}>

@@ -139,9 +139,13 @@ export default function StorageOverview() {
         title="存储等距视图"
         subtitle="培养箱 → 冻存盒 → 盒内孔位；颜色即到期状态，红环为异常（未解决的巡检）。点任意层级逐级下钻。"
         actions={!loading ? (
-          <span className="muted num" style={{ fontSize: 'var(--fs-sm)' }}>
-            {deviceCount} 台设备 · {boxCount} 个盒 · 占用 {occupiedTotal}/{slotTotal}{abnormalBoxes > 0 ? ` · ${abnormalBoxes} 盒异常` : ''}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {/* v1.20.13 需求 1：3D 视图任何层级都能一步回病菌库（直达「储存位置」tab），不用再点侧边栏 */}
+            <a className="btn btn-ghost btn-sm" href="#/isolate?tab=locations">← 返回病菌库</a>
+            <span className="muted num" style={{ fontSize: 'var(--fs-sm)' }}>
+              {deviceCount} 台设备 · {boxCount} 个盒 · 占用 {occupiedTotal}/{slotTotal}{abnormalBoxes > 0 ? ` · ${abnormalBoxes} 盒异常` : ''}
+            </span>
+          </div>
         ) : undefined}
       />
 
@@ -331,9 +335,10 @@ export default function StorageOverview() {
         onClose={() => setSel(null)}
         title={`菌株 ${sel?.occ.isolate_no || ''}`}
         footer={
+          // v1.20.13 需求 7：去掉「打开菌株」——操作员路由白名单后病菌库台账不再可达，
+          // 详情抽屉里的概要信息（菌株号/介质/状态/到期）足够操作员判断
           <div style={{ display: 'flex', gap: 8 }}>
             <button className="btn btn-ghost" onClick={() => setSel(null)}>关闭</button>
-            <button className="btn btn-primary" onClick={() => { location.hash = '#/isolate'; }}>打开菌株 →</button>
           </div>
         }
       >

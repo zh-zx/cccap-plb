@@ -137,11 +137,17 @@ export default function App() {
   // 角色感知默认路由：operator 的空 hash、以及上一会话遗留的 #/dashboard（换账号登录时
   // 登录页不改 hash）都归位到极简工作台；其余角色空 hash 进入管理概览。
   // v1.20.12 需求 6：operator 也不再进 FTA 卡管理——手输 URL 一律归位工作台。
+  // v1.20.13 需求 7：operator 路由白名单——只放行工作台子页、消息中心、
+  // 以及病菌库「储存位置」tab 深链（3D 存储视图的「返回病菌库」用，需求 1）；
+  // 其余（#/isolate 默认台账、#/fta、#/dashboard、#/dict……）一律归位，防止消息/手输 URL 进入管理员界面。
   useEffect(() => {
     if (!user) return;
     const h = location.hash;
     if (user.role === 'operator') {
-      if (!h || h === '#/' || h === '#/dashboard' || h.startsWith('#/fta')) location.hash = '#/operator';
+      const allowed = !h || h === '#/'
+        || h.startsWith('#/operator') || h.startsWith('#/messages')
+        || h.startsWith('#/isolate?tab=locations');
+      if (!allowed) location.hash = '#/operator';
     } else if (!h) {
       location.hash = '#/dashboard';
     }
@@ -195,7 +201,7 @@ export default function App() {
           </div>
         </div>
         <Suspense fallback={<div className="skeleton skeleton-card" style={{ height: 160 }} />}>
-          {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub /> : isOperator && effectiveRoute.startsWith('#/fta') ? <Dashboard user={user} /> : effectiveRoute.startsWith('#/fta/locations') ? <FtaLocations fixedDomain="fta_dna" /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/primers') ? <Primers /> : effectiveRoute.startsWith('#/files') ? <FileHub /> : effectiveRoute.startsWith('#/messages') ? <Messages /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
+          {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub /> : isOperator && effectiveRoute.startsWith('#/fta') ? <Dashboard user={user} /> : effectiveRoute.startsWith('#/fta/locations') ? <FtaLocations fixedDomain="fta_dna" /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/primers') ? <Primers /> : effectiveRoute.startsWith('#/files') ? <FileHub /> : effectiveRoute.startsWith('#/messages') ? <Messages user={user} /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
         </Suspense>
       </main>
       <Toaster />
