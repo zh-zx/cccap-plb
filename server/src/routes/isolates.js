@@ -17,9 +17,11 @@ export default async function isolatesRoutes(fastify) {
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
     // 最新一次巡检状态（v1.20.10）：按业务日期取最新一条，状态/问题/日期随行返回，
     // 台账列表与卡片直接展示（正常=绿，异常=红），不用前端再拉详情。
-    const inspCols = `(SELECT i2.status FROM inspection i2 WHERE i2.isolate_id=i.id ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_status,
-    (SELECT i2.issue FROM inspection i2 WHERE i2.isolate_id=i.id ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_issue,
-    (SELECT i2.inspect_date FROM inspection i2 WHERE i2.isolate_id=i.id ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_date`;
+    // v1.20.14 需求 1a：状态口径只认「冻存管检查」（category='tube'）——活化/转板巡检
+    // 是作业过程检查，只留痕不改菌株状态；其异常统一进 /api/todos 让管理员知情。
+    const inspCols = `(SELECT i2.status FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_status,
+    (SELECT i2.issue FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_issue,
+    (SELECT i2.inspect_date FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_date`;
     return { rows: all(`SELECT i.*, ${inspCols} FROM isolate i ${where} ORDER BY i.isolate_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]),
       total: get(`SELECT COUNT(*) c FROM isolate ${where}`, params).c };
   });
@@ -49,10 +51,11 @@ export default async function isolatesRoutes(fastify) {
     const due = computeDue(iso.last_activation_date, cycleMonths(cur?.medium));
     // 最近一次巡检（按业务日期最新，不看 open/resolved）：详情综述卡的「最近巡检」用；
     // inspections 数组是 open 优先排序，第一个不一定是时间上最新的，所以单独取。
+    // v1.20.14：与列表口径一致，只认冻存管检查（category='tube'）。
     const lastInspection = get(
       `SELECT i.id, i.inspect_date, i.category, i.issue, i.note, i.status, i.operator, i.batch_id,
         (SELECT title_zh FROM code_value WHERE group_code='inspect_issue' AND code=i.issue) AS issue_zh
-       FROM inspection i WHERE i.isolate_id=?
+       FROM inspection i WHERE i.isolate_id=? AND i.category='tube'
        ORDER BY i.inspect_date DESC, i.created_at DESC, i.rowid DESC LIMIT 1`, [req.params.id]) || null;
     return { isolate: iso, tubes, events, due, inspections, lastInspection };
   });

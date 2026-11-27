@@ -73,7 +73,12 @@ function Bar({ pct, danger }: { pct: number; danger?: boolean }) {
   return <div className="iso-bar"><i style={{ width: `${pct}%`, background: danger ? 'var(--danger)' : undefined }} /></div>;
 }
 
-export default function StorageOverview() {
+// v1.20.14 需求 3：同一 3D 视图按角色分两个入口——
+//  operator（默认）：操作员工作台「存储查看」→ #/operator/storage，页头回病菌库储存位置 tab；
+//  admin：管理员从病菌库点「3D 存储视图」→ #/isolate/3d（管理界面内渲染），页头回「储存位置」，
+//  抽屉可跳台账（管理员本来就有病菌库权限，v1.20.13 误删的入口在管理侧恢复）。
+export default function StorageOverview({ variant = 'operator' }: { variant?: 'operator' | 'admin' }) {
+  const isAdminVariant = variant === 'admin';
   const [tree, setTree] = useState<TreeRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [device, setDevice] = useState<TreeRow | null>(null); // L2
@@ -135,13 +140,15 @@ export default function StorageOverview() {
   return (
     <div className="fade-up">
       <PageHeader
-        eyebrow="操作员 · 存储"
+        eyebrow={isAdminVariant ? '资源 · 存储' : '操作员 · 存储'}
         title="存储等距视图"
         subtitle="培养箱 → 冻存盒 → 盒内孔位；颜色即到期状态，红环为异常（未解决的巡检）。点任意层级逐级下钻。"
         actions={!loading ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            {/* v1.20.13 需求 1：3D 视图任何层级都能一步回病菌库（直达「储存位置」tab），不用再点侧边栏 */}
-            <a className="btn btn-ghost btn-sm" href="#/isolate?tab=locations">← 返回病菌库</a>
+            {/* v1.20.14 需求 3：按入口角色给对应的返回目标——管理侧回「储存位置」tab，操作员侧回病菌库储存位置 */}
+            {isAdminVariant
+              ? <a className="btn btn-ghost btn-sm" href="#/isolate?tab=locations">← 返回储存位置</a>
+              : <a className="btn btn-ghost btn-sm" href="#/isolate?tab=locations">← 返回病菌库</a>}
             <span className="muted num" style={{ fontSize: 'var(--fs-sm)' }}>
               {deviceCount} 台设备 · {boxCount} 个盒 · 占用 {occupiedTotal}/{slotTotal}{abnormalBoxes > 0 ? ` · ${abnormalBoxes} 盒异常` : ''}
             </span>
@@ -335,9 +342,10 @@ export default function StorageOverview() {
         onClose={() => setSel(null)}
         title={`菌株 ${sel?.occ.isolate_no || ''}`}
         footer={
-          // v1.20.13 需求 7：去掉「打开菌株」——操作员路由白名单后病菌库台账不再可达，
-          // 详情抽屉里的概要信息（菌株号/介质/状态/到期）足够操作员判断
+          // v1.20.14 需求 3：管理侧恢复「去病菌库台账」入口（管理员有病菌库权限，落到台账后搜菌株号）；
+          // 操作员侧维持只有「关闭」——操作员路由白名单不含病菌库台账，跳了也会被弹回
           <div style={{ display: 'flex', gap: 8 }}>
+            {isAdminVariant && <a className="btn btn-ghost" href="#/isolate">去病菌库台账 →</a>}
             <button className="btn btn-ghost" onClick={() => setSel(null)}>关闭</button>
           </div>
         }

@@ -454,8 +454,11 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   .iso-grid{ grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:var(--sp-4); }
 }
 
-/* ---- 手机 ≤640px ---- */
-@media (max-width:640px){
+/* ---- 平板+手机 ≤900px：导航固定为底部栏（v1.20.14 需求 4——用户确认手机与平板统一：
+   菜单永远钉在屏幕底部，内容再长也不许靠滚动找菜单；桌面 >900px 保持左侧栏不变）----
+   注意：本块的 fixed 底栏依赖祖先无残留 transform（v1.20.13 ⑦a：.fade-up/.reveal 的
+   animation-fill-mode 必须是 backwards，both 会把 fixed 底栏劫持到页面容器底部）。 */
+@media (max-width:900px){
   /* 壳：纵向堆叠；导航移到底部固定条 */
   .shell{ flex-direction:column; min-height:100dvh; }
   .navrail{
@@ -471,7 +474,7 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   .navrail > div{ display:contents; }
   /* 隐藏品牌、区块标题与底部元信息 */
   .navrail .brand, .navrail .nav-meta, .navrail .navsection{ display:none; }
-  /* 图标在上、文字在下的紧凑项 */
+  /* 图标在上、文字在下的紧凑项（触摸目标 ≥42px） */
   .navlink{
     position:relative; flex:1 1 0; min-width:62px; flex-direction:column; gap:3px;
     padding:6px 4px; font-size:10.5px; font-weight:600; line-height:1.1;
@@ -483,6 +486,15 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   .navlink .nav-badge{ position:absolute; top:2px; right:6px; margin:0; }
   /* 主内容底部为固定导航留白（含安全区） */
   .main{ padding:var(--sp-3) var(--sp-3) calc(78px + env(safe-area-inset-bottom)); }
+
+  /* Toast：贴底并避开底部导航 */
+  .toaster{ left:12px; right:12px; bottom:calc(84px + env(safe-area-inset-bottom)); }
+  .toast{ min-width:0; max-width:none; }
+}
+
+/* ---- 手机 ≤640px ---- */
+@media (max-width:640px){
+  /* 底部导航已上移到 ≤900px 统一处理（v1.20.14）；这里只留手机独有的紧凑化 */
 
   /* 顶栏：紧凑 */
   .topbar{ gap:var(--sp-3); margin-bottom:var(--sp-4); padding-bottom:var(--sp-3); }
@@ -522,8 +534,4 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   .iso-grid{ grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:var(--sp-4); }
   .iso3d-front{ min-height:104px; padding:var(--sp-3); }
   .iso-scene{ min-height:0; padding:var(--sp-4); overflow-x:auto; overflow-y:visible; }
-
-  /* Toast：贴底并避开底部导航 */
-  .toaster{ left:12px; right:12px; bottom:calc(84px + env(safe-area-inset-bottom)); }
-  .toast{ min-width:0; max-width:none; }
 }

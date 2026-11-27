@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import {
-  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon, Bell, QrCode, ClipboardList, Dna, LibraryBig,
+  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon, Bell, QrCode, ClipboardList, Dna, LibraryBig, ListTodo,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import Login from './pages/Login';
@@ -22,6 +22,8 @@ const OperatorHome = lazy(() => import('./pages/operator/OperatorHome'));
 const BatchRecord = lazy(() => import('./pages/operator/BatchRecord'));
 const Inspection = lazy(() => import('./pages/operator/Inspection'));
 const StorageOverview = lazy(() => import('./pages/operator/StorageOverview'));
+// v1.20.14：统一待办页（管理员「病菌库 → 待办」tab 与操作员「待办」菜单共用）
+const Todos = lazy(() => import('./pages/Todos'));
 const Primers = lazy(() => import('./pages/Primers'));
 const FileHub = lazy(() => import('./pages/FileHub'));
 import { Toaster } from './components/ui';
@@ -98,10 +100,11 @@ const NAV: { section: string; items: NavItem[] }[] = [
   ]},
 ];
 
-// 操作员：极简导航（FTA 经工作台入口进入，其余管理模块不展示）
+// 操作员：极简导航（待办单列菜单项 v1.20.14——异常与传代窗口一眼可见，不用进巡检页找）
 const OPERATOR_NAV: { section: string; items: NavItem[] }[] = [
   { section: '工作', items: [
     { href: '#/operator', label: '工作台', live: true, icon: LayoutDashboard },
+    { href: '#/operator/todos', label: '待办', live: true, icon: ListTodo },
     { href: '#/messages', label: '消息中心', live: true, icon: Bell },
   ]},
 ];
@@ -201,7 +204,7 @@ export default function App() {
           </div>
         </div>
         <Suspense fallback={<div className="skeleton skeleton-card" style={{ height: 160 }} />}>
-          {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub /> : isOperator && effectiveRoute.startsWith('#/fta') ? <Dashboard user={user} /> : effectiveRoute.startsWith('#/fta/locations') ? <FtaLocations fixedDomain="fta_dna" /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/primers') ? <Primers /> : effectiveRoute.startsWith('#/files') ? <FileHub /> : effectiveRoute.startsWith('#/messages') ? <Messages user={user} /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
+          {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute.startsWith('#/operator/todos') ? <Todos user={user} /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate/3d') ? <StorageOverview variant="admin" /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub user={user} /> : isOperator && effectiveRoute.startsWith('#/fta') ? <Dashboard user={user} /> : effectiveRoute.startsWith('#/fta/locations') ? <FtaLocations fixedDomain="fta_dna" /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/primers') ? <Primers /> : effectiveRoute.startsWith('#/files') ? <FileHub /> : effectiveRoute.startsWith('#/messages') ? <Messages user={user} /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
         </Suspense>
       </main>
       <Toaster />

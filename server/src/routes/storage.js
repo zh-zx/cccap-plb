@@ -13,8 +13,10 @@ function boxStats(boxId) {
   const ftaMap = ftaBySlot(slotRows.map(r => r.id));
   const occupied = new Set([...tubeSlots, ...ftaMap.keys()]).size;
   const isolates = get("SELECT COUNT(DISTINCT t.isolate_id) c FROM tube t JOIN storage_node s ON t.storage_node_id=s.id WHERE s.parent_id=? AND t.status='在存'", [boxId]).c;
+  // v1.20.14 需求 1a：与菌株状态口径一致，异常红点只认「冻存管检查」（category='tube'）的
+  // 未解决异常；活化/转板异常不点亮存储红点，统一进 /api/todos（待办）让管理员知情。
   const abnormal = get(
-    "SELECT COUNT(*) c FROM inspection i WHERE i.status='open' AND i.isolate_id IN (" +
+    "SELECT COUNT(*) c FROM inspection i WHERE i.status='open' AND i.category='tube' AND i.isolate_id IN (" +
     "SELECT DISTINCT t.isolate_id FROM tube t JOIN storage_node s ON t.storage_node_id=s.id " +
     "WHERE s.parent_id=? AND t.status='在存')", [boxId]).c;
   return { totalSlots, occupied, isolates, abnormal };

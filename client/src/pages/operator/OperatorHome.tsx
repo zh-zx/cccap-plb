@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
-  Sprout, ArrowRightLeft, Snowflake, ClipboardCheck, Boxes, ScanLine, ArrowRight,
+  Sprout, ArrowRightLeft, Snowflake, ClipboardCheck, Boxes, ScanLine, ArrowRight, ListTodo,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { api } from '../../api';
@@ -16,7 +16,9 @@ const QUICK_TYPES: QuickType[] = [
   { href: '#/operator/record?type=tube', label: '转冻存管', icon: Snowflake },
 ];
 type OpAction = { href: string; label: string; desc: string; icon: LucideIcon };
+// v1.20.14：待办单列（用户确认——操作员的异常待办要覆盖全类别，且不藏在巡检页里）
 const SECONDARY: OpAction[] = [
+  { href: '#/operator/todos', label: '待办', desc: '未解决异常与该办的传代活儿', icon: ListTodo },
   { href: '#/operator/inspection', label: '巡检', desc: '异常上报与解决', icon: ClipboardCheck },
   { href: '#/operator/storage', label: '存储查看', desc: '设备 / 冻存盒占用（3D）', icon: Boxes },
 ];

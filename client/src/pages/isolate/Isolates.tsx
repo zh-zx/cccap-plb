@@ -10,7 +10,11 @@ const CAT_LABEL: Record<string, string> = { activate: '活化检查', plate: '�
 const emptyIso: any = { isolate_no:'', isolation_year:'', country:'', region:'', host:'', source_sample_id:'', source_org:'', note:'' };
 const emptySc: any = { operator:'', activation_date:'', result:'成功', medium:'water', return_date:'', note:'', new_tube:{ storage_node_id:'', medium:'water', filled_date:'' } };
 const VIEWS = [['list', '列表'], ['card', '卡片']] as const;
-const SC_KIND_LABEL: Record<string, string> = { plate: '转平板', tube: '转冻存管' };
+// v1.20.14 需求 1b：传代历史的类型标签补齐「活化」并写白话——转板即「转接培养基」；
+// 行内随行显示培养基/介质，让每条活动一眼看清做了什么。
+const SC_KIND_LABEL: Record<string, string> = { activate: '活化', plate: '转板（转接培养基）', tube: '转冻存管' };
+const MEDIUM_ZH: Record<string, string> = { water: '水', ln2: '液氮', dmso: 'DMSO', liquid_nitrogen: '液氮' };
+const mediumZh = (m?: string | null) => (m ? (MEDIUM_ZH[m] || m) : '');
 // 批量编辑可选字段的中文名（弹层提示用）
 const BATCH_LABEL: Record<string, string> = { country:'地区', host:'寄主', region:'省/州', isolation_year:'分离年份', source_org:'来源院所', note:'备注' };
 
@@ -294,9 +298,11 @@ export default function Isolates() {
               <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="尚无传代记录" hint="登记活化 / 转板 / 转管后按时间倒序展示" /></div>
             ) : (
               detail.events.map((e:any)=>
-                  <div key={e.id} style={{display:'flex',alignItems:'center',gap:'var(--sp-3)',padding:'10px var(--sp-5)',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)'}}>
+                  <div key={e.id} style={{display:'flex',alignItems:'center',gap:'var(--sp-3)',padding:'10px var(--sp-5)',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)',flexWrap:'wrap'}}>
                     <span className="num" style={{minWidth:88}}>{e.activation_date||'—'}</span>
-                    <span className={`pill ${e.kind==='tube'?'warn':e.kind==='plate'?'ok':''}`}>{SC_KIND_LABEL[e.kind]||'—'}</span>
+                    {/* v1.20.14 需求 1b：醒目类型标签（活化/转板/转冻存管）+ 培养基/介质随行 */}
+                    <span className={`pill ${e.kind==='tube'?'warn':e.kind==='activate'?'ok':''}`} style={{fontWeight:700}}>{SC_KIND_LABEL[e.kind]||'传代'}</span>
+                    {e.medium && <span className="muted" style={{fontSize:'var(--fs-xs)'}}>{e.kind==='tube' ? '介质' : '培养基'}：{mediumZh(e.medium)}</span>}
                     <span className="muted" style={{marginLeft:'auto'}}>{e.operator||'—'}</span>
                     <StatusPill status={e.result}/>
                   </div>)

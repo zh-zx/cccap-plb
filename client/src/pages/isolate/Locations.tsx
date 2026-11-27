@@ -143,7 +143,9 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
     <div>
       <SubHeader title={text.title} hint={text.hint} actions={
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {domain === 'isolate' && <a className="btn btn-ghost btn-sm" href="#/operator/storage"><Boxes size={16} />3D 存储视图</a>}
+          {/* v1.20.14 需求 3：3D 视图按角色分流——管理员/编辑进管理侧 #/isolate/3d（管理界面内渲染，
+              返回按钮回本 tab）；操作员仍走操作员页 #/operator/storage（其返回按钮回储存位置 tab） */}
+          {domain === 'isolate' && <a className="btn btn-ghost btn-sm" href={isOperator ? '#/operator/storage' : '#/isolate/3d'}><Boxes size={16} />3D 存储视图</a>}
           {trail.length > 0 && <button className="btn btn-ghost btn-sm" onClick={up}><ArrowLeft size={16} />上级</button>}
           {isAdmin && current && <button className="btn btn-ghost btn-sm" onClick={() => setDelOpen(true)} style={{ color: 'var(--danger)' }}><Trash2 size={16} />删除</button>}
           {canWrite && nodeKind === 'device' && <button className="btn btn-ghost btn-sm" onClick={() => { setLvForm({ count: 1, doubleDoor: false }); setLvOpen(true); }}><Layers size={16} />设置层数/双开门</button>}
