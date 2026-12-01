@@ -1,15 +1,11 @@
 import path from 'path';
 import fs from 'fs';
-import { fileURLToPath } from 'url';
 import multipart from '@fastify/multipart';
 import { backupDb } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { adminOnly } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { stageRestore, restoreStatus, cancelRestore, backupDir } from '../services/restore.js';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_DIR = path.join(__dirname, '../../data');
 
 // 恢复上传上限 500MB（单库快照通常远小于此）
 const RESTORE_MAX_BYTES = 500 * 1024 * 1024;
@@ -41,27 +37,32 @@ export default async function dbadminRoutes(fastify) {
     return { items };
   });
 
-  // 一键导出当前库（VACUUM INTO 一致性快照 → 直接下载）
+  // 一键导出当前库（VACUUM INTO 一致性快照 → 流式下载并自动清理临时文件）
   fastify.get('/api/dbadmin/export', admin, async (req, reply) => {
-    const tmp = path.join(DATA_DIR, `export-${Date.now()}.db`);
+    const dir = path.dirname(backupDir());
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `export-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.db`);
     backupDb(tmp);
     writeAudit({ table: 'db', recordId: path.basename(tmp), action: 'EXPORT', req });
-    let buf;
-    try { buf = fs.readFileSync(tmp); } finally { try { fs.unlinkSync(tmp); } catch { /* ignore */ } }
+    const stream = fs.createReadStream(tmp);
+    const cleanup = () => { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } };
+    stream.once('close', cleanup);
+    stream.once('error', cleanup);
     reply.header('Content-Type', 'application/octet-stream');
     reply.header('Content-Disposition', `attachment; filename="plb-export-${Date.now()}.db"`);
-    return reply.send(buf);
+    return reply.send(stream);
   });
 
-  // 下载指定备份文件（仅允许 backups 目录内的裸文件名）
+  // 下载指定备份文件（仅允许 backups 目录内符合白名单格式的 .db 裸文件名）
+  const SAFE_BACKUP_NAME = /^[a-zA-Z0-9._-]+\.db$/;
   fastify.get('/api/dbadmin/backups/:file/download', admin, async (req, reply) => {
     const name = String(req.params.file || '');
-    if (!name || name.includes('/') || name.includes('\\') || name.includes('..')) {
+    if (!SAFE_BACKUP_NAME.test(name) || name.includes('..')) {
       return reply.status(400).send({ error: '非法文件名' });
     }
-    const dir = backupDir();
-    const full = path.join(dir, name);
-    if (!full.startsWith(path.resolve(dir) + path.sep) || !fs.existsSync(full)) {
+    const dir = path.resolve(backupDir());
+    const full = path.resolve(dir, name);
+    if (!full.startsWith(dir + path.sep) || !fs.existsSync(full)) {
       return reply.status(404).send({ error: '备份文件不存在' });
     }
     reply.header('Content-Type', 'application/octet-stream');
@@ -73,7 +74,9 @@ export default async function dbadminRoutes(fastify) {
   fastify.post('/api/dbadmin/restore', admin, async (req, reply) => {
     const file = await req.file();
     if (!file) return reply.status(400).send({ error: '没有文件' });
-    const buf = await file.toBuffer();
+    let buf;
+    try { buf = await file.toBuffer(); } catch { return reply.status(413).send({ error: '备份文件过大或读取失败' }); }
+    if (file.file.truncated) return reply.status(413).send({ error: '备份文件超过大小上限（500MB）' });
     try {
       const r = stageRestore(buf, req.user?.username);
       writeAudit({ table: 'db', recordId: 'restore-staged', action: 'RESTORE_STAGE', req });

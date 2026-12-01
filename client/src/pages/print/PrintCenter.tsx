@@ -348,7 +348,7 @@ export default function PrintCenter() {
 
         <div className="card card-pad">
           <div className="label" style={{ marginBottom: 8 }}>预览</div>
-          <iframe title="预览" srcDoc={preview} style={{ width: '100%', height: 320, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />
+          <iframe title="预览" sandbox="" srcDoc={preview} style={{ width: '100%', height: 320, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />
         </div>
 
         <div className="card" style={{ overflow: 'hidden' }}>

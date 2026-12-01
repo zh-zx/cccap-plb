@@ -5,12 +5,15 @@ import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { cycleMonths, computeDue } from '../services/isolate.js';
 import { nodePath } from '../services/fta-dna.js';
+import { clampLimit, clampOffset } from '../lib/pagination.js';
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
 
 export default async function isolatesRoutes(fastify) {
   fastify.get('/api/isolates', { preHandler: [authMiddleware] }, async (req) => {
     const { q, country, limit = 50, offset = 0 } = req.query;
+    const lim = clampLimit(limit, 50, 500);
+    const off = clampOffset(offset);
     const conds = [], params = [];
     if (q) { conds.push('(isolate_no LIKE ? OR region LIKE ? OR source_org LIKE ?)'); params.push(like(q), like(q), like(q)); }
     if (country) { conds.push('country=?'); params.push(country); }
@@ -22,7 +25,7 @@ export default async function isolatesRoutes(fastify) {
     const inspCols = `(SELECT i2.status FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_status,
     (SELECT i2.issue FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_issue,
     (SELECT i2.inspect_date FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_date`;
-    return { rows: all(`SELECT i.*, ${inspCols} FROM isolate i ${where} ORDER BY i.isolate_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]),
+    return { rows: all(`SELECT i.*, ${inspCols} FROM isolate i ${where} ORDER BY i.isolate_no LIMIT ? OFFSET ?`, [...params, lim, off]),
       total: get(`SELECT COUNT(*) c FROM isolate ${where}`, params).c };
   });
   fastify.get('/api/isolates/due', { preHandler: [authMiddleware] }, async () => {
@@ -132,11 +135,14 @@ export default async function isolatesRoutes(fastify) {
   // 操作记录：最近传代事件（转平板/转冻存管），联表取菌株号，供「操作记录」页与管理员核查
   fastify.get('/api/isolate-events', { preHandler: [authMiddleware] }, async (req) => {
     const { limit = 100, operator } = req.query;
+    const lim = clampLimit(limit, 100, 500);
     const conds = [], params = [];
-    if (operator) { conds.push('e.operator LIKE ?'); params.push(like(operator)); }
+    // operator 角色仅见本人记录（与 /api/work-records 一致）
+    if (req.user.role === 'operator') { conds.push('e.created_by = ?'); params.push(req.user.id); }
+    else if (operator) { conds.push('e.operator LIKE ?'); params.push(like(operator)); }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
     const rows = all(`SELECT e.id, i.isolate_no AS isolate_no, e.kind, e.operator, e.activation_date, e.return_date, e.result, e.medium, e.created_at
-      FROM subculture_event e LEFT JOIN isolate i ON i.id = e.isolate_id ${where} ORDER BY e.created_at DESC LIMIT ?`, [...params, +limit]);
+      FROM subculture_event e LEFT JOIN isolate i ON i.id = e.isolate_id ${where} ORDER BY e.created_at DESC LIMIT ?`, [...params, lim]);
     return { rows };
   });
 }

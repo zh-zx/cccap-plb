@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { get, run } from '../db/connection.js';
 import { getSettingInt } from '../db/settings.js';
 import { signToken, authMiddleware } from '../middleware/auth.js';
+import { writeAudit } from '../lib/audit.js';
 
 function logLogin(username, userId, action, ip, detail = '') {
   run('INSERT INTO login_log (id, user_id, username, action, ip, detail) VALUES (?,?,?,?,?,?)',
@@ -16,7 +17,9 @@ function isLocked(username) {
 export default async function authRoutes(fastify) {
   fastify.post('/api/auth/login', async (request, reply) => {
     const { username, password } = request.body || {};
-    if (!username || !password) return reply.status(400).send({ error: '请输入用户名和密码' });
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
+      return reply.status(400).send({ error: '请输入用户名和密码' });
+    }
     if (isLocked(username)) { logLogin(username, '', 'locked_blocked', request.ip); return reply.status(423).send({ error: '账号已锁定，请稍后再试' }); }
 
     const user = get('SELECT * FROM user WHERE username = ?', [username]);
@@ -42,4 +45,23 @@ export default async function authRoutes(fastify) {
   });
 
   fastify.get('/api/auth/me', { preHandler: [authMiddleware] }, async (request) => ({ user: request.user }));
+
+  // 自助改密：核验原密码 → 要求新密码 ≥8 位 → 递增 token_version 使旧会话失效并签发新令牌。
+  fastify.post('/api/auth/change-password', { preHandler: [authMiddleware] }, async (request, reply) => {
+    const { old_password, new_password } = request.body || {};
+    if (typeof old_password !== 'string' || typeof new_password !== 'string' || !old_password || !new_password) {
+      return reply.status(400).send({ error: '请输入原密码和新密码' });
+    }
+    if (new_password.length < 8) return reply.status(400).send({ error: '新密码至少 8 位' });
+    if (new_password === old_password) return reply.status(400).send({ error: '新密码不能与原密码相同' });
+    const user = get('SELECT * FROM user WHERE id = ?', [request.user.id]);
+    if (!user || !bcrypt.compareSync(old_password, user.password_hash)) {
+      return reply.status(401).send({ error: '原密码错误' });
+    }
+    run('UPDATE user SET password_hash = ?, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?',
+      [bcrypt.hashSync(new_password, 10), user.id]);
+    const fresh = get('SELECT * FROM user WHERE id = ?', [user.id]);
+    writeAudit({ table: 'user', recordId: user.id, action: 'CHANGE_PASSWORD', req: request, after: { password: 'changed' } });
+    return { success: true, token: signToken(fresh) };
+  });
 }

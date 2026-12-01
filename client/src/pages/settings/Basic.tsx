@@ -317,7 +317,7 @@ function SystemParamsBlock() {
           <input type="checkbox" checked={clearToken} onChange={e => setClearToken(e.target.checked)} /> 清除已保存的令牌
         </label>
         <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
-          当前状态：<b>{tokenSet ? '已设置' : '未设置'}</b>（出于安全，系统不会回显令牌内容；未设置时代理通道无鉴权，仅建议内网使用）
+          当前状态：<b>{tokenSet ? '已设置' : '未设置'}</b>（出于安全，系统不会回显令牌内容；未设置时服务端将拒绝打印代理接入，请设置强随机令牌并在打印代理 agent.json 中填入一致的值）
         </span>
       </div>
 

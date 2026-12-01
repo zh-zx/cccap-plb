@@ -4,6 +4,7 @@ import { authMiddleware } from '../middleware/auth.js';
 import { canOperate } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { nodePath } from '../services/fta-dna.js';
+import { clampLimit } from '../lib/pagination.js';
 
 // 巡检批次（v1.20.9）：操作员实际每支菌都看、只上报异常。批次先圈定检查范围（默认
 // 全库在存，可选按存储位置），批内异常照常上报；「提交」时范围内未上报的菌株自动补
@@ -44,8 +45,11 @@ export default async function inspectionBatchRoutes(fastify) {
     let node = null;
     if (scopeType === 'location') {
       if (!d.scope_node_id) return reply.status(400).send({ error: '按位置巡检需选择存储位置' });
-      node = get('SELECT id, name FROM storage_node WHERE id=?', [d.scope_node_id]);
+      node = get('SELECT id, name, domain FROM storage_node WHERE id=?', [d.scope_node_id]);
       if (!node) return reply.status(404).send({ error: '未找到存储位置' });
+      if (req.user.role === 'operator' && (node.domain || 'isolate') === 'fta_dna') {
+        return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+      }
     }
     const id = uuid();
     const operator = req.user.display_name || req.user.username;
@@ -59,11 +63,12 @@ export default async function inspectionBatchRoutes(fastify) {
   // 批次列表（?status=open | ?mine=1 本人 | limit）——操作员恢复中断批次、批次历史共用
   fastify.get('/api/inspection-batches', { preHandler: [authMiddleware] }, async (req) => {
     const { status, mine, limit = 30 } = req.query || {};
+    const lim = clampLimit(limit, 30, 500);
     const conds = [], params = [];
     if (status) { conds.push('status=?'); params.push(status); }
     if (mine) { conds.push('user_id=?'); params.push(req.user.id); }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
-    return { rows: all(`SELECT * FROM inspection_batch ${where} ORDER BY created_at DESC LIMIT ?`, [...params, +limit]).map(batchView) };
+    return { rows: all(`SELECT * FROM inspection_batch ${where} ORDER BY created_at DESC LIMIT ?`, [...params, lim]).map(batchView) };
   });
 
   fastify.get('/api/inspection-batches/:id', { preHandler: [authMiddleware] }, async (req, reply) => {
@@ -77,6 +82,9 @@ export default async function inspectionBatchRoutes(fastify) {
   fastify.post('/api/inspection-batches/:id/submit', { preHandler: [authMiddleware, canOperate] }, async (req, reply) => {
     const b = get('SELECT * FROM inspection_batch WHERE id=?', [req.params.id]);
     if (!b) return reply.status(404).send({ error: '未找到' });
+    if (req.user.role === 'operator' && b.user_id !== req.user.id) {
+      return reply.status(403).send({ error: '只能提交本人创建的巡检批次' });
+    }
     if (b.status !== 'open') return reply.status(400).send({ error: '该批次已提交或已放弃' });
 
     const scoped = scopeIsolates(b);
@@ -103,6 +111,9 @@ export default async function inspectionBatchRoutes(fastify) {
   fastify.post('/api/inspection-batches/:id/cancel', { preHandler: [authMiddleware, canOperate] }, async (req, reply) => {
     const b = get('SELECT * FROM inspection_batch WHERE id=?', [req.params.id]);
     if (!b) return reply.status(404).send({ error: '未找到' });
+    if (req.user.role === 'operator' && b.user_id !== req.user.id) {
+      return reply.status(403).send({ error: '只能放弃本人创建的巡检批次' });
+    }
     if (b.status !== 'open') return reply.status(400).send({ error: '该批次已提交或已放弃' });
     run("UPDATE inspection_batch SET status='cancelled', submitted_at=datetime('now') WHERE id=?", [b.id]);
     writeAudit({ table: 'inspection_batch', recordId: b.id, action: 'CANCEL', req });

@@ -27,9 +27,9 @@ if not exist "server\node_modules" (
   popd
 )
 
-REM 3) 最小化窗口启动服务器：HTTPS + 8443
+REM 3) 最小化窗口启动服务器：HTTPS + 8443（加引号防路径含空格，env 无尾随空格，异常退出暂停显示报错）
 echo [CCCAP-PLB] 启动服务器（https://localhost:8443）...
-start "CCCAP-PLB Server" /min cmd /c "cd /d %~dp0server && set PLB_HTTPS=1 && set PLB_PORT=8443 && node src/index.js"
+start "CCCAP-PLB Server" /min cmd /c "cd /d ""%~dp0server"" && set ""PLB_HTTPS=1"" && set ""PLB_PORT=8443"" && node src/index.js || pause"
 
 REM 4) 稍候片刻，自动打开浏览器
 timeout /t 5 >nul

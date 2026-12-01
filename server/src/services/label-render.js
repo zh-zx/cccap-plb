@@ -19,9 +19,16 @@ export async function barcodePng(symbology, value) {
   } catch { return ''; }
 }
 
+function num(v, def, min, max) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return def;
+  return Math.min(max, Math.max(min, n));
+}
+
 function fieldOf(item, key) {
+  if (!item || typeof key !== 'string' || !key) return '';
   if (key === 'code') return item.isolate_no || item.sample_no || '';
-  return item[key] ?? '';
+  return Object.hasOwn(item, key) ? (item[key] ?? '') : '';
 }
 
 // 文本元素取值：有 bind 时取数据字段；无 bind 时输出静态文字 e.value（如“实验室专用”）
@@ -35,12 +42,14 @@ function nodePath(id) {
   return parts.join('/');
 }
 
+const MAX_PREVIEW_IDS = 500;
+
 // 取真实/示例数据并补 medium/location/generation 等派生字段
 export async function previewItems(kind = 'culture', idsCsv) {
   if (kind === 'fta_sample') return previewSampleItems(idsCsv);
   let rows;
   if (idsCsv) {
-    const ids = String(idsCsv).split(',').map(s => s.trim()).filter(Boolean);
+    const ids = String(idsCsv).split(',').map(s => s.trim()).filter(Boolean).slice(0, MAX_PREVIEW_IDS);
     rows = ids.length ? all(`SELECT * FROM isolate WHERE id IN (${ids.map(() => '?').join(',')})`, ids) : [];
   } else {
     rows = all('SELECT * FROM isolate ORDER BY created_at DESC LIMIT 3');
@@ -56,7 +65,7 @@ export async function previewItems(kind = 'culture', idsCsv) {
 function previewSampleItems(idsCsv) {
   let rows;
   if (idsCsv) {
-    const ids = String(idsCsv).split(',').map(s => s.trim()).filter(Boolean);
+    const ids = String(idsCsv).split(',').map(s => s.trim()).filter(Boolean).slice(0, MAX_PREVIEW_IDS);
     rows = ids.length ? all(`SELECT * FROM fta_sample WHERE id IN (${ids.map(() => '?').join(',')})`, ids) : [];
   } else {
     rows = all('SELECT * FROM fta_sample ORDER BY created_at DESC LIMIT 3');
@@ -69,25 +78,33 @@ function previewSampleItems(idsCsv) {
   });
 }
 
-const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const zplClean = (s) => String(s ?? '').replace(/[\^~\r\n\0]/g, ' ');
 function radius(shape) { return shape === 'circle' ? '50%' : shape === 'rounded' ? '3mm' : '0'; }
+
+function parseElements(raw) {
+  let els = [];
+  try { els = Array.isArray(raw) ? raw : JSON.parse(raw || '[]'); } catch { els = []; }
+  return Array.isArray(els) ? els.filter(e => e && typeof e === 'object').slice(0, 200) : [];
+}
 
 // 渲染为可打印 HTML（条码为异步 dataURL）。模板可为对象或 elements_json 字符串化对象。
 export async function renderHtml(template, items) {
   const t = typeof template === 'string' ? JSON.parse(template) : template;
-  const els = JSON.parse(t.elements_json || '[]');
-  const w = t.width || 50, h = t.height || 30, rad = radius(t.shape);
+  const els = parseElements(t.elements_json);
+  const w = num(t.width, 50, 5, 300), h = num(t.height, 30, 5, 300), rad = radius(t.shape);
   const parts = [];
   for (const item of items) {
     let body = '';
     for (const e of els) {
-      const L = e.x || 0, T = e.y || 0, W = e.w || 0, H = e.h || 0;
+      const L = num(e.x, 0, -50, 300), T = num(e.y, 0, -50, 300), W = num(e.w, 0, 0, 300), H = num(e.h, 0, 0, 300);
       if (e.type === 'barcode') {
         const url = await barcodePng(e.symbology || 'code128', fieldOf(item, e.bind || 'code'));
-        body += `<img src="${url}" style="position:absolute;left:${L}mm;top:${T}mm;width:${W}mm;height:${H}mm;object-fit:contain"/>`;
+        const safeUrl = url.startsWith('data:image/png;base64,') ? url : '';
+        body += `<img src="${safeUrl}" style="position:absolute;left:${L}mm;top:${T}mm;width:${W}mm;height:${H}mm;object-fit:contain"/>`;
         continue;
       }
-      const sz = e.fontSize || 9;
+      const sz = num(e.fontSize, 9, 4, 72);
       body += `<div style="position:absolute;left:${L}mm;top:${T}mm;font-size:${sz}pt;line-height:1.1;white-space:nowrap;overflow:hidden">${esc(textOf(item, e))}</div>`;
     }
     parts.push(`<div style="position:relative;width:${w}mm;height:${h}mm;overflow:hidden;border:0.2mm dashed #bbb;border-radius:${rad};page-break-after:always">${body}</div>`);
@@ -99,22 +116,22 @@ export async function renderHtml(template, items) {
 // 渲染为 ZPL（走打印机原生条码指令，无需图像，故保持同步）
 export function renderZpl(template, items) {
   const t = typeof template === 'string' ? JSON.parse(template) : template;
-  const els = JSON.parse(t.elements_json || '[]');
-  const dpi = t.dpi || 203, dpmm = dpi / 25.4;
+  const els = parseElements(t.elements_json);
+  const dpi = num(t.dpi, 203, 72, 1200), dpmm = dpi / 25.4;
   const d = (mm) => Math.round(mm * dpmm);
   const out = items.map(item => {
-    const parts = [`^XA`, `^LL${d(t.height || 30)}`];
+    const parts = [`^XA`, `^LL${d(num(t.height, 30, 5, 300))}`];
     for (const e of els) {
-      const x = d(e.x || 0), y = d(e.y || 0);
+      const x = d(num(e.x, 0, 0, 300)), y = d(num(e.y, 0, 0, 300));
       if (e.type === 'barcode') {
-        const val = String(fieldOf(item, e.bind || 'code'));
+        const val = zplClean(fieldOf(item, e.bind || 'code'));
         const sym = e.symbology || 'code128';
         if (sym === 'qr') parts.push(`^FO${x},${y}^BQN,2,5^FDLA,${val}^FS`);
         else if (sym === 'datamatrix') parts.push(`^FO${x},${y}^BXN,5,200^FD${val}^FS`);
-        else parts.push(`^FO${x},${y}^BY2^BC${d(e.h || 8)},Y,N,N^FD${val}^FS`);
+        else parts.push(`^FO${x},${y}^BY2^BC${d(num(e.h, 8, 1, 200))},Y,N,N^FD${val}^FS`);
       } else {
-        const fs = Math.max(18, d((e.fontSize || 9) * 0.35));
-        parts.push(`^FO${x},${y}^A0N,${fs},${fs}^FD${textOf(item, e)}^FS`);
+        const fs = Math.max(18, d(num(e.fontSize, 9, 4, 72) * 0.35));
+        parts.push(`^FO${x},${y}^A0N,${fs},${fs}^FD${zplClean(textOf(item, e))}^FS`);
       }
     }
     parts.push(`^XZ`); return parts.join('\n');

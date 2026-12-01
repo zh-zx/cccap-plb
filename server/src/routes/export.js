@@ -45,6 +45,9 @@ const ISOLATE_COLS = ['菌株号', '分离年份', '地区', '省/州', '寄主'
 
 export default async function exportRoutes(fastify) {
   fastify.get('/api/export/samples', { preHandler: [authMiddleware] }, async (req, reply) => {
+    if (req.user.role === 'operator') {
+      return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+    }
     const { where, params } = sampleWhere(req.query);
     const rows = all(`SELECT * FROM fta_sample ${where} ORDER BY sample_no LIMIT ?`, [...params, MAX_EXPORT]);
     const data = rows.map(r => ({

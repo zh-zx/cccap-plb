@@ -2,9 +2,10 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { all, run, get, tx } from '../db/connection.js';
-import { authMiddleware, verifyToken } from '../middleware/auth.js';
+import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
+import { clampLimit, clampOffset } from '../lib/pagination.js';
 import { normalizeSample } from '../services/fta.js';
 import { PROVINCE_CODE, allocateMany, previewAllocation } from '../services/fta-numbering.js';
 import { analyzeSampling, confirmSampling, uploadDir, buildSamplingTemplate } from '../services/fta-sampling-import.js';
@@ -52,25 +53,26 @@ function validateRegistry(input = {}) {
 
 export default async function ftaRoutes(fastify) {
   // v1.20.12 需求 6：FTA 卡管理对 operator 全面关闭——前端隐藏不算防护，后端 403 是最终防线。
-  // 插件级 hook 覆盖本文件全部 /api/fta/* 路由；hook 先于路由级 authMiddleware 执行，
-  // 此时 req.user 未设置，需自解 token（过期/无效 token 放行 → authMiddleware 兜底 401）。
+  // 插件级 hook 先跑 authMiddleware（查库核验账号状态、token_version 与实时 role），再拦 operator，
+  // 杜绝旧 JWT 中过期角色或已禁用账号绕过。
   fastify.addHook('preHandler', async (req, reply) => {
-    const h = req.headers.authorization || '';
-    const payload = h.startsWith('Bearer ') ? verifyToken(h.slice(7)) : null;
-    if (payload?.role === 'operator') {
+    await authMiddleware(req, reply);
+    if (reply.sent) return;
+    if (req.user?.role === 'operator') {
       return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
     }
   });
   // ---- 批次 ----
   fastify.get('/api/fta/batches', { preHandler: [authMiddleware] }, async (req) => {
     const { q, limit = 50, offset = 0, sort, dir } = req.query;
+    const lim = clampLimit(limit, 50, 500), off = clampOffset(offset);
     const where = q ? 'WHERE b.recipient LIKE ? OR b.batch_no LIKE ? OR b.country LIKE ?' : '';
     const params = q ? [like(q), like(q), like(q)] : [];
     // 排序白名单（returned_qty 是聚合别名，ORDER BY 别名合法）；未指定 = 默认建批时间倒序（现行为）
     const SORT_COLS = { batch_no: 'b.batch_no', card_no_start: 'b.card_no_start', send_date: 'b.send_date', send_year: 'b.send_year', card_type: 'b.card_type', quantity: 'b.quantity', returned_qty: 'returned_qty', recipient: 'b.recipient', country: 'b.country', tracking_no: 'b.tracking_no' };
     const sortCol = SORT_COLS[sort] || 'b.created_at';
     const sortDir = dir === 'asc' ? 'ASC' : 'DESC';
-    const rows = all(`SELECT b.*, (SELECT SUM(quantity) FROM fta_return WHERE batch_id=b.id) AS returned_qty FROM fta_batch b ${where} ORDER BY ${sortCol} ${sortDir}, b.created_at DESC LIMIT ? OFFSET ?`, [...params, +limit, +offset]);
+    const rows = all(`SELECT b.*, (SELECT SUM(quantity) FROM fta_return WHERE batch_id=b.id) AS returned_qty FROM fta_batch b ${where} ORDER BY ${sortCol} ${sortDir}, b.created_at DESC LIMIT ? OFFSET ?`, [...params, lim, off]);
     const total = get(`SELECT COUNT(*) c FROM fta_batch b ${where}`, params).c;
     return { rows, total };
   });
@@ -102,6 +104,7 @@ export default async function ftaRoutes(fastify) {
   // sampled_count = 流水下样品中已补采样信息（host 非空）的数量，前端用它算采样信息比例。
   fastify.get('/api/fta/ledger', { preHandler: [authMiddleware] }, async (req) => {
     const { q, country, year, limit = 50, offset = 0 } = req.query;
+    const lim = clampLimit(limit, 50, 500), off = clampOffset(offset);
     const conds = [], params = [];
     if (q) { conds.push('(r.sender LIKE ? OR r.tracking_no LIKE ? OR r.country LIKE ? OR r.note LIKE ?)'); params.push(like(q), like(q), like(q), like(q)); }
     if (country) { conds.push('r.country=?'); params.push(country); }
@@ -114,7 +117,7 @@ export default async function ftaRoutes(fastify) {
       (SELECT MAX(c4.card_no) FROM fta_card c4 WHERE c4.return_id=r.id) AS card_no_last,
       (SELECT COUNT(*) FROM fta_sample s2 JOIN fta_card c5 ON s2.card_id=c5.id WHERE c5.return_id=r.id AND s2.host IS NOT NULL AND s2.host!='') AS sampled_count
       FROM fta_return r ${where} ORDER BY COALESCE(r.return_date,'') DESC, r.created_at DESC LIMIT ? OFFSET ?`,
-      [...params, +limit, +offset]);
+      [...params, lim, off]);
     const total = get(`SELECT COUNT(*) c FROM fta_return r ${where}`, params).c;
     return { rows, total };
   });
@@ -169,11 +172,12 @@ export default async function ftaRoutes(fastify) {
   // ---- 卡片 ----
   fastify.get('/api/fta/cards', { preHandler: [authMiddleware] }, async (req) => {
     const { q, batch_id, limit = 100, offset = 0 } = req.query;
+    const lim = clampLimit(limit, 100, 500), off = clampOffset(offset);
     const conds = [], params = [];
     if (batch_id) { conds.push('batch_id=?'); params.push(batch_id); }
     if (q) { conds.push('card_no LIKE ?'); params.push(like(q)); }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
-    return { rows: all(`SELECT * FROM fta_card ${where} ORDER BY card_no LIMIT ? OFFSET ?`, [...params, +limit, +offset]),
+    return { rows: all(`SELECT * FROM fta_card ${where} ORDER BY card_no LIMIT ? OFFSET ?`, [...params, lim, off]),
       total: get(`SELECT COUNT(*) c FROM fta_card ${where}`, params).c };
   });
   fastify.post('/api/fta/cards', { preHandler: [authMiddleware, canEdit] }, async (req) => {
@@ -188,6 +192,7 @@ export default async function ftaRoutes(fastify) {
   // 进度筛选/计数复用 PROGRESS_SQL；year=样品年份：挂卡样品取所属卡的 sample_year，散样（card_id 为空）取自身 collect_year。
   fastify.get('/api/fta/samples', { preHandler: [authMiddleware] }, async (req) => {
     const { q, country, host, collect_year, result_status, progress, year, sort, dir, limit = 50, offset = 0 } = req.query;
+    const lim = clampLimit(limit, 50, 500), off = clampOffset(offset);
     const conds = [], params = [];
     if (q) { conds.push('(f.sample_no LIKE ? OR f.variety LIKE ? OR f.sampler LIKE ?)'); params.push(like(q), like(q), like(q)); }
     const filters = { country: 'f.country', host: 'f.host', collect_year: 'f.collect_year', result_status: 'f.result_status' };
@@ -213,7 +218,7 @@ export default async function ftaRoutes(fastify) {
     const rows = all(`SELECT f.*, sn.name AS dna_well, sn.parent_id AS dna_box_id, bx.name AS dna_box FROM fta_sample f
       LEFT JOIN storage_node sn ON sn.id=f.dna_location_node_id
       LEFT JOIN storage_node bx ON bx.id=sn.parent_id
-      LEFT JOIN fta_card c ON f.card_id=c.id ${where} ORDER BY ${sortFn(dirSql)}, f.rowid LIMIT ? OFFSET ?`, [...params, +limit, +offset]);
+      LEFT JOIN fta_card c ON f.card_id=c.id ${where} ORDER BY ${sortFn(dirSql)}, f.rowid LIMIT ? OFFSET ?`, [...params, lim, off]);
     // total 与 rows 同 WHERE（JOIN fta_card 供 year 条件使用；card.id 主键不会造成行翻倍）
     const total = get(`SELECT COUNT(*) c FROM fta_sample f
       LEFT JOIN fta_card c ON f.card_id=c.id ${where}`, params).c;
@@ -709,10 +714,11 @@ export default async function ftaRoutes(fastify) {
   // 批次列表（带每批样品数），q 搜批次号/实验室
   fastify.get('/api/fta/seq-batches', { preHandler: [authMiddleware] }, async (req) => {
     const { q, limit = 100, offset = 0 } = req.query;
+    const lim = clampLimit(limit, 100, 500), off = clampOffset(offset);
     const where = q ? 'WHERE b.batch_no LIKE ? OR b.lab LIKE ?' : '';
     const params = q ? [like(q), like(q)] : [];
     const rows = all(`SELECT b.*, (SELECT COUNT(*) FROM fta_sample f WHERE f.seq_batch_id=b.id) AS sample_count
-      FROM fta_seq_batch b ${where} ORDER BY b.created_at DESC, b.rowid DESC LIMIT ? OFFSET ?`, [...params, +limit, +offset]);
+      FROM fta_seq_batch b ${where} ORDER BY b.created_at DESC, b.rowid DESC LIMIT ? OFFSET ?`, [...params, lim, off]);
     const total = get(`SELECT COUNT(*) c FROM fta_seq_batch b ${where}`, params).c;
     return { rows, total };
   });
@@ -873,10 +879,11 @@ export default async function ftaRoutes(fastify) {
 
   fastify.get('/api/fta/purchases', { preHandler: [authMiddleware] }, async (req) => {
     const { q, limit = 200, offset = 0 } = req.query;
+    const lim = clampLimit(limit, 200, 500), off = clampOffset(offset);
     const where = q ? 'WHERE supplier LIKE ? OR note LIKE ?' : '';
     const params = q ? [like(q), like(q)] : [];
     const rows = all(`SELECT * FROM fta_purchase ${where} ORDER BY purchase_date DESC, created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
-      [...params, +limit, +offset]);
+      [...params, lim, off]);
     const total = get(`SELECT COUNT(*) c FROM fta_purchase ${where}`, params).c;
     return { rows, total };
   });
@@ -933,10 +940,11 @@ export default async function ftaRoutes(fastify) {
 
   fastify.get('/api/fta/losses', { preHandler: [authMiddleware] }, async (req) => {
     const { q, limit = 200, offset = 0 } = req.query;
+    const lim = clampLimit(limit, 200, 500), off = clampOffset(offset);
     const where = q ? 'WHERE reason LIKE ? OR note LIKE ?' : '';
     const params = q ? [like(q), like(q)] : [];
     const rows = all(`SELECT * FROM fta_loss ${where} ORDER BY loss_date DESC, created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
-      [...params, +limit, +offset]);
+      [...params, lim, off]);
     const total = get(`SELECT COUNT(*) c FROM fta_loss ${where}`, params).c;
     return { rows, total };
   });

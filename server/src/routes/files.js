@@ -2,19 +2,22 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
-import { all, get, run } from '../db/connection.js';
+import { all, get, run, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { adminOnly, canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { getSettingInt } from '../db/settings.js';
 import { resolveEntryPath, walkSnapshot, readCloudFlags, launcher, inferCategory } from '../services/files.js';
+import { isDangerousExt, sanitizeUploadExt, readPartWithLimit } from '../lib/upload-safety.js';
 
 // 文件库（C 阶段，link-first）：文件留在硬盘原位置，系统只存索引。
-// 读=登录；登记/编辑/打开=canEdit；库根管理与批量扫描=adminOnly（批量导入惯例）。
-// 「打开原位置」用 execFile 参数数组（绝不拼命令行字符串），只在服务器本机生效。
+// 读=登录；登记/编辑/打开/检查失效=canEdit；库根管理与批量扫描=adminOnly（批量导入惯例）。
+// 「打开原位置」用 execFile 参数数组（绝不经 cmd.exe 解释命令行），仅限服务器本机回环请求且禁止直接执行可执行/脚本文件。
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const UPLOAD_FILES_DIR = path.join(__dirname, '../../data/uploads/files');
+const SERVER_DIR = path.resolve(__dirname, '../..');
+const DATA_DIR = path.resolve(__dirname, '../../data');
+const UPLOAD_FILES_DIR = path.join(DATA_DIR, 'uploads/files');
 
 const TEXT_EXTS = new Set(['md', 'txt', 'json', 'csv', 'log']);
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg']);
@@ -30,6 +33,31 @@ const ENTRY_JOIN = `SELECT e.*, r.name AS root_name, r.path AS root_path
   FROM file_entry e LEFT JOIN file_root r ON r.id = e.root_id`;
 
 const loadEntry = (id) => get(`${ENTRY_JOIN} WHERE e.id = ?`, [id]);
+
+function isLoopbackIp(ip) {
+  const s = String(ip || '').trim();
+  return s === '127.0.0.1' || s === '::1' || s === '::ffff:127.0.0.1';
+}
+
+function realOrResolved(p) {
+  const abs = path.resolve(p);
+  try { return fs.realpathSync(abs); } catch { return abs; }
+}
+
+// 禁止把服务端代码目录、数据目录或当前数据库目录（及其父级）配置为文件库根，防止通过文件库读取数据库/密钥。
+function isProtectedRoot(candidateAbs) {
+  const cand = realOrResolved(candidateAbs);
+  const protectedDirs = [realOrResolved(SERVER_DIR), realOrResolved(DATA_DIR)];
+  if (process.env.PLB_DATA_DIR) protectedDirs.push(realOrResolved(process.env.PLB_DATA_DIR));
+  if (process.env.PLB_DB_PATH) protectedDirs.push(realOrResolved(path.dirname(process.env.PLB_DB_PATH)));
+  for (const dir of protectedDirs) {
+    if (!dir) continue;
+    if (cand === dir || cand.startsWith(dir + path.sep) || dir.startsWith(cand + path.sep)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // 上传副本路径（upload_path 是系统生成的 UUID 文件名，仍做越界复核防脏数据）
 function safeUploadPath(stored) {
@@ -73,9 +101,13 @@ export default async function fileRoutes(fastify) {
   fastify.post('/api/files/roots', { preHandler: [authMiddleware, adminOnly] }, async (req, reply) => {
     const b = req.body || {};
     if (!String(b.name || '').trim()) return reply.status(400).send({ error: '名称不能为空' });
-    const p = path.resolve(String(b.path || '').trim());
-    if (!path.isAbsolute(p)) return reply.status(400).send({ error: '必须是绝对路径（如 C:\\Users\\zhang\\OneDrive - CGIAR\\zzx）' });
+    const rawPath = String(b.path || '').trim();
+    if (!rawPath || !path.isAbsolute(rawPath)) {
+      return reply.status(400).send({ error: '必须是绝对路径（如 D:\\LabFiles\\Protocols）' });
+    }
+    const p = path.resolve(rawPath);
     if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) return reply.status(400).send({ error: '目录不存在，请先在服务器这台电脑上确认路径' });
+    if (isProtectedRoot(p)) return reply.status(400).send({ error: '禁止将系统程序或数据库目录配置为库根' });
     if (get('SELECT id FROM file_root WHERE path = ?', [p])) return reply.status(400).send({ error: '该目录已配置为库根' });
     const id = crypto.randomUUID();
     run('INSERT INTO file_root (id, name, path, note) VALUES (?,?,?,?)',
@@ -91,12 +123,17 @@ export default async function fileRoutes(fastify) {
     const name = b.name !== undefined ? String(b.name || '').trim() : cur.name;
     if (!name) return reply.status(400).send({ error: '名称不能为空' });
     let p = cur.path;
-    if (b.path !== undefined && String(b.path).trim() && path.resolve(String(b.path).trim()) !== cur.path) {
-      p = path.resolve(String(b.path).trim());
-      if (!path.isAbsolute(p)) return reply.status(400).send({ error: '必须是绝对路径' });
-      if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) return reply.status(400).send({ error: '目录不存在，请先在服务器这台电脑上确认路径' });
-      const other = get('SELECT id FROM file_root WHERE path = ? AND id <> ?', [p, cur.id]);
-      if (other) return reply.status(400).send({ error: '该目录已配置为库根' });
+    if (b.path !== undefined && String(b.path).trim()) {
+      const rawPath = String(b.path).trim();
+      if (!path.isAbsolute(rawPath)) return reply.status(400).send({ error: '必须是绝对路径' });
+      const resolved = path.resolve(rawPath);
+      if (resolved !== cur.path) {
+        p = resolved;
+        if (!fs.existsSync(p) || !fs.statSync(p).isDirectory()) return reply.status(400).send({ error: '目录不存在，请先在服务器这台电脑上确认路径' });
+        if (isProtectedRoot(p)) return reply.status(400).send({ error: '禁止将系统程序或数据库目录配置为库根' });
+        const other = get('SELECT id FROM file_root WHERE path = ? AND id <> ?', [p, cur.id]);
+        if (other) return reply.status(400).send({ error: '该目录已配置为库根' });
+      }
     }
     const note = b.note !== undefined ? (String(b.note || '') || null) : cur.note;
     run('UPDATE file_root SET name=?, path=?, note=? WHERE id=?', [name, p, note, cur.id]);
@@ -166,7 +203,7 @@ export default async function fileRoutes(fastify) {
     run(`INSERT INTO file_entry (id, root_id, rel_path, name, ext, size, mtime, category, note, storage, cloud, created_by)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       [id, root.id, rel, name, ext || null, st.size, st.mtime.toISOString(),
-        b.category || null, b.note || null, 'link', cloud, req.user.id]);
+        b.category || null, b.note || null, 'link', cloud ? 1 : 0, req.user.id]);
     writeAudit({ table: 'file_entry', recordId: id, action: 'CREATE', after: { name, rel_path: rel, storage: 'link' }, req });
     return { id };
   }
@@ -174,19 +211,29 @@ export default async function fileRoutes(fastify) {
   async function registerUpload(req, reply) {
     const part = await req.file();
     if (!part) return reply.status(400).send({ error: '没有文件' });
-    let buf;
-    try { buf = await part.toBuffer(); } catch { return reply.status(413).send({ error: '文件过大，读取失败' }); }
-    if (part.file.truncated) return reply.status(413).send({ error: '文件过大，已截断' });
+    let safeExt;
+    try {
+      safeExt = sanitizeUploadExt(part.filename || '');
+    } catch (e) {
+      part.file.resume();
+      return reply.status(e.statusCode || 400).send({ error: e.message });
+    }
     const maxMb = Math.max(1, getSettingInt('upload.max_mb', 30));
-    if (buf.length > maxMb * 1024 * 1024) {
-      return reply.status(413).send({ error: `文件超过上限 ${maxMb} MB（可在「系统设置 → 基本」调大）` });
+    let buf;
+    try {
+      buf = await readPartWithLimit(part, maxMb * 1024 * 1024);
+    } catch (e) {
+      if (e.code === 'FILE_TOO_LARGE') {
+        return reply.status(413).send({ error: `文件超过上限 ${maxMb} MB（可在「系统设置 → 基本」调大）` });
+      }
+      return reply.status(413).send({ error: '文件过大，读取失败' });
     }
     fs.mkdirSync(UPLOAD_FILES_DIR, { recursive: true });
-    const stored = crypto.randomUUID() + path.extname(part.filename || '');
+    const stored = crypto.randomUUID() + safeExt;
     fs.writeFileSync(path.join(UPLOAD_FILES_DIR, stored), buf);
     const id = crypto.randomUUID();
     const original = path.basename(part.filename || stored);
-    const ext = path.extname(original).slice(1).toLowerCase();
+    const ext = safeExt ? safeExt.slice(1) : '';
     // part.fields 的值是 { type:'field', value:'...' } 包装对象（@fastify/multipart），取 .value
     const field = (k) => {
       const v = part.fields?.[k];
@@ -238,7 +285,7 @@ export default async function fileRoutes(fastify) {
       try { st = fs.statSync(full); } catch { return reply.status(400).send({ error: '目标路径不存在，无法换根/修复（请核对后重试）' }); }
       if (!st.isFile()) return reply.status(400).send({ error: '目标路径是一个文件夹，不能指向它' });
       const [cloud] = await readCloudFlags([full]);
-      metaPatch = { rel, size: st.size, mtime: st.mtime.toISOString(), cloud };
+      metaPatch = { rel, size: st.size, mtime: st.mtime.toISOString(), cloud: cloud ? 1 : 0 };
     }
     const sets = ['category = ?', 'note = ?', 'updated_at = datetime(\'now\')'];
     const params = [category, note];
@@ -266,8 +313,11 @@ export default async function fileRoutes(fastify) {
     return { success: true };
   });
 
-  // ---- 打开原位置 / 所在文件夹（服务器本机） ----
+  // ---- 打开原位置 / 所在文件夹（仅限服务器本机回环请求） ----
   async function openEntry(req, reply, mode) {
+    if (!isLoopbackIp(req.ip)) {
+      return reply.status(403).send({ error: '「在本机打开」仅限在服务器本机访问时使用' });
+    }
     const cur = loadEntry(req.params.id);
     if (!cur) return reply.status(404).send({ error: '文件记录不存在' });
     let full;
@@ -275,10 +325,22 @@ export default async function fileRoutes(fastify) {
       if (cur.storage === 'link' && e.statusCode === 410) { markMissing(cur.id); }
       return reply.status(e.statusCode || 400).send({ error: e.message });
     }
+    if (/[\0\r\n]/.test(full)) return reply.status(400).send({ error: '非法文件路径' });
+    if (mode === 'file' && (isDangerousExt(cur.ext) || isDangerousExt(full))) {
+      return reply.status(403).send({ error: '安全限制：禁止直接执行程序或脚本文件，请用「打开所在文件夹」手动查看' });
+    }
     try { fs.accessSync(full); } catch { return accessFail(reply, cur); }
     try {
-      if (mode === 'folder') await launcher.run('explorer', ['/select,', full]);
-      else await launcher.run('cmd', ['/c', 'start', '', full]);
+      if (mode === 'folder') {
+        await launcher.run('explorer', ['/select,', full]);
+      } else {
+        // 经环境变量把路径传给 PowerShell Invoke-Item -LiteralPath，彻底绕开 cmd.exe 元字符解析与通配符展开
+        await launcher.run(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command', 'Invoke-Item -LiteralPath $env:PLB_OPEN_PATH'],
+          { env: { ...process.env, PLB_OPEN_PATH: full } },
+        );
+      }
     } catch (e) {
       return reply.status(500).send({ error: `在本机打开失败：${e.message}` });
     }
@@ -347,7 +409,8 @@ export default async function fileRoutes(fastify) {
     const { root_id, subdir } = req.body || {};
     const root = root_id ? get('SELECT * FROM file_root WHERE id = ?', [root_id]) : null;
     if (!root) return reply.status(404).send({ error: '库根不存在' });
-    let baseAbs = path.resolve(root.path);
+    const rootAbs = path.resolve(root.path);
+    let baseAbs = rootAbs;
     let startRel = '';
     const sub = String(subdir || '').trim();
     if (sub && sub !== '.') {
@@ -362,8 +425,9 @@ export default async function fileRoutes(fastify) {
     // 已登记标记：前端预览列表可区分新文件与已入库文件
     const existing = new Set(all("SELECT rel_path FROM file_entry WHERE root_id = ? AND storage = 'link'", [root.id]).map((r) => r.rel_path));
     for (const r of rows) r.exists = existing.has(r.rel_path);
-    const flags = await readCloudFlags(rows.map((r) => path.join(baseAbs, r.rel_path)));
-    rows.forEach((r, i) => { r.cloud = flags[i] || 0; });
+    // r.rel_path 已经相对库根（含 startRel），需拼到 rootAbs 而非 baseAbs（避免重复拼 subdir）
+    const flags = await readCloudFlags(rows.map((r) => path.join(rootAbs, r.rel_path)));
+    rows.forEach((r, i) => { r.cloud = flags[i] ? 1 : 0; });
     // 分类推断（规格 §3.3）：目录名优先、扩展名兜底；前端批量设置可覆盖
     const catDict = all("SELECT code, title_zh FROM code_value WHERE group_code = 'file_category' ORDER BY sort_order");
     for (const r of rows) r.inferred_category = inferCategory(r.rel_path, catDict);
@@ -378,33 +442,38 @@ export default async function fileRoutes(fastify) {
     if (rows.length > 5000) return reply.status(400).send({ error: '一次登记过多（上限 5000），请分子目录分批扫描' });
     let added = 0, skipped = 0;
     const pending = [];
+    const seenRel = new Set();
     for (const item of rows) {
       const relPath = typeof item === 'string' ? item : item?.rel_path;
       const category = typeof item === 'object' && item?.category ? String(item.category) : null;
       try {
         const { full, rel } = resolveEntryPath(root.path, relPath);
+        if (seenRel.has(rel)) { skipped++; continue; }
         if (get("SELECT id FROM file_entry WHERE root_id = ? AND rel_path = ? AND storage = 'link'", [root.id, rel])) { skipped++; continue; }
         const st = fs.statSync(full);
         if (!st.isFile()) { skipped++; continue; }
+        seenRel.add(rel);
         pending.push({ rel, full, st, category });
       } catch { skipped++; continue; } // 路径非法 / 文件消失：计入跳过
     }
     const flags = await readCloudFlags(pending.map((p) => p.full));
-    pending.forEach((p, i) => {
-      const name = path.basename(p.rel);
-      const ext = path.extname(name).slice(1).toLowerCase();
-      run(`INSERT INTO file_entry (id, root_id, rel_path, name, ext, size, mtime, category, note, storage, cloud, created_by)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [crypto.randomUUID(), root.id, p.rel, name, ext || null, p.st.size, p.st.mtime.toISOString(),
-          p.category, null, 'link', flags[i] || 0, req.user.id]);
-      added++;
+    tx(({ run: tRun }) => {
+      pending.forEach((p, i) => {
+        const name = path.basename(p.rel);
+        const ext = path.extname(name).slice(1).toLowerCase();
+        tRun(`INSERT INTO file_entry (id, root_id, rel_path, name, ext, size, mtime, category, note, storage, cloud, created_by)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [crypto.randomUUID(), root.id, p.rel, name, ext || null, p.st.size, p.st.mtime.toISOString(),
+            p.category, null, 'link', flags[i] ? 1 : 0, req.user.id]);
+        added++;
+      });
     });
     writeAudit({ table: 'file_entry', recordId: root.id, action: 'SCAN_CONFIRM', after: { added, skipped }, req });
     return { added, skipped };
   });
 
-  // ---- 检查失效（登录即可）：批量 fs.access，刷新 missing / size / mtime / cloud ----
-  fastify.post('/api/files/check-missing', { preHandler: [authMiddleware] }, async (req) => {
+  // ---- 检查失效（canEdit）：批量 fs.access，刷新 missing / size / mtime / cloud ----
+  fastify.post('/api/files/check-missing', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const { root_id } = req.body || {};
     const cond = [], params = [];
     if (root_id) { cond.push('root_id = ?'); params.push(root_id); }
@@ -441,7 +510,7 @@ export default async function fileRoutes(fastify) {
       let st;
       try { st = fs.statSync(x.full); } catch { return; }
       run('UPDATE file_entry SET size=?, mtime=?, cloud=? WHERE id=?',
-        [st.size, st.mtime.toISOString(), flags[i] || 0, x.e.id]);
+        [st.size, st.mtime.toISOString(), flags[i] ? 1 : 0, x.e.id]);
     });
     return { checked: entries.length, missing: wentMissing, restored };
   });

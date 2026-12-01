@@ -3,6 +3,7 @@ import { all, get, run, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canOperate } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
+import { clampLimit } from '../lib/pagination.js';
 
 // 阶段N（操作员工作流）B2：巡检异常登记/查询/解决。
 // 未解决（status='open'）对所有登录用户可见，供存储树高亮。
@@ -12,14 +13,17 @@ const uuid = () => crypto.randomUUID();
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const CATEGORIES = ['activate', 'plate', 'tube'];
 
-// 上报挂到巡检批次（可选）：批次须存在且 open；已提交/已放弃的批次不接受再上报。
-// 返回 { id: batchId|null } 或 { error }。
-function batchGuard(d) {
+// 上报挂到巡检批次（可选）：批次须存在且 open；operator 仅可向本人创建的批次上报。
+// 返回 { id: batchId|null } 或 { error, status }。
+function batchGuard(d, user) {
   const batchId = String(d.batch_id || '').trim();
   if (!batchId) return { id: null }; // 不带批次 = 老用法（游离异常上报），照旧
-  const b = get('SELECT id, status FROM inspection_batch WHERE id=?', [batchId]);
-  if (!b) return { error: '未找到巡检批次' };
-  if (b.status !== 'open') return { error: '该巡检批次已提交或已放弃，不能再上报' };
+  const b = get('SELECT id, user_id, status FROM inspection_batch WHERE id=?', [batchId]);
+  if (!b) return { error: '未找到巡检批次', status: 400 };
+  if (user?.role === 'operator' && b.user_id !== user.id) {
+    return { error: '无权向他人创建的巡检批次上报', status: 403 };
+  }
+  if (b.status !== 'open') return { error: '该巡检批次已提交或已放弃，不能再上报', status: 400 };
   return { id: batchId };
 }
 
@@ -38,8 +42,8 @@ export default async function inspectionsRoutes(fastify) {
     if (!issue || !get('SELECT code FROM code_value WHERE group_code=? AND code=?', ['inspect_issue', issue]))
       return reply.status(400).send({ error: '无效的 issue' });
 
-    const bg = batchGuard(d);
-    if (bg.error) return reply.status(400).send({ error: bg.error });
+    const bg = batchGuard(d, req.user);
+    if (bg.error) return reply.status(bg.status || 400).send({ error: bg.error });
     const batchId = bg.id;
 
     const id = uuid();
@@ -64,8 +68,8 @@ export default async function inspectionsRoutes(fastify) {
     const items = Array.isArray(d.items) ? d.items.map((c) => String(c || '').trim()).filter(Boolean) : [];
     if (!items.length) return reply.status(400).send({ error: '缺少 items' });
     if (items.length > 200) return reply.status(400).send({ error: '一次最多 200 个编号' });
-    const bg = batchGuard(d);
-    if (bg.error) return reply.status(400).send({ error: bg.error });
+    const bg = batchGuard(d, req.user);
+    if (bg.error) return reply.status(bg.status || 400).send({ error: bg.error });
     const batchId = bg.id;
     const codes = [...new Set(items)]; // 同批去重
     const note = d.note || null;
@@ -90,15 +94,17 @@ export default async function inspectionsRoutes(fastify) {
 
   fastify.get('/api/inspections', { preHandler: [authMiddleware] }, async (req) => {
     const { status = 'open', limit = 100 } = req.query || {};
+    const lim = clampLimit(limit, 100, 500);
     const conds = [], params = [];
     if (status) { conds.push('status=?'); params.push(status); }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
-    return { rows: all(`SELECT * FROM inspection ${where} ORDER BY created_at DESC LIMIT ?`, [...params, +limit]) };
+    return { rows: all(`SELECT * FROM inspection ${where} ORDER BY created_at DESC LIMIT ?`, [...params, lim]) };
   });
 
   fastify.patch('/api/inspections/:id/resolve', { preHandler: [authMiddleware, canOperate] }, async (req, reply) => {
-    const row = get('SELECT id FROM inspection WHERE id=?', [req.params.id]);
+    const row = get('SELECT id, status FROM inspection WHERE id=?', [req.params.id]);
     if (!row) return reply.status(404).send({ error: '未找到' });
+    if (row.status !== 'open') return reply.status(400).send({ error: '只能解决未解决（open）状态的异常记录' });
     run("UPDATE inspection SET status='resolved' WHERE id=?", [req.params.id]);
     writeAudit({ table: 'inspection', recordId: req.params.id, action: 'RESOLVE', req });
     return { success: true };

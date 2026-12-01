@@ -34,9 +34,23 @@ test('restore: 非 SQLite 上传 → 400', async () => {
   await app.close();
 });
 
-test('restore: 合法 SQLite 头 → 200 且 pending 可见；取消后 pending 为 null', async () => {
+test('restore: 仅伪造 SQLite 魔数的损坏文件 → 400', async () => {
   const { app, auth } = await setup();
-  const buf = Buffer.concat([SQLITE_MAGIC, Buffer.alloc(2048, 0)]);
+  const fake = Buffer.concat([SQLITE_MAGIC, Buffer.alloc(2048, 0)]);
+  const mp = multipartBody('fake.db', fake);
+  const up = await app.inject({ method: 'POST', url: '/api/dbadmin/restore', headers: { ...auth, ...mp.headers }, payload: mp.payload });
+  assert.equal(up.statusCode, 400);
+  await app.close();
+});
+
+test('restore: 合法 SQLite 备份快照 → 200 且 pending 可见；取消后 pending 为 null', async () => {
+  const { app, auth } = await setup();
+  const { backupDb } = await import('../src/db/connection.js');
+  const snapPath = path.join(os.tmpdir(), `plb-snap-${Date.now()}.db`);
+  backupDb(snapPath);
+  const buf = fs.readFileSync(snapPath);
+  fs.rmSync(snapPath, { force: true });
+
   const mp = multipartBody('good.db', buf);
   const up = await app.inject({ method: 'POST', url: '/api/dbadmin/restore', headers: { ...auth, ...mp.headers }, payload: mp.payload });
   assert.equal(up.statusCode, 200);

@@ -30,8 +30,12 @@ function boxRow(box, level) {
 // 把层下盒并入设备 boxes（带 level 标签），并给出 levels 分组。盒直接挂设备的旧结构保持不变。
 // ?domain= 过滤顶层设备（'isolate' 菌域 / 'fta_dna' FTA DNA 域，子树随父自然跟随）；不传 = 全部。
 export default async function storageRoutes(fastify) {
-  fastify.get('/api/storage/overview', { preHandler: [authMiddleware] }, async (req) => {
-    const dom = ['isolate', 'fta_dna'].includes(req.query.domain) ? req.query.domain : null;
+  fastify.get('/api/storage/overview', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const isOp = req.user.role === 'operator';
+    if (isOp && req.query.domain === 'fta_dna') {
+      return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+    }
+    const dom = isOp ? 'isolate' : (['isolate', 'fta_dna'].includes(req.query.domain) ? req.query.domain : null);
     const params = [];
     let sql = 'SELECT * FROM storage_node WHERE parent_id IS NULL';
     if (dom) { sql += ' AND domain=?'; params.push(dom); }

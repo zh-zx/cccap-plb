@@ -271,6 +271,10 @@ export function runMigrations() {
   // 存量树全部归菌域——FTA DNA 此前孔位 0 使用，用户已裁决存量归菌域（UPDATE 只补 NULL，幂等）。
   try { db.exec('ALTER TABLE storage_node ADD COLUMN domain TEXT'); } catch (e) { /* 已存在 */ }
   run("UPDATE storage_node SET domain='isolate' WHERE domain IS NULL");
+  // 会话令牌版本：改密 / 降权 / 停用时递增，令旧 JWT 立即失效（幂等补列，存量默认 0）。
+  try { db.exec('ALTER TABLE user ADD COLUMN token_version INTEGER DEFAULT 0'); } catch (e) { /* 已存在 */ }
+  // 打印任务份数持久化：离线补发（redispatch）复用原始 copies，避免丢份数。
+  try { db.exec('ALTER TABLE print_job ADD COLUMN copies INTEGER DEFAULT 1'); } catch (e) { /* 已存在 */ }
   cleanTrailingWs(); // 脏编号清洗必须在计数器播种之前（播种按清洗后的值解析）
   seedCounters();
   seedLabelPresets();

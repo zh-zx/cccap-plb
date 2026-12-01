@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "cd client && npm run dev",
     "api": "cd server && node src/index.js",
-    "test": "cd server && npm test"
+    "test": "cd server && npm test",
+    "verify": "node scripts/verify-gates.mjs",
+    "verify:static": "node scripts/verify-gates.mjs --static-only"
   }
 }

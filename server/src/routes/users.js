@@ -27,8 +27,10 @@ export default async function usersRoutes(fastify) {
 
   fastify.post('/api/users', guard, async (req, reply) => {
     const { username, password, role, display_name } = req.body || {};
-    if (!username || !password) return reply.status(400).send({ error: '用户名和密码不能为空' });
-    if (String(password).length < 8) return reply.status(400).send({ error: '密码至少 8 位' });
+    if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
+      return reply.status(400).send({ error: '用户名和密码不能为空' });
+    }
+    if (password.length < 8) return reply.status(400).send({ error: '密码至少 8 位' });
     if (!ROLES.includes(role)) return reply.status(400).send({ error: '角色无效' });
     if (get('SELECT id FROM user WHERE username = ?', [username])) return reply.status(409).send({ error: '用户名已存在' });
     const id = crypto.randomUUID();
@@ -59,6 +61,10 @@ export default async function usersRoutes(fastify) {
       const remaining = countActiveAdmins() - 1;
       if (remaining <= 0) return reply.status(400).send({ error: '至少保留一个启用管理员' });
     }
+    // 角色或状态发生变化时递增 token_version，令旧令牌立即失效。
+    if ((role !== undefined && role !== target.role) || (status !== undefined && status !== target.status)) {
+      cols.push('token_version = COALESCE(token_version, 0) + 1');
+    }
     params.push(id);
     run(`UPDATE user SET ${cols.join(', ')} WHERE id = ?`, params);
     const user = get(`SELECT ${COLS} FROM user WHERE id = ?`, [id]);
@@ -73,10 +79,11 @@ export default async function usersRoutes(fastify) {
   fastify.post('/api/users/:id/password', guard, async (req, reply) => {
     const { id } = req.params;
     const { password } = req.body || {};
-    if (!password) return reply.status(400).send({ error: '密码不能为空' });
-    if (String(password).length < 8) return reply.status(400).send({ error: '密码至少 8 位' });
+    if (typeof password !== 'string' || !password) return reply.status(400).send({ error: '密码不能为空' });
+    if (password.length < 8) return reply.status(400).send({ error: '密码至少 8 位' });
     if (!get('SELECT id FROM user WHERE id = ?', [id])) return reply.status(404).send({ error: '用户不存在' });
-    run('UPDATE user SET password_hash = ? WHERE id = ?', [bcrypt.hashSync(password, 10), id]);
+    run('UPDATE user SET password_hash = ?, token_version = COALESCE(token_version, 0) + 1 WHERE id = ?',
+      [bcrypt.hashSync(password, 10), id]);
     writeAudit({ table: 'user', recordId: id, action: 'UPDATE', req, after: { password: 'changed' } });
     return { success: true };
   });

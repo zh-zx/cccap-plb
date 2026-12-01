@@ -4,6 +4,7 @@ import { summary, mapPoints, byCountry } from './stats.js';
 import { normalizeSample } from './fta.js';
 import { cycleMonths, computeDue } from './isolate.js';
 import { applyResultRow } from './fta-import.js';
+import { clampLimit } from '../lib/pagination.js';
 
 // 阶段4 AI 访问：角色作用域工具注册表。REST 网关(/api/ai/*)按 ai_token 的角色过滤/鉴权，
 // 与 JWT 角色体系（viewer<editor<admin）共用同一顺序。
@@ -23,7 +24,7 @@ tool('search_samples', 'viewer', '按地区/结果/年份/关键词检索样品'
     if (a.q) { c.push('(sample_no LIKE ? OR variety LIKE ? OR sampler LIKE ?)'); p.push('%' + a.q + '%', '%' + a.q + '%', '%' + a.q + '%'); }
     const where = c.length ? 'WHERE ' + c.join(' AND ') : '';
     return { total: get(`SELECT COUNT(*) c FROM fta_sample ${where}`, p).c,
-      rows: all(`SELECT sample_no,country,host,variety,sampler,collect_year,result_status,genotype_json,latitude,longitude FROM fta_sample ${where} LIMIT ?`, [...p, Math.min(+a.limit || 50, 200)]) };
+      rows: all(`SELECT sample_no,country,host,variety,sampler,collect_year,result_status,genotype_json,latitude,longitude FROM fta_sample ${where} LIMIT ?`, [...p, clampLimit(a.limit, 50, 200)]) };
   });
 tool('stats_summary', 'viewer', '总体统计 KPI/地区/基因型/结果/年份/寄主', {}, () => summary());
 tool('map_points', 'viewer', '地图点位(可网格聚合)', { bucket: 'number?' }, (a) => ({ ...mapPoints({ bucket: +a.bucket || 0 }), by_country: byCountry() }));
@@ -32,7 +33,7 @@ tool('search_isolates', 'viewer', '菌株检索', { q: 'string?', country: 'stri
   if (a.country) { c.push('country=?'); p.push(a.country); }
   if (a.q) { c.push('(isolate_no LIKE ? OR region LIKE ?)'); p.push('%' + a.q + '%', '%' + a.q + '%'); }
   const where = c.length ? 'WHERE ' + c.join(' AND ') : '';
-  return all(`SELECT isolate_no,isolation_year,country,host,last_activation_date FROM isolate ${where} LIMIT ?`, [...p, Math.min(+a.limit || 50, 200)]);
+  return all(`SELECT isolate_no,isolation_year,country,host,last_activation_date FROM isolate ${where} LIMIT ?`, [...p, clampLimit(a.limit, 50, 200)]);
 });
 tool('due_list', 'viewer', '到期/传代提醒', {}, () => all('SELECT id,isolate_no,last_activation_date FROM isolate').map(r => {
   const cur = all("SELECT medium FROM tube WHERE isolate_id=? AND status='在存' ORDER BY filled_date DESC LIMIT 1", [r.id])[0];

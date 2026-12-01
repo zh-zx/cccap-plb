@@ -339,7 +339,7 @@ export default function FileHub() {
         </>}>
         {editing === 'new' && (
           <div className="muted" style={{ ...hintStyle, marginBottom: 'var(--sp-3)' }}>
-            填「文件相对库根目录的路径」。例：库根是 <code>C:\Users\zhang\OneDrive - CGIAR\zzx</code>，文件在其中的
+            填「文件相对库根目录的路径」。例：库根是 <code>D:\LabFiles\Protocols</code>，文件在其中的
             <code> protocols\pi-separate.md</code>，就填 <code>protocols/pi-separate.md</code>（正斜杠或反斜杠都行）。文件必须真实存在，否则会提示。
           </div>
         )}
@@ -478,7 +478,7 @@ export default function FileHub() {
               </div>
               <div className="field">
                 <span className="label">服务器上的绝对路径</span>
-                <input className="input" placeholder="如 C:\Users\zhang\OneDrive - CGIAR\zzx" value={rootForm.path} onChange={(e) => setRootForm((f: any) => ({ ...f, path: e.target.value }))} />
+                <input className="input" placeholder="如 D:\LabFiles\Protocols" value={rootForm.path} onChange={(e) => setRootForm((f: any) => ({ ...f, path: e.target.value }))} />
                 <div className="muted" style={hintStyle}>填错或目录不存在会直接提示；路径变更后建议点一次「检查失效」。</div>
               </div>
               <div className="field" style={{ gridColumn: '1 / -1' }}>

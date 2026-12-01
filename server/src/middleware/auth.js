@@ -44,6 +44,7 @@ export function signToken(user) {
       username: user.username,
       role: user.role,
       display_name: user.display_name || user.username,
+      tv: Number(user.token_version ?? 0),
     },
     JWT_SECRET,
     { expiresIn: `${hours}h` }
@@ -68,13 +69,24 @@ export async function authMiddleware(request, reply) {
   if (!payload) {
     return reply.status(401).send({ error: '登录已过期，请重新登录' });
   }
-  // v2.19 P0：verify 通过不等于账号仍有效——删除/停用的用户应在其 JWT 到期前即刻失效。
-  // 回查 user 行：不存在，或 status 为 disabled/pending → 401（active/NULL 放行，兼容历史行）。
-  const acct = payload.id ? get('SELECT status FROM user WHERE id = ?', [payload.id]) : null;
+  // v2.19 P0 + 安全加固：verify 通过不等于账号/权限仍有效——回查 user 行，
+  // 删除/停用、改密/改角色（token_version 递增）后旧 JWT 立即失效，且权限取库内实时 role。
+  const acct = payload.id
+    ? get('SELECT id, username, role, display_name, status, token_version FROM user WHERE id = ?', [payload.id])
+    : null;
   if (!acct || acct.status === 'disabled' || acct.status === 'pending') {
     return reply.status(401).send({ error: '账号不存在或已被禁用，请重新登录' });
   }
-  request.user = payload;
+  if (Number(payload.tv ?? 0) !== Number(acct.token_version ?? 0)) {
+    return reply.status(401).send({ error: '登录凭证已失效，请重新登录' });
+  }
+  request.user = {
+    ...payload,
+    id: acct.id,
+    username: acct.username,
+    role: acct.role,
+    display_name: acct.display_name || acct.username,
+  };
 }
 
 export async function adminMiddleware(request, reply) {

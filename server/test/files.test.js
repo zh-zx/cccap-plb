@@ -335,12 +335,15 @@ test('open / open-folder：launcher 参数正确、失效不触发、upload 指�
     const id = (await registerLink(app, H, rootId, 'protocol-a.md')).json().id;
     const calls = [];
     const origRun = (await import('../src/services/files.js')).launcher.run;
-    (await import('../src/services/files.js')).launcher.run = async (cmd, args) => { calls.push({ cmd, args }); };
+    (await import('../src/services/files.js')).launcher.run = async (cmd, args, opts) => { calls.push({ cmd, args, opts }); };
     try {
       assert.equal((await app.inject({ method: 'POST', url: `/api/files/${id}/open`, headers: H, payload: {} })).statusCode, 200);
-      assert.deepEqual(calls[0], { cmd: 'cmd', args: ['/c', 'start', '', path.join(dir, 'protocol-a.md')] });
+      assert.equal(calls[0].cmd, 'powershell.exe');
+      assert.deepEqual(calls[0].args, ['-NoProfile', '-NonInteractive', '-Command', 'Invoke-Item -LiteralPath $env:PLB_OPEN_PATH']);
+      assert.equal(calls[0].opts?.env?.PLB_OPEN_PATH, path.join(dir, 'protocol-a.md'));
       assert.equal((await app.inject({ method: 'POST', url: `/api/files/${id}/open-folder`, headers: H, payload: {} })).statusCode, 200);
-      assert.deepEqual(calls[1], { cmd: 'explorer', args: ['/select,', path.join(dir, 'protocol-a.md')] });
+      assert.equal(calls[1].cmd, 'explorer');
+      assert.deepEqual(calls[1].args, ['/select,', path.join(dir, 'protocol-a.md')]);
       fs.renameSync(path.join(dir, 'protocol-a.md'), path.join(dir, 'gone.md'));
       assert.equal((await app.inject({ method: 'POST', url: `/api/files/${id}/open`, headers: H, payload: {} })).statusCode, 410);
       assert.equal(calls.length, 2, '失效文件不应触发 launcher');
@@ -348,7 +351,7 @@ test('open / open-folder：launcher 参数正确、失效不触发、upload 指�
       const up = await app.inject({ method: 'POST', url: '/api/files', headers: { ...H, ...mp.headers }, payload: mp.payload });
       const upRow = (await listRows(app, H)).rows.find((r) => r.storage === 'upload');
       assert.equal((await app.inject({ method: 'POST', url: `/api/files/${up.json().id}/open`, headers: H, payload: {} })).statusCode, 200);
-      assert.ok(calls[2].args[3].endsWith(upRow.upload_path), 'upload 打开的应是系统副本路径');
+      assert.ok(calls[2].opts?.env?.PLB_OPEN_PATH?.endsWith(upRow.upload_path), 'upload 打开的应是系统副本路径');
       await app.inject({ method: 'DELETE', url: `/api/files/${up.json().id}`, headers: H }); // 清理副本
     } finally {
       (await import('../src/services/files.js')).launcher.run = origRun;
@@ -418,7 +421,7 @@ test('check-missing：双断言 missing/restored 计数与标记', async () => {
   } finally { rmrf(dir); }
 });
 
-test('权限三档：viewer 可读可预览但不可写；editor 可登记不可 scan/建根；check-missing 登录即可', async () => {
+test('权限三档：viewer 可读可预览但不可写/不可 check-missing；editor 可登记/check-missing 不可 scan/建根', async () => {
   const dir = makeTmpTree();
   try {
     const { app, H } = await setup();
@@ -431,6 +434,7 @@ test('权限三档：viewer 可读可预览但不可写；editor 可登记不可
     assert.equal((await app.inject({ url: `/api/files/${id}/download`, headers: vH })).statusCode, 200);
     assert.equal((await app.inject({ method: 'POST', url: `/api/files/${id}/open`, headers: vH, payload: {} })).statusCode, 403);
     assert.equal((await app.inject({ method: 'PATCH', url: `/api/files/${id}`, headers: vH, payload: { note: 'x' } })).statusCode, 403);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/files/check-missing', headers: vH, payload: {} })).statusCode, 403);
     assert.equal((await registerLink(app, eH, rootId, 'slides.pptx')).statusCode, 200, 'editor 可登记');
     assert.equal((await app.inject({ method: 'POST', url: '/api/files/scan', headers: eH, payload: { root_id: rootId } })).statusCode, 403);
     assert.equal((await app.inject({ method: 'POST', url: '/api/files/roots', headers: eH, payload: { name: 'x', path: dir } })).statusCode, 403);

@@ -9,7 +9,7 @@ import fs from 'fs';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { fileURLToPath } from 'url';
-import { initDb, get, run } from './db/connection.js';
+import { initDb, closeDb, get, run } from './db/connection.js';
 import { authMiddleware } from './middleware/auth.js';
 import { ensureCerts, lanIp } from './services/tls.js';
 import { ensureDailyBackup } from './services/backup.js';
@@ -72,13 +72,17 @@ function startAutoBackup() {
     } catch (e) { console.error('[auto-backup]', e.message); }
   };
   tick(); // 启动即检查：若今天还没备份过，立即补上
-  setInterval(tick, 60000);
+  const t = setInterval(tick, 60000);
+  t.unref?.();
+  return t;
 }
 
 // 到期提醒自动投递：启动时投递一次，之后每分钟检查（内部按天去重）
 function startDueReminders() {
   try { postDueReminders(); } catch (e) { console.error('[reminders]', e.message); }
-  setInterval(() => { try { postDueReminders(); } catch {} }, 60000);
+  const t = setInterval(() => { try { postDueReminders(); } catch {} }, 60000);
+  t.unref?.();
+  return t;
 }
 
 export async function buildApp() {
@@ -170,11 +174,26 @@ async function main() {
   initDb();
   runMigrations();
   seedAdmin();
-  startAutoBackup();
-  startDueReminders();
+  const backupTimer = startAutoBackup();
+  const reminderTimer = startDueReminders();
   const app = await buildApp();
   await app.listen({ port: PORT, host: '0.0.0.0' });
   const proto = USE_HTTPS ? 'https' : 'http';
   console.log(`CCCAP-PLB server: ${proto}://localhost:${PORT}  (LAN: ${proto}://${lanIp()}:${PORT})`);
+
+  // 优雅退出：先停 HTTP/WS 与定时任务，再执行 WAL checkpoint 并关闭 SQLite，避免数据滞留 -wal。
+  let shuttingDown = false;
+  const shutdown = async (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[shutdown] 收到 ${signal}，正在安全关闭服务与数据库...`);
+    clearInterval(backupTimer);
+    clearInterval(reminderTimer);
+    try { await app.close(); } catch (e) { console.error('[shutdown] app.close 失败：', e.message); }
+    try { closeDb(); } catch (e) { console.error('[shutdown] closeDb 失败：', e.message); }
+    process.exit(0);
+  };
+  process.once('SIGINT', () => { void shutdown('SIGINT'); });
+  process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
 }
 if (process.argv[1] && process.argv[1].endsWith('index.js')) main();

@@ -128,9 +128,20 @@ test('打印队列：jobs查询状态字段(dispatched=0)；取消pending；重�
   const c2 = await app.inject({ method: 'POST', url: `/api/print/${jobId}/cancel`, headers: H, payload: {} });
   assert.equal(c2.statusCode, 400);
 
-  // 已完成任务不可取消（模拟 agent 回执 completed 后）
+  // 已完成任务不可取消（未配 print.agent_token 时 fail-closed 401；配置并携带 Bearer 后回执生效）
   const p2 = await app.inject({ method: 'POST', url: '/api/print', headers: H, payload: { templateId: preset.id, kind: 'culture', ids: [iso.id] } });
-  await app.inject({ method: 'POST', url: '/api/print/update', payload: { jobId: p2.json().jobId, status: 'completed' } });
+  const unauthUpd = await app.inject({ method: 'POST', url: '/api/print/update', payload: { jobId: p2.json().jobId, status: 'completed' } });
+  assert.equal(unauthUpd.statusCode, 401);
+  const { run } = await import('../src/db/connection.js');
+  const { clearSettingsCache } = await import('../src/db/settings.js');
+  run("INSERT OR REPLACE INTO app_setting (key, value) VALUES ('print.agent_token', ?)", ['test-print-agent-secret']);
+  clearSettingsCache();
+  const okUpd = await app.inject({
+    method: 'POST', url: '/api/print/update',
+    headers: { authorization: 'Bearer test-print-agent-secret', 'content-type': 'application/json' },
+    payload: { jobId: p2.json().jobId, status: 'completed' },
+  });
+  assert.equal(okUpd.statusCode, 200);
   const c3 = await app.inject({ method: 'POST', url: `/api/print/${p2.json().jobId}/cancel`, headers: H, payload: {} });
   assert.equal(c3.statusCode, 400);
 

@@ -58,30 +58,50 @@ function tileCounts(node) {
 
 export default async function locationsRoutes(fastify) {
   // 树/列表：?domain= 只认白名单值（isolate/fta_dna），其余忽略=全部（兼容所有现有调用）。
-  // root=1 过滤顶层根；parent= 查子节点随父自然跟随（domain 继承自父），不再重复过滤。
-  fastify.get('/api/locations', { preHandler: [authMiddleware] }, async (req) => {
+  // operator 角色严格隔离在 isolate（菌域），禁止访问 fta_dna 域节点。
+  fastify.get('/api/locations', { preHandler: [authMiddleware] }, async (req, reply) => {
     const { parent, root, domain } = req.query;
-    const dom = DOMAINS.includes(domain) ? domain : null;
+    const isOp = req.user.role === 'operator';
+    if (isOp && domain === 'fta_dna') {
+      return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+    }
+    const dom = isOp ? 'isolate' : (DOMAINS.includes(domain) ? domain : null);
     if (root) {
       const params = [];
       let sql = 'SELECT * FROM storage_node WHERE parent_id IS NULL';
       if (dom) { sql += ' AND domain=?'; params.push(dom); }
       return { rows: all(sql + ' ORDER BY kind, name', params) };
     }
-    if (parent) return { rows: all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY name', [parent]) };
+    if (parent) {
+      if (isOp) {
+        const pNode = get('SELECT domain FROM storage_node WHERE id=?', [parent]);
+        if (pNode && (pNode.domain || 'isolate') === 'fta_dna') {
+          return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+        }
+      }
+      return { rows: all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY name', [parent]) };
+    }
     const params = [];
     let sql = 'SELECT * FROM storage_node';
     if (dom) { sql += ' WHERE domain=?'; params.push(dom); }
     return { rows: all(sql + ' ORDER BY name LIMIT 500', params) };
   });
-  fastify.get('/api/locations/:id/path', { preHandler: [authMiddleware] }, async (req) => {
-    const parts = []; let cur = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
+  fastify.get('/api/locations/:id/path', { preHandler: [authMiddleware] }, async (req, reply) => {
+    let cur = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
+    if (req.user.role === 'operator' && cur && (cur.domain || 'isolate') === 'fta_dna') {
+      return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+    }
+    const parts = [];
     while (cur) { parts.unshift(cur.name || cur.code); cur = cur.parent_id ? get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]) : null; }
     return { path: parts.join(' / ') };
   });
   // 顶层设备（根）作为瓦片；?domain= 过滤（节点内子接口 /:id/grid、/:id/path 不需要 domain——节点本身已定位）
-  fastify.get('/api/locations/grid', { preHandler: [authMiddleware] }, async (req) => {
-    const dom = DOMAINS.includes(req.query.domain) ? req.query.domain : null;
+  fastify.get('/api/locations/grid', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const isOp = req.user.role === 'operator';
+    if (isOp && req.query.domain === 'fta_dna') {
+      return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+    }
+    const dom = isOp ? 'isolate' : (DOMAINS.includes(req.query.domain) ? req.query.domain : null);
     const params = [];
     let sql = 'SELECT * FROM storage_node WHERE parent_id IS NULL';
     if (dom) { sql += ' AND domain=?'; params.push(dom); }
@@ -93,10 +113,14 @@ export default async function locationsRoutes(fastify) {
   fastify.get('/api/locations/:id/grid', { preHandler: [authMiddleware] }, async (req, reply) => {
     const node = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
     if (!node) return reply.status(404).send({ error: '未找到' });
+    const isOp = req.user.role === 'operator';
+    if (isOp && (node.domain || 'isolate') === 'fta_dna') {
+      return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+    }
     if (node.kind === 'box') {
       const slots = all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY name', [node.id]);
-      // F5：FTA DNA 占用（管占用优先保持原样，DNA 只在没有管的孔上作为占用者返回）
-      const ftaMap = ftaBySlot(slots.map(s => s.id));
+      // F5：FTA DNA 占用（管占用优先保持原样，DNA 只在没有管的孔上作为占用者返回；operator 绝不暴露 FTA 样品信息）
+      const ftaMap = isOp ? new Map() : ftaBySlot(slots.map(s => s.id));
       const cells = slots.map(s => {
         const tube = get("SELECT * FROM tube WHERE storage_node_id=? AND status='在存' ORDER BY filled_date DESC LIMIT 1", [s.id]);
         let occ = null;

@@ -13,9 +13,9 @@ const CLOUD_MASK = 0x400000 | 0x1000;
 // 打开文件/文件夹的唯一出口。routes 经此调用，测试可替换 recorder 断言命令参数。
 // 注意：explorer.exe 即便成功也常回退出码 1（Windows 怪癖），只有「进程没起来」才算失败。
 export const launcher = {
-  run(cmd, args) {
+  run(cmd, args, opts = {}) {
     return new Promise((resolve, reject) => {
-      execFile(cmd, args, { timeout: 15000 }, (err) => {
+      execFile(cmd, args, { timeout: 15000, ...opts }, (err) => {
         if (!err) return resolve();
         if (err.code === 'ENOENT' || err.code === 'EACCES') return reject(err);
         if (String(cmd).toLowerCase().includes('explorer') && typeof err.code === 'number') return resolve();
@@ -26,11 +26,13 @@ export const launcher = {
 };
 
 // rel_path 校验 + 拼接 + 越界复核（最终防线）：
-// ① 拒绝绝对路径（盘符 / / 开头）；② 拒绝 .. 穿越段；③ join 后 path.resolve 再校验仍未越出根目录。
+// ① 拒绝绝对路径（盘符 / / 开头）与控制字符；② 拒绝 .. 穿越段；
+// ③ join 后 path.resolve 再校验仍未越出根目录；④ 存在时用 realpathSync 校验不通过 symlink/junction 越界。
 // rel 统一正斜杠返回（存库与展示用原样小写化不做、大小写不动）。
 export function resolveEntryPath(rootPath, relPath) {
   const rel = String(relPath ?? '').replace(/\\/g, '/').trim();
   if (!rel) { const e = new Error('相对路径不能为空'); e.statusCode = 400; throw e; }
+  if (/[\0\r\n]/.test(rel)) { const e = new Error('非法路径：包含控制字符'); e.statusCode = 400; throw e; }
   if (rel.startsWith('/') || /^[a-zA-Z]:/.test(rel) || rel.split('/').includes('..')) {
     const e = new Error('非法路径：不允许绝对路径或 .. 穿越'); e.statusCode = 400; throw e;
   }
@@ -38,6 +40,30 @@ export function resolveEntryPath(rootPath, relPath) {
   const full = path.resolve(base, rel);
   if (full !== base && !full.startsWith(base + path.sep)) {
     const e = new Error('路径越出库根目录'); e.statusCode = 400; throw e;
+  }
+  let realBase = base;
+  try { realBase = fs.realpathSync(base); } catch { /* 根目录暂不存在时交由调用方处理 */ }
+  try {
+    const realFull = fs.realpathSync(full);
+    if (realFull !== realBase && !realFull.startsWith(realBase + path.sep)) {
+      const e = new Error('路径越出库根目录（禁止符号链接越界）'); e.statusCode = 400; throw e;
+    }
+  } catch (err) {
+    if (err?.statusCode === 400) throw err;
+    // 目标不存在时，逐级校验其已存在的祖先目录不经由符号链接逃出根目录
+    let anc = path.dirname(full);
+    while (anc && anc !== base && anc.startsWith(base + path.sep)) {
+      try {
+        const realAnc = fs.realpathSync(anc);
+        if (realAnc !== realBase && !realAnc.startsWith(realBase + path.sep)) {
+          const e = new Error('路径越出库根目录（禁止符号链接越界）'); e.statusCode = 400; throw e;
+        }
+        break;
+      } catch (ae) {
+        if (ae?.statusCode === 400) throw ae;
+        anc = path.dirname(anc);
+      }
+    }
   }
   return { full, rel };
 }
@@ -113,22 +139,23 @@ export function inferCategory(relPath, dictItems) {
 }
 
 // 云占位批量检测（仅 Windows）：单次 PowerShell 进程 + 临时文件往返（绕开控制台 stdin 编码坑），
-// [IO.File]::GetAttributes 只读目录项属性，不会触发 OneDrive hydrate。非 Windows 或任何失败 → 全 false 降级。
+// [IO.File]::GetAttributes 只读目录项属性，不会触发 OneDrive hydrate。非 Windows 或任何失败 → 全 0 降级。
+const psQuote = (s) => String(s).replace(/'/g, "''");
 let psPath = null;
 export async function readCloudFlags(absPaths) {
-  if (!isWin || !absPaths.length) return absPaths.map(() => false);
+  if (!isWin || !absPaths.length) return absPaths.map(() => 0);
   if (!psPath) {
     psPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    if (!fs.existsSync(psPath)) return absPaths.map(() => false);
+    if (!fs.existsSync(psPath)) return absPaths.map(() => 0);
   }
   const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const inF = path.join(os.tmpdir(), `plb-attrs-${tag}-in.txt`);
   const outF = path.join(os.tmpdir(), `plb-attrs-${tag}-out.txt`);
   const script = `$enc=[System.Text.Encoding]::UTF8
-$lines=[System.IO.File]::ReadAllLines('${inF}',$enc)
+$lines=[System.IO.File]::ReadAllLines('${psQuote(inF)}',$enc)
 $res=New-Object System.Collections.Generic.List[string]
 foreach($l in $lines){ if($l -eq ''){ $res.Add('0'); continue }; try{ $res.Add([int][System.IO.File]::GetAttributes($l)) }catch{ $res.Add('0') } }
-[System.IO.File]::WriteAllLines('${outF}',$res,$enc)`;
+[System.IO.File]::WriteAllLines('${psQuote(outF)}',$res,$enc)`;
   try {
     fs.writeFileSync(inF, absPaths.join('\n'), 'utf8');
     await new Promise((resolve, reject) =>

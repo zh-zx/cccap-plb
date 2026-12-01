@@ -331,7 +331,7 @@ export default function Designer() {
         {preview && (
           <div className="card card-pad">
             <div className="label" style={{ marginBottom: 8 }}>真机预览（示例记录·真实条码）</div>
-            <iframe title="模板预览" srcDoc={preview} style={{ width: '100%', height: 340, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />
+            <iframe title="模板预览" sandbox="" srcDoc={preview} style={{ width: '100%', height: 340, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />
           </div>
         )}
       </div>
