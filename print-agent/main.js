@@ -2,6 +2,8 @@ const { app, BrowserWindow, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const os = require('os');
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const net = require('net');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
@@ -31,10 +33,20 @@ function loadConfig() {
       .filter(([, p]) => p)
       .map(([name, p]) => ({ name: String(name), btw: String(p), printer: '' }));
   }
+  const serverUrl = process.env.PLB_SERVER_URL || file.serverUrl || 'http://localhost:7801';
+  const tlsInsecure = process.env.PLB_TLS_INSECURE === '1' || file.tlsInsecure === true;
+  let caCert = String(process.env.PLB_CA_CERT || file.caCert || '').trim();
+  // 同机 HTTPS 便利：未显式配置 caCert 时，自动探测仓库同级 server/data/certs/plb-cert.pem。
+  if (!caCert && !tlsInsecure && /^https:\/\//i.test(serverUrl)) {
+    const localCert = path.join(__dirname, '../server/data/certs/plb-cert.pem');
+    if (fs.existsSync(localCert)) caCert = localCert;
+  }
   return {
-    serverUrl: process.env.PLB_SERVER_URL || file.serverUrl || 'http://localhost:7801',
+    serverUrl,
     token: process.env.PLB_AGENT_TOKEN || file.token || '',
     agentName: process.env.PLB_AGENT_NAME || file.agentName || os.hostname(),
+    caCert,
+    tlsInsecure,
     zplPrinters: zpl, // printerId -> "host:port"
     // BarTender 渠道（可选，默认关闭）：enabled 且 exe 存在才对外上报 bartender 能力。
     //   templates：任意数量的 {name,btw,printer?}；打印时按消息里的 btName 选模板。
@@ -53,6 +65,19 @@ function loadConfig() {
 }
 const CONFIG = loadConfig();
 
+function buildTlsOptions() {
+  if (!/^https:\/\//i.test(CONFIG.serverUrl)) return {};
+  if (CONFIG.tlsInsecure) return { rejectUnauthorized: false };
+  if (CONFIG.caCert) {
+    try {
+      return { ca: fs.readFileSync(CONFIG.caCert), rejectUnauthorized: true };
+    } catch (e) {
+      console.warn('[tls] 读取 caCert 失败：', e.message);
+    }
+  }
+  return {};
+}
+
 // 稳定代理身份：env PLB_AGENT_ID > print-agent/agent-id.txt > (legacy) userData/plb-agent-id.txt > 新建并落盘。
 function getAgentId() {
   if (process.env.PLB_AGENT_ID) return process.env.PLB_AGENT_ID.trim();
@@ -69,7 +94,7 @@ function getAgentId() {
 }
 const AGENT_ID = getAgentId();
 
-const SERVER_URL = CONFIG.serverUrl;
+const SERVER_URL = CONFIG.serverUrl.replace(/\/+$/, '');
 const AGENT_TOKEN = CONFIG.token;
 const WS_URL = SERVER_URL.replace(/^http/, 'ws') + '/ws/print-agent'
   + '?token=' + encodeURIComponent(AGENT_TOKEN) + '&agentId=' + encodeURIComponent(AGENT_ID);
@@ -165,7 +190,7 @@ function connectWebSocket() {
   setStatus('○ CONNECTING...', '');
 
   try {
-    ws = new WebSocket(WS_URL);
+    ws = new WebSocket(WS_URL, buildTlsOptions());
 
     ws.on('open', () => {
       log(`Connected to server (agentId=${AGENT_ID}).`);
@@ -244,15 +269,33 @@ function reconnectNow() {
   connectWebSocket();
 }
 
-// 回报任务状态给服务端（Bearer AGENT_TOKEN 鉴权）。
-async function notifyUpdate(jobId, result) {
-  try {
-    await fetch(`${SERVER_URL}/api/print/update`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${AGENT_TOKEN}` },
-      body: JSON.stringify({ jobId, status: result.status || (result.success ? 'completed' : 'error'), error: result.error || null })
-    });
-  } catch (e) { /* 状态回报失败不影响本地打印 */ }
+// 回报任务状态给服务端（Bearer AGENT_TOKEN 鉴权；使用与 WS 相同的 TLS/CA 选项兼容自签名 HTTPS）。
+function notifyUpdate(jobId, result) {
+  return new Promise((resolve) => {
+    try {
+      const u = new URL(`${SERVER_URL}/api/print/update`);
+      const isHttps = u.protocol === 'https:';
+      const mod = isHttps ? https : http;
+      const body = JSON.stringify({ jobId, status: result.status || (result.success ? 'completed' : 'error'), error: result.error || null });
+      const req = mod.request({
+        protocol: u.protocol,
+        hostname: u.hostname,
+        port: u.port || (isHttps ? 443 : 80),
+        path: u.pathname + u.search,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(body),
+          'Authorization': `Bearer ${AGENT_TOKEN}`,
+        },
+        ...(isHttps ? buildTlsOptions() : {}),
+      }, (res) => { res.resume(); res.on('end', resolve); });
+      req.setTimeout(10000, () => { try { req.destroy(); } catch (e) {} resolve(); });
+      req.on('error', () => resolve());
+      req.write(body);
+      req.end();
+    } catch (e) { /* 状态回报失败不影响本地打印 */ resolve(); }
+  });
 }
 
 function clampCopies(raw) {
@@ -430,7 +473,7 @@ function createWindow() {
     width: 480,
     height: 640,
     show: !START_MINIMIZED,
-    icon: path.join(__dirname, '../client/public/favicon.svg'),
+    icon: path.join(__dirname, '../client/public/favicon.ico'),
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,

@@ -14,31 +14,72 @@
  * 只注册该令牌作用域内允许的工具——viewer 令牌不会暴露 create_sample /
  * print_labels / import_results 等写工具（服务端仍会拒绝越权调用）。
  */
+import { readFileSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
 const PLB_URL = (process.env.PLB_URL || 'http://localhost:7801').replace(/\/$/, '');
 const PLB_TOKEN = process.env.PLB_TOKEN || '';
+const PLB_CA_CERT = process.env.PLB_CA_CERT || '';
+const PLB_TLS_INSECURE = process.env.PLB_TLS_INSECURE === '1';
+
+function httpRequest(fullUrl, { method = 'GET', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(fullUrl);
+    const isHttps = u.protocol === 'https:';
+    const mod = isHttps ? https : http;
+    const opts = {
+      protocol: u.protocol,
+      hostname: u.hostname,
+      port: u.port || (isHttps ? 443 : 80),
+      path: u.pathname + u.search,
+      method,
+      headers: { ...headers },
+    };
+    if (isHttps) {
+      if (PLB_TLS_INSECURE) opts.rejectUnauthorized = false;
+      else if (PLB_CA_CERT) {
+        try { opts.ca = readFileSync(PLB_CA_CERT); }
+        catch (e) { return reject(new Error(`读取 PLB_CA_CERT 失败：${e.message}`)); }
+      }
+    }
+    const payload = body == null ? null : (typeof body === 'string' ? body : JSON.stringify(body));
+    if (payload !== null) opts.headers['Content-Length'] = Buffer.byteLength(payload);
+    const req = mod.request(opts, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ status: res.statusCode || 0, ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300, text });
+      });
+    });
+    req.setTimeout(30000, () => req.destroy(new Error('请求超时 (30s)')));
+    req.on('error', reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
 
 // 转发一次工具调用到 REST AI 网关；ok:false 或 HTTP 非 2xx 一律 throw（由 MCP 呈现给 AI）
 async function invokeTool(name, args = {}) {
   if (!PLB_TOKEN) {
     throw new Error('未配置 PLB_TOKEN，请到 CCCAP「系统设置 → AI 接入」创建令牌并写入环境变量');
   }
-  const res = await fetch(`${PLB_URL}/api/ai/invoke`, {
+  const res = await httpRequest(`${PLB_URL}/api/ai/invoke`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${PLB_TOKEN}`,
     },
-    body: JSON.stringify({ tool: name, args }),
+    body: { tool: name, args },
   });
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`CCCAP 网关错误 (${res.status}): ${body.slice(0, 300)}`);
+    throw new Error(`CCCAP 网关错误 (${res.status}): ${(res.text || '').slice(0, 300)}`);
   }
-  const json = await res.json();
+  const json = JSON.parse(res.text);
   if (!json.ok) throw new Error(json.error || 'CCCAP 网关返回失败');
   return json.data;
 }
@@ -54,7 +95,7 @@ const TOOL_DEFS = {
     description: '检索样品（FTA 卡），可按国别/结果状态/采集年份/关键词过滤',
     shape: {
       country: z.string().optional().describe('国别，如 秘鲁、厄瓜多尔'),
-      result_status: z.string().optional().describe('结果状态：未结果/成功/Failed/存疑'),
+      result_status: z.string().optional().describe('结果状态：未结果/成功/Failed/存疑/对照'),
       collect_year: z.string().optional().describe('采集年份，如 2025'),
       q: z.string().optional().describe('关键词（匹配样品编号/品种/采集人）'),
       limit: z.number().int().min(1).max(200).optional().describe('返回条数上限，默认 50，最大 200'),
@@ -62,6 +103,10 @@ const TOOL_DEFS = {
   },
   stats_summary: {
     description: '总体统计：KPI 概览、国别分布、基因型构成、结果状态、年份、寄主',
+    shape: {},
+  },
+  preservation_risk: {
+    description: '菌株保藏单点风险评估：统计无在存管、仅单管、仅单设备以及跨设备安全保藏的在保菌株清单',
     shape: {},
   },
   map_points: {
@@ -78,6 +123,15 @@ const TOOL_DEFS = {
       limit: z.number().int().min(1).max(200).optional().describe('返回条数上限，默认 50，最大 200'),
     },
   },
+  search_primers: {
+    description: '检索引物库（编号/名称/序列/靶标/低库存筛选）',
+    shape: {
+      q: z.string().optional().describe('关键词（匹配引物名/序列/靶标）'),
+      target: z.string().optional().describe('靶标基因或位点，如 SSR / Pi04'),
+      low_stock: z.string().optional().describe('设为 "1" 时仅返回低库存引物'),
+      limit: z.number().int().min(1).max(200).optional().describe('返回条数上限，默认 50，最大 200'),
+    },
+  },
   due_list: {
     description: '到期/传代提醒：返回临近到期或已逾期的菌株列表',
     shape: {},
@@ -91,8 +145,8 @@ const TOOL_DEFS = {
       variety: z.string().optional().describe('品种'),
       sampler: z.string().optional().describe('采集人'),
       collect_year: z.string().optional().describe('采集年份，如 2025'),
-      genotype: z.string().optional().describe('基因型（逗号分隔多值，如 “US-23,US-8”；伪值 Failed=检测失败，存疑=结果存疑）'),
-      result_status: z.string().optional().describe('结果状态：未结果/成功/Failed/存疑'),
+      genotype: z.string().optional().describe('基因型（逗号分隔多值，如 “US-23,US-8”；伪值 Failed=检测失败，存疑=结果存疑，chk=对照）'),
+      result_status: z.string().optional().describe('结果状态：未结果/成功/Failed/存疑/对照'),
       latitude: z.number().optional().describe('纬度'),
       longitude: z.number().optional().describe('经度'),
     },
@@ -126,20 +180,19 @@ async function scopedToolNames() {
   }
   let res;
   try {
-    res = await fetch(`${PLB_URL}/api/ai/tools`, {
+    res = await httpRequest(`${PLB_URL}/api/ai/tools`, {
       headers: { Authorization: `Bearer ${PLB_TOKEN}` },
     });
   } catch (e) {
-    throw new Error(`无法连接 CCCAP 服务器 ${PLB_URL}（${e.cause?.code || e.message}）。请确认服务已启动、PLB_URL 正确`);
+    throw new Error(`无法连接 CCCAP 服务器 ${PLB_URL}（${e.code || e.message}）。请确认服务已启动、PLB_URL/PLB_CA_CERT 正确`);
   }
   if (res.status === 401) {
     throw new Error('令牌无效或已被吊销（401）。请到「系统设置 → AI 接入」重新创建令牌并更新 PLB_TOKEN');
   }
   if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`获取工具作用域失败 (${res.status}): ${body.slice(0, 300)}`);
+    throw new Error(`获取工具作用域失败 (${res.status}): ${(res.text || '').slice(0, 300)}`);
   }
-  const json = await res.json();
+  const json = JSON.parse(res.text);
   return (json.tools || []).map((t) => t.name);
 }
 

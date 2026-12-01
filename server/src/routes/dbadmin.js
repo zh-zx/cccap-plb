@@ -6,6 +6,8 @@ import { authMiddleware } from '../middleware/auth.js';
 import { adminOnly } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { stageRestore, restoreStatus, cancelRestore, backupDir } from '../services/restore.js';
+import { createVerifiedBackup } from '../services/backup.js';
+import { getSetting, getSettingInt } from '../db/settings.js';
 import { isValidISODate } from '../lib/date-normalize.js';
 
 // 恢复上传上限 500MB（单库快照通常远小于此）
@@ -22,11 +24,12 @@ export default async function dbadminRoutes(fastify) {
 
   fastify.post('/api/dbadmin/backup', admin, async (req) => {
     const dir = backupDir();
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    const file = `plb-backup-${Date.now()}.db`;
-    backupDb(path.join(dir, file));
-    writeAudit({ table: 'db', recordId: file, action: 'BACKUP', req });
-    return { success: true, file };
+    const r = createVerifiedBackup(dir, {
+      retentionDays: getSettingInt('backup.retention_days', 30),
+      secondaryDir: getSetting('backup.secondary_dir', ''),
+    });
+    writeAudit({ table: 'db', recordId: r.file, action: 'BACKUP', req, after: { verified: r.verified, mirrored: r.mirrored } });
+    return { success: true, file: r.file, verified: r.verified, mirrored: r.mirrored, mirror_error: r.mirrorError };
   });
 
   fastify.get('/api/dbadmin/backups', admin, async () => {

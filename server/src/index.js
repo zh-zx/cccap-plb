@@ -14,7 +14,7 @@ import { authMiddleware } from './middleware/auth.js';
 import { ensureCerts, lanIp } from './services/tls.js';
 import { ensureDailyBackup } from './services/backup.js';
 import { runMigrations } from './db/schema.js';
-import { getSettingBool, getSettingInt } from './db/settings.js';
+import { getSetting, getSettingBool, getSettingInt } from './db/settings.js';
 import { postDueReminders } from './services/reminders.js';
 import { applyPendingRestore } from './services/restore.js';
 import authRoutes from './routes/auth.js';
@@ -67,8 +67,11 @@ function startAutoBackup() {
   const tick = () => {
     try {
       if (!getSettingBool('backup.enabled', true)) return;
-      const r = ensureDailyBackup(dir, { retentionDays: getSettingInt('backup.retention_days', 30) });
-      if (r) console.log(`[auto-backup] 每日备份完成：${r.file}`);
+      const r = ensureDailyBackup(dir, {
+        retentionDays: getSettingInt('backup.retention_days', 30),
+        secondaryDir: getSetting('backup.secondary_dir', ''),
+      });
+      if (r) console.log(`[auto-backup] 每日备份完成：${r.file}（完整性校验通过${r.mirrored ? '，已同步至异地目录' : ''}）`);
     } catch (e) { console.error('[auto-backup]', e.message); }
   };
   tick(); // 启动即检查：若今天还没备份过，立即补上
@@ -80,7 +83,9 @@ function startAutoBackup() {
 // 到期提醒自动投递：启动时投递一次，之后每分钟检查（内部按天去重）
 function startDueReminders() {
   try { postDueReminders(); } catch (e) { console.error('[reminders]', e.message); }
-  const t = setInterval(() => { try { postDueReminders(); } catch {} }, 60000);
+  const t = setInterval(() => {
+    try { postDueReminders(); } catch (e) { console.error('[reminders]', e.message); }
+  }, 60000);
   t.unref?.();
   return t;
 }

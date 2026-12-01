@@ -1,41 +1,82 @@
 import selfsigned from 'selfsigned';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CERT_DIR = path.join(__dirname, '../../data/certs');
-const KEY_FILE = path.join(CERT_DIR, 'plb-key.pem');
-const CERT_FILE = path.join(CERT_DIR, 'plb-cert.pem');
+const DEFAULT_CERT_DIR = path.join(__dirname, '../../data/certs');
+const CERT_VALID_DAYS = 398; // 符合 Apple iOS 13+ / Chrome / Safari 最长 398 天 TLS 证书规范
+const RENEW_BEFORE_MS = 30 * 86400000;
+const VIRTUAL_IFACE_RE = /vEthernet|WSL|Docker|VMware|VirtualBox|Tailscale|ZeroTier|Hyper-V|Loopback|utun|tun\d|tap\d|br-|virbr/i;
 
-// 自签名证书：仅用于局域网内手机访问（HTTP 下摄像头 getUserMedia 不可用，必须安全上下文）。
-// 首次调用生成并落盘（server/data/certs/，已在 .gitignore 的 data/ 内），之后复用同一份。
-// 注意：selfsigned v5 的 generate 为异步，且用 notAfterDate（不支持 days）；此处按 3650 天有效期生成。
-export async function ensureCerts() {
+function isCertReusable(certPem) {
   try {
-    if (fs.existsSync(KEY_FILE) && fs.existsSync(CERT_FILE)) {
-      return { key: fs.readFileSync(KEY_FILE), cert: fs.readFileSync(CERT_FILE) };
-    }
-  } catch (e) { console.warn('[tls] 读取已有证书失败，将重新生成：', e.message); }
-  const pems = await selfsigned.generate(
-    [{ name: 'commonName', value: 'CCCAP-PLB' }],
-    { keySize: 2048, notAfterDate: new Date(Date.now() + 3650 * 86400000) },
-  );
-  fs.mkdirSync(CERT_DIR, { recursive: true });
-  fs.writeFileSync(KEY_FILE, pems.private);
-  fs.writeFileSync(CERT_FILE, pems.cert);
-  console.log(`[tls] 已生成自签名证书：${CERT_DIR}`);
-  return { key: pems.private, cert: pems.cert };
+    const x509 = new crypto.X509Certificate(certPem);
+    const expMs = Date.parse(x509.validTo);
+    if (!Number.isFinite(expMs) || expMs - Date.now() < RENEW_BEFORE_MS) return false;
+    // 旧版无 SAN 的证书需要升级一次，以便现代浏览器/Node HTTPS 严格校验通过
+    if (!x509.subjectAltName) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-// 取第一个非内部 IPv4（局域网地址），供手机扫码访问；找不到时回退 127.0.0.1。
+// 取最可能是真实局域网网卡的 IPv4（跳过虚拟网卡），支持 PLB_LAN_IP 显式覆盖；找不到时回退任意非内环 IPv4 或 127.0.0.1。
 export function lanIp() {
+  const override = String(process.env.PLB_LAN_IP || '').trim();
+  if (override) return override;
   const ifaces = os.networkInterfaces();
+  let fallback = null;
   for (const name of Object.keys(ifaces)) {
+    const isVirtual = VIRTUAL_IFACE_RE.test(name);
     for (const ni of ifaces[name] || []) {
-      if (ni.family === 'IPv4' && !ni.internal) return ni.address;
+      if (ni.family !== 'IPv4' || ni.internal) continue;
+      if (!isVirtual) return ni.address;
+      if (!fallback) fallback = ni.address;
     }
   }
-  return '127.0.0.1';
+  return fallback || '127.0.0.1';
+}
+
+// 自签名证书：用于局域网内手机扫码（摄像头 getUserMedia 需要 HTTPS 安全上下文）及内网加密通信。
+// 首次调用生成含 SAN（localhost / 127.0.0.1 / 局域网 IP）的 398 天证书并落盘；剩余 <30 天或设 PLB_REGEN_CERT=1 时自动续签。
+export async function ensureCerts({ certDir = DEFAULT_CERT_DIR, forceRegen = false } = {}) {
+  const keyFile = path.join(certDir, 'plb-key.pem');
+  const certFile = path.join(certDir, 'plb-cert.pem');
+  const shouldRegen = forceRegen || process.env.PLB_REGEN_CERT === '1';
+
+  if (!shouldRegen) {
+    try {
+      if (fs.existsSync(keyFile) && fs.existsSync(certFile)) {
+        const key = fs.readFileSync(keyFile);
+        const cert = fs.readFileSync(certFile);
+        if (isCertReusable(cert)) return { key, cert };
+        console.log('[tls] 现有证书临近过期或缺少 SAN，正在自动续签…');
+      }
+    } catch (e) { console.warn('[tls] 读取已有证书失败，将重新生成：', e.message); }
+  }
+
+  const ip = lanIp();
+  const ips = [...new Set(['127.0.0.1', ...(ip && /^\d+\.\d+\.\d+\.\d+$/.test(ip) ? [ip] : [])])];
+  const altNames = [
+    { type: 2, value: 'localhost' },
+    ...ips.map(addr => ({ type: 7, ip: addr })),
+  ];
+  const pems = await selfsigned.generate(
+    [{ name: 'commonName', value: 'CCCAP-PLB' }],
+    {
+      keySize: 2048,
+      algorithm: 'sha256',
+      notAfterDate: new Date(Date.now() + CERT_VALID_DAYS * 86400000),
+      extensions: [{ name: 'subjectAltName', altNames }],
+    },
+  );
+  fs.mkdirSync(certDir, { recursive: true });
+  fs.writeFileSync(keyFile, pems.private, { mode: 0o600 });
+  fs.writeFileSync(certFile, pems.cert);
+  console.log(`[tls] 已生成自签名证书（${CERT_VALID_DAYS} 天，SAN: localhost / ${ips.join(' / ')}）：${certDir}`);
+  return { key: pems.private, cert: pems.cert };
 }

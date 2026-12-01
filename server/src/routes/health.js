@@ -1,3 +1,93 @@
+import fs from 'fs';
+import path from 'path';
+import { get } from '../db/connection.js';
+import { verifyToken } from '../middleware/auth.js';
+import { latestBackupInfo } from '../services/backup.js';
+import { backupDir, restoreStatus } from '../services/restore.js';
+
+function isLoopbackIp(ip) {
+  const s = String(ip || '');
+  return s === '127.0.0.1' || s === '::1' || s === '::ffff:127.0.0.1';
+}
+
+function isAdminRequest(req) {
+  const hdr = String(req.headers?.authorization || '');
+  if (!hdr.startsWith('Bearer ')) return false;
+  const payload = verifyToken(hdr.slice(7).trim());
+  if (!payload?.id) return false;
+  try {
+    const acct = get('SELECT role, status, token_version FROM user WHERE id = ?', [payload.id]);
+    if (!acct || acct.status === 'disabled' || acct.status === 'pending') return false;
+    if (Number(payload.tv ?? 0) !== Number(acct.token_version ?? 0)) return false;
+    return acct.role === 'admin';
+  } catch {
+    return false;
+  }
+}
+
 export default async function healthRoutes(fastify) {
-  fastify.get('/api/health', async () => ({ ok: true, name: 'cccap-plb', version: '1.0.0', time: new Date().toISOString() }));
+  fastify.get('/api/health', async (req, reply) => {
+    const deep = req.query?.deep === '1' || req.query?.deep === 'true';
+    if (deep && !isLoopbackIp(req.ip) && !isAdminRequest(req)) {
+      return reply.status(403).send({ ok: false, error: '深度健康检查仅限本机或管理员访问' });
+    }
+
+    let db_ok = false;
+    try {
+      const row = get('SELECT 1 AS ok');
+      db_ok = row?.ok === 1;
+    } catch {
+      db_ok = false;
+    }
+
+    const bdir = backupDir();
+    const lastBackup = latestBackupInfo(bdir);
+    const print_agents_online = fastify.printAgents
+      ? [...fastify.printAgents.values()].filter(a => a.socket && a.socket.readyState === 1).length
+      : 0;
+
+    const payload = {
+      ok: db_ok,
+      name: 'cccap-plb',
+      version: '1.0.0',
+      time: new Date().toISOString(),
+      uptime_sec: Math.floor(process.uptime()),
+      db_ok,
+      last_backup_file: lastBackup?.file || null,
+      last_backup_age_hours: lastBackup ? lastBackup.ageHours : null,
+      print_agents_online,
+      pending_restore: Boolean(restoreStatus()),
+    };
+
+    if (deep) {
+      let integrity_ok = false;
+      let integrity_detail = null;
+      if (db_ok) {
+        try {
+          const qc = get('PRAGMA quick_check');
+          const v = qc ? Object.values(qc)[0] : '';
+          integrity_ok = v === 'ok';
+          integrity_detail = String(v || '');
+        } catch (e) {
+          integrity_ok = false;
+          integrity_detail = e.message;
+        }
+      }
+      let disk_free_mb = null;
+      try {
+        const probeDir = fs.existsSync(bdir) ? bdir : path.dirname(bdir);
+        if (typeof fs.statfsSync === 'function' && fs.existsSync(probeDir)) {
+          const st = fs.statfsSync(probeDir);
+          disk_free_mb = Math.floor((Number(st.bavail) * Number(st.bsize)) / (1024 * 1024));
+        }
+      } catch { /* 平台不支持 statfsSync 时留空 */ }
+      payload.integrity_ok = integrity_ok;
+      if (!integrity_ok && integrity_detail) payload.integrity_detail = integrity_detail;
+      payload.disk_free_mb = disk_free_mb;
+      payload.ok = db_ok && integrity_ok;
+    }
+
+    if (!payload.ok) return reply.status(503).send(payload);
+    return payload;
+  });
 }

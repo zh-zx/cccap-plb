@@ -76,6 +76,19 @@ function runStaticGates() {
   // 7) 禁止在源码中硬编码个人路径
   check([...serverSrc, ...clientSrc], /Users\\zhang|OneDrive - CGIAR/i, '源码中禁止保留个人本机路径');
 
+  // 8) 辅助脚本语法检查（watchdog / cli / mcp-server / print-agent）
+  const auxScripts = [
+    path.join(ROOT, 'scripts/watchdog.mjs'),
+    path.join(ROOT, 'cli/src/index.js'),
+    path.join(ROOT, 'mcp-server/src/index.js'),
+    path.join(ROOT, 'print-agent/main.js'),
+  ];
+  for (const s of auxScripts) {
+    if (!fs.existsSync(s)) continue;
+    const chk = spawnSync(process.execPath, ['--check', s], { encoding: 'utf8' });
+    if (chk.status !== 0) failures.push(`${rel(s)} — 语法检查失败：${(chk.stderr || '').trim().split('\n')[0]}`);
+  }
+
   if (failures.length) {
     console.error('\n[FAIL] 静态安全门禁未通过：');
     for (const f of failures) console.error('  ✗ ' + f);

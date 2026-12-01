@@ -15,10 +15,18 @@ const K_LANGUAGE = 'language';
 const K_BACKUP_ENABLED = 'backup.enabled';
 const K_BACKUP_INTERVAL = 'backup.interval_hours';
 const K_BACKUP_RETENTION = 'backup.retention_days';
+const K_BACKUP_SECONDARY_DIR = 'backup.secondary_dir';
 const K_UPLOAD_MAX_MB = 'upload.max_mb';
 const K_PRINT_TOKEN = 'print.agent_token';
 
 const LANGUAGES = ['zh', 'en'];
+
+function isSafeAbsoluteDir(s) {
+  if (!s || s.includes('\0') || s.length > 300) return false;
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(s)) return false;
+  // 允许 POSIX 绝对路径（/...）、Windows 盘符路径（C:\... 或 C:/...）或 UNC 共享路径（\\host\share）
+  return s.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(s) || /^\\\\[^\\/]+[\\/][^\\/]+/.test(s);
+}
 
 function readRow(key) {
   return get('SELECT value FROM app_setting WHERE key = ?', [key])?.value ?? '';
@@ -47,6 +55,7 @@ export default async function generalSettingsRoutes(fastify) {
       backup_enabled: enabledRaw === '' ? true : (enabledRaw === 'true' || enabledRaw === '1'),
       backup_interval_hours: posInt(readRow(K_BACKUP_INTERVAL), 24),
       backup_retention_days: posInt(readRow(K_BACKUP_RETENTION), 30),
+      backup_secondary_dir: readRow(K_BACKUP_SECONDARY_DIR),
       upload_max_mb: posInt(readRow(K_UPLOAD_MAX_MB), 30),
       print_token_set: !!readRow(K_PRINT_TOKEN),
     };
@@ -72,6 +81,14 @@ export default async function generalSettingsRoutes(fastify) {
       if (norm === null) return reply.status(400).send({ error: '备份开关须为 true 或 false' });
       updates.push([K_BACKUP_ENABLED, norm]);
     }
+    if (b.backup_secondary_dir !== undefined) {
+      if (typeof b.backup_secondary_dir !== 'string') return reply.status(400).send({ error: '异地备份目录须为文本' });
+      const dir = b.backup_secondary_dir.trim();
+      if (dir !== '' && !isSafeAbsoluteDir(dir)) {
+        return reply.status(400).send({ error: '异地备份目录须为合法绝对路径（不含 ..，不超过 300 字）' });
+      }
+      updates.push([K_BACKUP_SECONDARY_DIR, dir]);
+    }
     const intFields = [
       ['backup_interval_hours', K_BACKUP_INTERVAL, '备份间隔（小时）'],
       ['backup_retention_days', K_BACKUP_RETENTION, '备份保留（天）'],
@@ -96,6 +113,7 @@ export default async function generalSettingsRoutes(fastify) {
       backup_enabled: readRow(K_BACKUP_ENABLED) || 'true',
       backup_interval_hours: readRow(K_BACKUP_INTERVAL) || '24',
       backup_retention_days: readRow(K_BACKUP_RETENTION) || '30',
+      backup_secondary_dir: readRow(K_BACKUP_SECONDARY_DIR),
       upload_max_mb: readRow(K_UPLOAD_MAX_MB) || '30',
       print_token_set: !!readRow(K_PRINT_TOKEN),
     };
@@ -107,6 +125,7 @@ export default async function generalSettingsRoutes(fastify) {
       backup_enabled: readRow(K_BACKUP_ENABLED) || 'true',
       backup_interval_hours: readRow(K_BACKUP_INTERVAL) || '24',
       backup_retention_days: readRow(K_BACKUP_RETENTION) || '30',
+      backup_secondary_dir: readRow(K_BACKUP_SECONDARY_DIR),
       upload_max_mb: readRow(K_UPLOAD_MAX_MB) || '30',
       print_token_set: !!readRow(K_PRINT_TOKEN),
     };

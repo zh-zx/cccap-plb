@@ -2,7 +2,7 @@
   "name": "cccap-plb-print-agent",
   "version": "2.0.0",
   "private": true,
-  "description": "BRC Nexus v2 Print Agent - LAN thermal label printer service",
+  "description": "CCCAP-PLB Print Agent - LAN thermal label printer service",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -16,14 +16,14 @@
     "electron-builder": "^24.13.3"
   },
   "build": {
-    "appId": "com.cip.brchelper.printagent",
+    "appId": "com.cccap.plb.printagent",
     "productName": "CCCAP-PLB Print Agent",
     "directories": {
       "output": "dist"
     },
     "win": {
       "target": "nsis",
-      "icon": "../client/public/favicon.svg"
+      "icon": "../client/public/favicon.ico"
     },
     "nsis": {
       "oneClick": false,
