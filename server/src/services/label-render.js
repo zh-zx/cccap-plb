@@ -34,11 +34,17 @@ function fieldOf(item, key) {
 // 文本元素取值：有 bind 时取数据字段；无 bind 时输出静态文字 e.value（如“实验室专用”）
 function textOf(item, e) { return e.bind ? fieldOf(item, e.bind) : (e.value || ''); }
 
-// 沿 storage_node 父链拼出完整库位路径
+// 沿 storage_node 父链拼出完整库位路径（带环保护）
 function nodePath(id) {
   const parts = [];
+  const visited = new Set();
   let cur = id ? get('SELECT * FROM storage_node WHERE id=?', [id]) : null;
-  while (cur) { parts.unshift(cur.name || cur.code); cur = cur.parent_id ? get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]) : null; }
+  let depth = 0;
+  while (cur && !visited.has(cur.id) && ++depth <= 16) {
+    visited.add(cur.id);
+    parts.unshift(cur.name || cur.code);
+    cur = cur.parent_id ? get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]) : null;
+  }
   return parts.join('/');
 }
 

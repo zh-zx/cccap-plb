@@ -4,7 +4,13 @@ import { api, qs } from '../api';
 import { EmptyState, PageHeader, toast } from '../components/ui';
 import { fmtDateTime } from '../time';
 
-const KIND_LABEL: Record<string, string> = { plate: '转平板', tube: '转冻存管' };
+const KIND_LABEL: Record<string, string> = {
+  plate: '转平板',
+  tube: '转冻存管',
+  activate: '活化',
+  discard: '淘汰/丢弃',
+  medium: '转接培养基',
+};
 
 // 操作记录：最近传代事件（谁在何时对哪株做了什么）
 export default function OpLog() {
@@ -22,7 +28,7 @@ export default function OpLog() {
 
   return (
     <div className="fade-up">
-      <PageHeader eyebrow="系统" title="操作记录" subtitle="扫码登记的操作（转平板 / 转冻存管）按时间倒序，操作人自动归属登录用户。" />
+      <PageHeader eyebrow="系统" title="操作记录" subtitle="扫码/批量登记的操作（活化 / 转平板 / 转冻存管 / 淘汰）按时间倒序，操作人自动归属登录用户。" />
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 'var(--sp-4)', flexWrap: 'wrap' }}>
         <input className="input" style={{ width: 220 }} placeholder="按操作人筛选" value={operator}
@@ -39,9 +45,9 @@ export default function OpLog() {
               <tr key={r.id}>
                 <td className="num">{fmtDateTime(r.created_at)}</td>
                 <td className="mono" style={{ fontWeight: 600 }}>{r.isolate_no || '—'}</td>
-                <td><span className={`pill ${r.kind === 'tube' ? 'warn' : 'ok'}`}>{KIND_LABEL[r.kind] || (r.kind || '—')}</span></td>
+                <td><span className={`pill ${r.kind === 'discard' ? 'danger' : r.kind === 'tube' ? 'warn' : 'ok'}`}>{KIND_LABEL[r.kind] || (r.kind || '—')}</span></td>
                 <td>{r.operator || '—'}</td>
-                <td className="num">{r.kind === 'tube' ? (r.return_date || '—') : (r.activation_date || '—')}</td>
+                <td className="num">{r.kind === 'tube' ? (r.return_date || r.activation_date || '—') : (r.activation_date || '—')}</td>
               </tr>
             ))}
             {rows.length === 0 && <tr><td colSpan={5}><EmptyState icon={<ClipboardList size={20} />} title="暂无操作记录" hint="在「扫码登记」页登记后，这里会显示记录" /></td></tr>}

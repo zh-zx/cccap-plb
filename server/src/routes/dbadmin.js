@@ -1,11 +1,12 @@
 import path from 'path';
 import fs from 'fs';
 import multipart from '@fastify/multipart';
-import { backupDb } from '../db/connection.js';
+import { all, backupDb } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { adminOnly } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { stageRestore, restoreStatus, cancelRestore, backupDir } from '../services/restore.js';
+import { isValidISODate } from '../lib/date-normalize.js';
 
 // 恢复上传上限 500MB（单库快照通常远小于此）
 const RESTORE_MAX_BYTES = 500 * 1024 * 1024;
@@ -92,5 +93,78 @@ export default async function dbadminRoutes(fastify) {
     cancelRestore();
     writeAudit({ table: 'db', recordId: 'restore-cancel', action: 'RESTORE_CANCEL', req });
     return { success: true };
+  });
+
+  // 只读数据质量巡检：不修改任何业务数据，快速扫描历史脏日期、越界坐标、空孔/一孔多管、
+  // 非两位国别码、孤立节点、在保菌株无管、样品↔菌株单向断链等问题，供管理员定期核查清理。
+  fastify.get('/api/dbadmin/data-audit', admin, async () => {
+    const badIsolateDates = all("SELECT id, isolate_no, last_activation_date FROM isolate WHERE last_activation_date IS NOT NULL AND last_activation_date != ''")
+      .filter(r => !isValidISODate(r.last_activation_date))
+      .slice(0, 50);
+
+    const invalidGps = all(
+      `SELECT id, sample_no, latitude, longitude FROM fta_sample
+       WHERE (latitude IS NOT NULL AND (latitude < -90 OR latitude > 90))
+          OR (longitude IS NOT NULL AND (longitude < -180 OR longitude > 180))
+          OR (latitude = 0 AND longitude = 0)
+       LIMIT 50`,
+    );
+
+    const nonIso2Country = all(
+      `SELECT id, sample_no, country FROM fta_sample
+       WHERE country IS NOT NULL AND country != '' AND (length(country) != 2 OR country != upper(country))
+       LIMIT 50`,
+    );
+
+    const invalidGenotypeJson = all(
+      `SELECT id, sample_no, genotype_json FROM fta_sample
+       WHERE genotype_json IS NOT NULL AND genotype_json != '' AND NOT json_valid(genotype_json)
+       LIMIT 50`,
+    );
+
+    const slotCollisions = all(
+      `SELECT s.id AS slot_id, s.name AS slot_name, COUNT(*) AS tube_count
+       FROM tube t JOIN storage_node s ON s.id = t.storage_node_id
+       WHERE t.status='在存' AND s.kind='slot'
+       GROUP BY s.id HAVING COUNT(*) > 1
+       LIMIT 50`,
+    );
+
+    const orphanNodes = all(
+      `SELECT id, kind, name, parent_id FROM storage_node
+       WHERE (kind != 'device' AND parent_id IS NULL)
+          OR (parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM storage_node))
+       LIMIT 50`,
+    );
+
+    const activeWithoutTubes = all(
+      `SELECT i.id, i.isolate_no FROM isolate i
+       WHERE (i.status IS NULL OR i.status='在保')
+         AND NOT EXISTS (SELECT 1 FROM tube t WHERE t.isolate_id=i.id AND t.status='在存')
+       ORDER BY i.isolate_no LIMIT 50`,
+    );
+
+    const brokenLinks = all(
+      `SELECT s.id AS sample_id, s.sample_no, s.isolate_id, i.source_sample_id
+       FROM fta_sample s LEFT JOIN isolate i ON i.id = s.isolate_id
+       WHERE s.isolate_id IS NOT NULL AND s.isolate_id != '' AND (i.id IS NULL OR COALESCE(i.source_sample_id,'') != s.id)
+       LIMIT 50`,
+    );
+
+    const checks = [
+      { key: 'bad_isolate_dates', label: '菌株非法活化日期', count: badIsolateDates.length, items: badIsolateDates },
+      { key: 'invalid_gps', label: '样品异常/越界经纬度', count: invalidGps.length, items: invalidGps },
+      { key: 'non_iso2_country', label: '样品非标准2位国家码', count: nonIso2Country.length, items: nonIso2Country },
+      { key: 'invalid_genotype_json', label: '样品损坏的基因型JSON', count: invalidGenotypeJson.length, items: invalidGenotypeJson },
+      { key: 'slot_collisions', label: '同一孔位多支在存冻存管', count: slotCollisions.length, items: slotCollisions },
+      { key: 'orphan_nodes', label: '孤立存储节点', count: orphanNodes.length, items: orphanNodes },
+      { key: 'active_without_tubes', label: '在保菌株无在存冻存管', count: activeWithoutTubes.length, items: activeWithoutTubes },
+      { key: 'broken_sample_isolate_links', label: '样品↔菌株关联不一致', count: brokenLinks.length, items: brokenLinks },
+    ];
+    return {
+      scanned_at: new Date().toISOString(),
+      total_issues: checks.reduce((s, c) => s + c.count, 0),
+      checks,
+    };
   });
 }

@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { get, run } from '../db/connection.js';
+import { normalizeDateValue } from '../lib/date-normalize.js';
 
 // 菌株导入：按「菌株号」新增/更新（upsert）。仅覆盖本次提供且非空的字段，
 // 未提供的列保持原值，避免误清空。返回 'inserted' | 'updated'。
@@ -38,10 +39,16 @@ export function applyIsolateRow(row, mapping) {
   const headers = legacy ? { country: '国别', region: '地区' } : {};
   const partial = {};
   for (const [col, def] of Object.entries(FIELDS)) {
-    let val = String(row[mapping?.[col] || headers[col] || def] ?? '').trim();
+    const raw = row[mapping?.[col] || headers[col] || def];
+    let val = String(raw ?? '').trim();
     if (!val) continue;                                  // 只收非空值
     if (col === 'host') val = mapHost(val);
     else if (col === 'country') val = mapCountry(val);
+    else if (col === 'last_activation_date') {
+      const norm = normalizeDateValue(raw);
+      if (!norm) throw new Error(`最近活化日期格式不合法：${val}`);
+      val = norm;
+    }
     partial[col] = val;
   }
 

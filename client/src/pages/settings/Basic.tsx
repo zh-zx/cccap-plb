@@ -206,10 +206,11 @@ function MapConfigBlock() {
 type GeneralCfg = {
   site_name: string; language: string; backup_enabled: boolean;
   backup_interval_hours: number; backup_retention_days: number;
+  backup_secondary_dir?: string;
   upload_max_mb: number; print_token_set: boolean;
 };
 
-/* 系统参数（服务端共享，仅管理员可写）：系统名称 / 界面语言 / 备份开关·间隔·保留 / 上传上限 / 打印代理令牌。
+/* 系统参数（服务端共享，仅管理员可写）：系统名称 / 界面语言 / 备份开关·间隔·保留·异地目录 / 上传上限 / 打印代理令牌。
    生效时机：备份与打印令牌实时生效；上传上限需重启服务器（multipart 于启动时注册）。 */
 function SystemParamsBlock() {
   const [siteName, setSiteName] = useState('');
@@ -217,6 +218,7 @@ function SystemParamsBlock() {
   const [backupEnabled, setBackupEnabled] = useState(true);
   const [backupInterval, setBackupInterval] = useState(24);
   const [backupRetention, setBackupRetention] = useState(30);
+  const [backupSecondaryDir, setBackupSecondaryDir] = useState('');
   const [uploadMaxMb, setUploadMaxMb] = useState(30);
   const [printToken, setPrintToken] = useState('');
   const [clearToken, setClearToken] = useState(false);
@@ -231,6 +233,7 @@ function SystemParamsBlock() {
       setBackupEnabled(!!r.backup_enabled);
       setBackupInterval(r.backup_interval_hours || 24);
       setBackupRetention(r.backup_retention_days || 30);
+      setBackupSecondaryDir(r.backup_secondary_dir || '');
       setUploadMaxMb(r.upload_max_mb || 30);
       setTokenSet(!!r.print_token_set);
     } catch { /* 读取失败保留默认值 */ }
@@ -249,6 +252,7 @@ function SystemParamsBlock() {
           backup_enabled: backupEnabled,
           backup_interval_hours: backupInterval,
           backup_retention_days: backupRetention,
+          backup_secondary_dir: backupSecondaryDir.trim(),
           upload_max_mb: uploadMaxMb,
           print_agent_token: printToken,
           ...(clearToken ? { clear_print_token: true } : {}),
@@ -307,6 +311,15 @@ function SystemParamsBlock() {
           <input className="input" type="number" min={1} value={uploadMaxMb}
             onChange={e => setUploadMaxMb(Math.max(1, Math.floor(Number(e.target.value) || 1)))} />
         </div>
+      </div>
+
+      <div className="field">
+        <span className="label">异地 / 网盘同步备份目录（可选）</span>
+        <input className="input mono" value={backupSecondaryDir} onChange={e => setBackupSecondaryDir(e.target.value)}
+          placeholder="如 D:\OneDrive\CCCAP-Backups 或 \\NAS\lab-backup（留空则仅本地备份）" maxLength={300} autoComplete="off" />
+        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+          每次自动或手动备份校验完整性后，会额外镜像一份到该目录并按相同天数清理；目录临时离线时不影响本地主备份。
+        </span>
       </div>
 
       <div className="field">
@@ -552,6 +565,9 @@ export default function Basic() {
         </div>
       </Section>
 
+      {/* 数据质量巡检（只读扫描历史脏数据） */}
+      <DataAuditSection />
+
       {/* 界面主题 */}
       <Section eyebrow="外观" title="界面主题">
         <ThemeRow />
@@ -574,9 +590,84 @@ export default function Basic() {
       <Section eyebrow="打印" title="打印代理令牌">
         <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
           打印代理（print-agent）用令牌 <span className="mono">print.agent_token</span> 经 WebSocket 连回本系统。
-          令牌已并入上方「<b>系统参数</b>」卡片统一读写；未设置时代理通道为无鉴权（仅建议内网使用）。
+          令牌已并入上方「<b>系统参数</b>」卡片统一读写；未设置时服务端将拒绝打印代理接入（fail-closed），请配置强随机令牌。
         </div>
       </Section>
     </div>
+  );
+}
+
+type AuditCheck = { key: string; label: string; count: number; items: any[] };
+type AuditReport = { scanned_at: string; total_issues: number; checks: AuditCheck[] };
+
+function DataAuditSection() {
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<AuditReport | null>(null);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+
+  async function runAudit() {
+    setBusy(true);
+    try {
+      const r = await api<AuditReport>('/api/dbadmin/data-audit');
+      setReport(r);
+      toast(r.total_issues === 0 ? '巡检通过：未发现异常数据' : `巡检完成：发现 ${r.total_issues} 项待核查数据`, r.total_issues === 0 ? 'ok' : 'warn');
+    } catch (e) {
+      toast((e as Error).message || '数据巡检失败', 'danger');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Section
+      eyebrow="质控"
+      title="数据质量巡检"
+      actions={
+        <button className="btn btn-primary btn-sm" disabled={busy} onClick={runAudit}>
+          <RefreshCw size={14} /> {busy ? '扫描中…' : '立即扫描'}
+        </button>
+      }
+    >
+      <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7, marginBottom: report ? 'var(--sp-4)' : 0 }}>
+        只读扫描数据库中的历史遗留问题（非法日期、越界经纬度、非 ISO-2 国家码、损坏基因型 JSON、同孔位多管冲突、孤立库位、在保无冻存管、样品↔菌株关联不一致），不会修改任何业务数据。
+      </div>
+      {report && (
+        <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 'var(--fs-sm)' }}>
+            <span className={`pill ${report.total_issues === 0 ? 'ok' : 'warn'}`}>
+              {report.total_issues === 0 ? '全部正常（0 项）' : `共发现 ${report.total_issues} 项（单项最多展示前 50 条）`}
+            </span>
+            <span className="muted">扫描时间：{fmtTime(Date.parse(report.scanned_at))}</span>
+          </div>
+          <table className="table">
+            <thead><tr><th>巡检项</th><th className="num">异常数</th><th className="ta-r">明细</th></tr></thead>
+            <tbody>
+              {report.checks.map(c => (
+                <tr key={c.key}>
+                  <td>{c.label}</td>
+                  <td className="num"><span className={`pill ${c.count > 0 ? 'warn' : 'ok'}`}>{c.count}</span></td>
+                  <td className="ta-r">
+                    {c.count > 0 ? (
+                      <button className="btn btn-ghost btn-sm" onClick={() => setOpenKey(openKey === c.key ? null : c.key)}>
+                        {openKey === c.key ? '收起' : '查看'}
+                      </button>
+                    ) : <span className="muted">—</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {openKey && (() => {
+            const cur = report.checks.find(x => x.key === openKey);
+            if (!cur || !cur.items.length) return null;
+            return (
+              <pre className="card card-pad mono" style={{ margin: 0, maxHeight: 240, overflow: 'auto', fontSize: 'var(--fs-xs)', whiteSpace: 'pre-wrap' }}>
+                {JSON.stringify(cur.items, null, 2)}
+              </pre>
+            );
+          })()}
+        </div>
+      )}
+    </Section>
   );
 }

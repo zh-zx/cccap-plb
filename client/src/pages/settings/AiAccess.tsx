@@ -13,7 +13,7 @@ type Token = {
   expires_at: string | null; last_used_at: string | null; use_count: number; created_at: string;
 };
 type AuditRow = {
-  id: string; action: string; record_id: string | null; username: string | null;
+  id: string; table_name?: string; action: string; record_id: string | null; username: string | null;
   user_id: string | null; timestamp: string; before_json: string | null; after_json: string | null;
 };
 
@@ -93,7 +93,7 @@ export default function AiAccess() {
 
   const loadAudit = useCallback(async () => {
     setLoadingAudit(true);
-    try { const r = await api('/api/audit?table=ai_invoke&limit=50'); setAudit(r.rows || []); }
+    try { const r = await api('/api/audit?table=ai_invoke,mcp&limit=50'); setAudit(r.rows || []); }
     catch (e) { toast((e as Error).message || '加载审计失败', 'danger'); }
     finally { setLoadingAudit(false); }
   }, []);
@@ -226,7 +226,10 @@ export default function AiAccess() {
                   <tr key={r.id}>
                     <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{r.timestamp || '—'}</td>
                     <td>{a?.name || r.username || <span className="muted">—</span>}</td>
-                    <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{a?.tool || '—'}</td>
+                    <td className="mono" style={{ fontSize: 'var(--fs-sm)' }}>
+                      <span className="pill" style={{ marginRight: 6, fontSize: 'var(--fs-xs)' }}>{r.table_name === 'mcp' ? 'MCP' : 'HTTP'}</span>
+                      {a?.tool || '—'}
+                    </td>
                     <td className="ta-r">
                       <span className={`pill ${ok ? 'ok' : 'danger'}`}>{ok ? '成功' : '拒绝'}</span>
                     </td>

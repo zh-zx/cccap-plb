@@ -5,6 +5,8 @@ import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { normalizeSequence, calcTm, calcMW } from '../services/primer.js';
 
+import { clampLimit, clampOffset } from '../lib/pagination.js';
+
 // 引物库（B 阶段）：单体 /api/primers 与引物对 /api/primer-pairs 的 CRUD。
 // 读=登录、写=canEdit，写操作进审计。序列存库前大写归一；MW/Tm 未显式提供时按序列自动算，
 // 显式带值视为手改覆盖直接存（显式传空 = 清除手改、回到自动算值）。
@@ -12,7 +14,11 @@ const PRIMER_COLS = ['name', 'sequence', 'mod_5p', 'mod_3p', 'purity', 'form', '
   'conc', 'conc_unit', 'remaining', 'remaining_unit', 'low_threshold', 'tubes_remaining', 'location', 'supplier', 'order_no', 'order_date', 'note'];
 const NUMERIC_COLS = new Set(['scale_nmol', 'od260', 'mw', 'tm', 'conc', 'remaining', 'low_threshold', 'tubes_remaining']);
 
-const numOrNull = (v) => (v === null || v === undefined || v === '' ? null : +v);
+const numOrNull = (v) => {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
 // 预期产物大小可填范围（如 450-500），按文本原样存；空串归 null
 const strOrNull = (v) => { const s = String(v ?? '').trim(); return s === '' ? null : s; };
 const sendSeqError = (reply, e) => reply.status(e.statusCode || 400).send({ error: e.message });
@@ -29,7 +35,7 @@ function validatePairIds(reply, forwardId, reverseId) {
 export default async function primerRoutes(fastify) {
   // ---- 引物单体 ----
   fastify.get('/api/primers', { preHandler: [authMiddleware] }, async (req) => {
-    const { q, low } = req.query || {};
+    const { q, low, limit, offset } = req.query || {};
     const cond = [], params = [];
     if (q) {
       cond.push('(name LIKE ? OR sequence LIKE ? OR location LIKE ? OR supplier LIKE ? OR note LIKE ?)');
@@ -38,9 +44,12 @@ export default async function primerRoutes(fastify) {
     }
     if (low) cond.push('remaining IS NOT NULL AND low_threshold IS NOT NULL AND remaining < low_threshold');
     const where = cond.length ? 'WHERE ' + cond.join(' AND ') : '';
+    const total = get(`SELECT COUNT(*) c FROM primer ${where}`, params).c;
+    const lim = limit !== undefined ? clampLimit(limit, 100, 1000) : 1000;
+    const off = offset !== undefined ? clampOffset(offset) : 0;
     return {
-      total: get(`SELECT COUNT(*) c FROM primer ${where}`, params).c,
-      rows: all(`SELECT * FROM primer ${where} ORDER BY created_at DESC`, params),
+      total,
+      rows: all(`SELECT * FROM primer ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`, [...params, lim, off]),
     };
   });
 
@@ -106,14 +115,14 @@ export default async function primerRoutes(fastify) {
   });
 
   // ---- 引物对 ----
-  const PAIR_JOIN = `SELECT pp.*, f.name AS forward_name, f.mod_5p AS forward_mod, f.tm AS forward_tm, f.sequence AS forward_sequence,
-      r.name AS reverse_name, r.mod_3p AS reverse_mod, r.tm AS reverse_tm, r.sequence AS reverse_sequence
+  const PAIR_JOIN = `SELECT pp.*, f.name AS forward_name, f.mod_5p AS forward_mod, f.mod_3p AS forward_mod_3p, f.tm AS forward_tm, f.sequence AS forward_sequence,
+      r.name AS reverse_name, r.mod_3p AS reverse_mod, r.mod_5p AS reverse_mod_5p, r.tm AS reverse_tm, r.sequence AS reverse_sequence
     FROM primer_pair pp
     LEFT JOIN primer f ON f.id = pp.forward_id
     LEFT JOIN primer r ON r.id = pp.reverse_id`;
 
   fastify.get('/api/primer-pairs', { preHandler: [authMiddleware] }, async (req) => {
-    const { q } = req.query || {};
+    const { q, limit, offset } = req.query || {};
     const cond = [], params = [];
     if (q) {
       cond.push('(pp.name LIKE ? OR pp.target LIKE ? OR pp.marker LIKE ?)');
@@ -121,9 +130,12 @@ export default async function primerRoutes(fastify) {
       params.push(like, like, like);
     }
     const where = cond.length ? 'WHERE ' + cond.join(' AND ') : '';
+    const total = get(`SELECT COUNT(*) c FROM primer_pair pp ${where}`, params).c;
+    const lim = limit !== undefined ? clampLimit(limit, 100, 1000) : 1000;
+    const off = offset !== undefined ? clampOffset(offset) : 0;
     return {
-      total: get(`SELECT COUNT(*) c FROM primer_pair pp ${where}`, params).c,
-      rows: all(`${PAIR_JOIN} ${where} ORDER BY pp.created_at DESC`, params),
+      total,
+      rows: all(`${PAIR_JOIN} ${where} ORDER BY pp.created_at DESC LIMIT ? OFFSET ?`, [...params, lim, off]),
     };
   });
 

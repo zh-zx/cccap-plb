@@ -275,6 +275,21 @@ export function runMigrations() {
   try { db.exec('ALTER TABLE user ADD COLUMN token_version INTEGER DEFAULT 0'); } catch (e) { /* 已存在 */ }
   // 打印任务份数持久化：离线补发（redispatch）复用原始 copies，避免丢份数。
   try { db.exec('ALTER TABLE print_job ADD COLUMN copies INTEGER DEFAULT 1'); } catch (e) { /* 已存在 */ }
+  // 菌株生命周期状态：在保（默认）/ 污染淘汰 / 失活 / 移出（幂等补列，存量全归「在保」）
+  try { db.exec("ALTER TABLE isolate ADD COLUMN status TEXT DEFAULT '在保'"); } catch (e) { /* 已存在 */ }
+  run("UPDATE isolate SET status='在保' WHERE status IS NULL");
+  // 高频查询与统计索引（幂等，存量库零破坏）
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_storage_parent ON storage_node(parent_id);
+    CREATE INDEX IF NOT EXISTS idx_storage_kind_domain ON storage_node(kind, domain);
+    CREATE INDEX IF NOT EXISTS idx_tube_slot_status ON tube(storage_node_id, status);
+    CREATE INDEX IF NOT EXISTS idx_sample_dna_loc ON fta_sample(dna_location_node_id);
+    CREATE INDEX IF NOT EXISTS idx_card_return ON fta_card(return_id);
+    CREATE INDEX IF NOT EXISTS idx_card_storage ON fta_card(storage_node_id);
+    CREATE INDEX IF NOT EXISTS idx_subculture_iso_kind_date ON subculture_event(isolate_id, kind, activation_date);
+    CREATE INDEX IF NOT EXISTS idx_inspection_iso_date ON inspection(isolate_id, inspect_date, created_at);
+    CREATE INDEX IF NOT EXISTS idx_sysmsg_dedup ON sys_message(type, ref_table, ref_id, created_at);
+  `);
   cleanTrailingWs(); // 脏编号清洗必须在计数器播种之前（播种按清洗后的值解析）
   seedCounters();
   seedLabelPresets();
@@ -369,7 +384,7 @@ function seedStatus() {
     run('INSERT OR IGNORE INTO code_value (id, group_code, code, title_zh, title_en, sort_order) VALUES (?,?,?,?,?,?)',
       [crypto.randomUUID(), g, code, zh, '', order]);
   ['未开始','进行中','完成','失败'].forEach((s, i) => ins('stage_status', s, s, i));
-  ['未结果','成功','Failed','存疑'].forEach((s, i) => ins('result_status', s, s, i));
+  ['未结果','成功','Failed','存疑','对照'].forEach((s, i) => ins('result_status', s, s, i));
   ['成功','未成功'].forEach((s,i)=>ins('subculture_result', s, s, i));
   ['在存','耗完','移出'].forEach((s,i)=>ins('tube_status', s, s, i));
 }

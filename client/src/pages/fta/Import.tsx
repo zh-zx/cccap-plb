@@ -4,6 +4,18 @@ import { FileSpreadsheet } from 'lucide-react';
 import { api } from '../../api';
 import { EmptyState } from '../../components/ui';
 
+function ColSelect({ label, value, headers, onChange }: { label: string; value: string; headers: string[]; onChange: (v: string) => void }) {
+  return (
+    <div className="field" style={{ minWidth: 180 }}>
+      <span className="label">{label}</span>
+      <select className="select" value={value} onChange={e => onChange(e.target.value)}>
+        <option value="">选择列…</option>
+        {headers.map(h => <option key={h} value={h}>{h}</option>)}
+      </select>
+    </div>
+  );
+}
+
 export default function Import() {
   const [fileName, setFileName] = useState('');
   const [headers, setHeaders] = useState<string[]>([]);
@@ -33,16 +45,6 @@ export default function Import() {
     finally { setBusy(false); }
   }
 
-  const Sel = ({ k, label }: { k: string; label: string }) => (
-    <div className="field" style={{ minWidth: 180 }}>
-      <span className="label">{label}</span>
-      <select className="select" value={map[k]} onChange={e => setMap((m: any) => ({ ...m, [k]: e.target.value }))}>
-        <option value="">选择列…</option>
-        {headers.map(h => <option key={h} value={h}>{h}</option>)}
-      </select>
-    </div>
-  );
-
   return (
     <div style={{ maxWidth: 720 }}>
       <p className="muted" style={{ marginTop: 0 }}>用 Excel 按“样品编号”批量回填基因型/结果状态与测序日期（可跨年多次导入）。样本未改动的列不会被清空。</p>
@@ -57,9 +59,9 @@ export default function Import() {
         <div className="card card-pad" style={{ marginBottom: 'var(--sp-4)' }}>
           <div className="label" style={{ marginBottom: 12 }}>② 列映射</div>
           <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
-            <Sel k="key" label="样品编号列（必填）" />
-            <Sel k="genotype" label="基因型列（多值用逗号/分号）" />
-            <Sel k="date" label="测序日期列（可空）" />
+            <ColSelect label="样品编号列（必填）" value={map.key} headers={headers} onChange={v => setMap((m: any) => ({ ...m, key: v }))} />
+            <ColSelect label="基因型列（多值用逗号/分号）" value={map.genotype} headers={headers} onChange={v => setMap((m: any) => ({ ...m, genotype: v }))} />
+            <ColSelect label="测序日期列（可空）" value={map.date} headers={headers} onChange={v => setMap((m: any) => ({ ...m, date: v }))} />
           </div>
           <div style={{ marginTop: 'var(--sp-5)' }}>
             <button className="btn btn-primary" disabled={busy || !map.key} onClick={submit}>{busy ? '导入中…' : '开始导入'}</button>

@@ -17,9 +17,11 @@ const KNOWN_KEY_HINT: Record<string, string> = {
   'plate.check': '转板后须检查',
   'activate.to_tube': '活化后须转管',
   'tube.ln2': '液氮管周期',
+  'primer.low': '引物低量提醒（状态开关型，不按天数）',
 };
+const isToggleRule = (key: string, days?: number) => key === 'primer.low' || days === 0;
 
-type Draft = { id?: string; key: string; label_zh: string; days: string; ref: string; enabled: boolean };
+type Draft = { id?: string; key: string; label_zh: string; days: string; ref: string; enabled: boolean; toggleOnly?: boolean };
 
 const EMPTY_DRAFT: Draft = { key: '', label_zh: '', days: '30', ref: '', enabled: true };
 
@@ -43,9 +45,10 @@ export default function Thresholds() {
   async function save() {
     if (!draft) return;
     const key = draft.key.trim();
-    const days = Math.floor(Number(draft.days));
+    const toggleOnly = !!draft.toggleOnly || key === 'primer.low';
+    const days = toggleOnly ? 0 : Math.floor(Number(draft.days));
     if (!draft.id && !key) { toast('请填写规则 key', 'danger'); return; }
-    if (!Number.isFinite(days) || days <= 0) { toast('周期（天）必须为正整数', 'danger'); return; }
+    if (!toggleOnly && (!Number.isFinite(days) || days <= 0)) { toast('周期（天）必须为正整数', 'danger'); return; }
     setSaving(true);
     try {
       if (draft.id) {
@@ -82,7 +85,7 @@ export default function Thresholds() {
       actions={<button className="btn btn-primary btn-sm" onClick={() => setDraft({ ...EMPTY_DRAFT })}><Plus size={15} /> 新增规则</button>}
     >
       <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7, marginBottom: 'var(--sp-4)' }}>
-        每条规则为一个「周期（天）」阈值。菌株到期或超期时，系统会向 <b>操作员与管理员</b> 发送消息（见「消息中心」）。
+        每条规则为一个「周期（天）」阈值（或状态开关型规则，如引物低量）。到期或超期时，系统会向 <b>操作员与管理员</b> 发送消息（见「消息中心」）。
         可编辑既有规则的周期 / 名称 / 启用，或新增任意 key 的规则。
       </div>
 
@@ -110,11 +113,11 @@ export default function Thresholds() {
                   {KNOWN_KEY_HINT[r.key] && <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{KNOWN_KEY_HINT[r.key]}</div>}
                 </td>
                 <td>{r.label_zh || r.key}</td>
-                <td className="num">{r.days}</td>
+                <td className="num">{isToggleRule(r.key, r.days) ? <span className="muted">开关型</span> : r.days}</td>
                 <td className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{r.ref || '—'}</td>
                 <td>{r.enabled ? <span className="pill ok">启用</span> : <span className="pill">停用</span>}</td>
                 <td className="ta-r">
-                  <button className="btn btn-ghost btn-sm" onClick={() => setDraft({ id: r.id, key: r.key, label_zh: r.label_zh || '', days: String(r.days), ref: r.ref || '', enabled: !!r.enabled })}>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setDraft({ id: r.id, key: r.key, label_zh: r.label_zh || '', days: String(r.days), ref: r.ref || '', enabled: !!r.enabled, toggleOnly: isToggleRule(r.key, r.days) })}>
                     <Pencil size={13} /> 编辑
                   </button>
                   <button className="btn btn-ghost btn-sm" onClick={() => del(r)}><Trash2 size={13} /> 删除</button>
@@ -148,12 +151,14 @@ export default function Thresholds() {
               <input className="input" value={draft.label_zh} onChange={e => setDraft({ ...draft, label_zh: e.target.value })}
                 placeholder="如 水介质冻存管周期（留空用 key）" maxLength={100} autoComplete="off" />
             </div>
-            <div className="field">
-              <span className="label">周期（天）</span>
-              <input className="input" type="number" min={1} value={draft.days}
-                onChange={e => setDraft({ ...draft, days: e.target.value })} />
-              <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>必须为正整数；到期/超期即触发提醒。</span>
-            </div>
+            {!(draft.toggleOnly || draft.key.trim() === 'primer.low') && (
+              <div className="field">
+                <span className="label">周期（天）</span>
+                <input className="input" type="number" min={1} value={draft.days}
+                  onChange={e => setDraft({ ...draft, days: e.target.value })} />
+                <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>必须为正整数；到期/超期即触发提醒。</span>
+              </div>
+            )}
             <div className="field">
               <span className="label">参考（ref，可选）</span>
               <input className="input" value={draft.ref} onChange={e => setDraft({ ...draft, ref: e.target.value })}

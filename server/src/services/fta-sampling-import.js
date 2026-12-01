@@ -115,22 +115,37 @@ export function detectIdentity(rows, sampleIndex, cardIndex) {
   return { kind: 'none', columns_seen: cols.size, candidates };
 }
 
-// Country → 字典 country 组 code：先精确比对；3 位字母取前 2 位再比（BTN→BT、THA→TH）；
+// 标准 ISO 3166-1 alpha-3 → alpha-2 显式映射表（绝不盲切前两位，避免 IRQ 误映成 IR、CHN 误映成 CH 等事故）
+const ISO3_TO_ISO2 = {
+  CHN: 'CN', JPN: 'JP', KOR: 'KR', VNM: 'VN', BGD: 'BD', PAK: 'PK', KAZ: 'KZ', KGZ: 'KG',
+  PHL: 'PH', NPL: 'NP', BTN: 'BT', LAO: 'LA', THA: 'TH', IDN: 'ID', GEO: 'GE', IND: 'IN',
+  UZB: 'UZ', TWN: 'TW', MYS: 'MY', IRN: 'IR', IRQ: 'IQ', MMR: 'MM', KHM: 'KH', LKA: 'LK',
+  MNG: 'MN', AFG: 'AF', TJK: 'TJ', TKM: 'TM', AZE: 'AZ', ARM: 'AM', TUR: 'TR', SGP: 'SG',
+  PER: 'PE', ECU: 'EC', COL: 'CO', BOL: 'BO', MEX: 'MX', USA: 'US', CAN: 'CA', BRA: 'BR',
+  ARG: 'AR', CHL: 'CL', GBR: 'GB', DEU: 'DE', FRA: 'FR', NLD: 'NL', RUS: 'RU', POL: 'PL',
+  SWE: 'SE', NOR: 'NO', DNK: 'DK', IRL: 'IE', BEL: 'BE', CHE: 'CH', AUT: 'AT', ITA: 'IT',
+  ESP: 'ES', PRT: 'PT', UKR: 'UA', BLR: 'BY', FIN: 'FI', CZE: 'CZ', HUN: 'HU', ROU: 'RO',
+  ETH: 'ET', KEN: 'KE', UGA: 'UG', RWA: 'RW', TZA: 'TZ', ZAF: 'ZA', EGY: 'EG', MAR: 'MA',
+  AUS: 'AU', NZL: 'NZ', ISR: 'IL', JOR: 'JO', SAU: 'SA', SYR: 'SY', YEM: 'YE',
+};
+
+// Country → 字典 country 组 code：先精确比对；再查标准 ISO3→ISO2 映射表；
 // 映射发生时记入 countryMap 报告；无法归一时保留原值并在 countryUnknown 列出
 function normalizeCountry(raw, dictCodes, countryMap, countryUnknown) {
   const s = String(raw ?? '').trim();
   if (!s) return null;
   const up = s.toUpperCase();
   if (dictCodes.has(up)) return up;
-  if (up.length === 3 && dictCodes.has(up.slice(0, 2))) {
-    if (!countryMap[up]) countryMap[up] = up.slice(0, 2);
-    return up.slice(0, 2);
+  const mapped = up.length === 3 ? ISO3_TO_ISO2[up] : null;
+  if (mapped && dictCodes.has(mapped)) {
+    if (!countryMap[up]) countryMap[up] = mapped;
+    return mapped;
   }
   if (!countryUnknown.includes(s) && countryUnknown.length < 20) countryUnknown.push(s);
   return s;
 }
 
-// 行 → 主列增量（partial，仅非空；经纬度非法不入列）+ 整行 21 列原值存档对象（sampling，含前置处理加的列）
+// 行 → 主列增量（partial，仅非空；经纬度非法或越界不入列）+ 整行 21 列原值存档对象（sampling，含前置处理加的列）
 function mapRow(cells, dictCodes, countryMap, countryUnknown) {
   const partial = {};
   const str = (k) => (cells[k] === undefined ? '' : String(cells[k]).trim());
@@ -141,9 +156,12 @@ function mapRow(cells, dictCodes, countryMap, countryUnknown) {
   const cultivar = str('Cultivar'); if (cultivar) partial.variety = cultivar;
   const collector = str('Collector'); if (collector) partial.sampler = collector;
   const loc = str('Location'); if (loc) partial.nearby_town = loc;
-  for (const [k, col] of [['Latitude', 'latitude'], ['Longitude', 'longitude']]) {
+  for (const [k, col, min, max] of [['Latitude', 'latitude', -90, 90], ['Longitude', 'longitude', -180, 180]]) {
     const s = str(k); if (s === '') continue;
-    if (/^-?\d+(\.\d+)?$/.test(s)) partial[col] = Number(s); // 非法留空（不写入）
+    if (/^-?\d+(\.\d+)?$/.test(s)) {
+      const n = Number(s);
+      if (Number.isFinite(n) && n >= min && n <= max) partial[col] = n; // 越界/非法留空（不写入主列，原值仍在 sampling_json）
+    }
   }
   const cc = normalizeCountry(cells['Country'], dictCodes, countryMap, countryUnknown);
   if (cc) partial.country = cc;

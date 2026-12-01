@@ -3,7 +3,7 @@ import { all, get, run, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { adminOnly, canEdit, canPutBackBox } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
-import { computeDue, cycleMonths } from '../services/isolate.js';
+import { computeIsolateDue } from '../services/isolate.js';
 import { ftaBySlot } from '../services/fta-dna.js';
 const uuid = () => crypto.randomUUID();
 function safeMeta(s){ try { return JSON.parse(s) || {}; } catch { return {}; } }
@@ -11,6 +11,8 @@ function safeMeta(s){ try { return JSON.parse(s) || {}; } catch { return {}; } }
 // 存储树分域：'isolate'=菌域（默认），'fta_dna'=FTA DNA 域，互不混用。
 // 子节点强制继承上级 domain；domain 一经建好不可直接改（PATCH 白名单不含 domain），建错删了重建。
 const DOMAINS = ['isolate', 'fta_dna'];
+const KINDS = ['device', 'level', 'box', 'slot'];
+const MAX_TREE_DEPTH = 16;
 
 // 幂等补齐冻存盒孔位：按 rows×cols 生成 A1.. 名称；已存在的名字跳过；不删除任何孔位（含带管的）。
 // 新生成的孔位继承盒的 domain（存量盒 domain 为 NULL 时按菌域处理）。
@@ -27,11 +29,15 @@ function ensureSlots(boxId, rows, cols) {
   }
   return n;
 }
-// 判断 candidate 是否为 root 的后代（沿 parent 向上回溯）。
+// 判断 candidate 是否为 root 的后代（沿 parent 向上回溯，带环保护防止损坏树造成死循环）。
 function isDescendant(root, candidate) {
+  const visited = new Set([candidate]);
   let cur = get('SELECT parent_id FROM storage_node WHERE id=?', [candidate]);
-  while (cur && cur.parent_id) {
+  let depth = 0;
+  while (cur && cur.parent_id && ++depth <= MAX_TREE_DEPTH) {
     if (cur.parent_id === root) return true;
+    if (visited.has(cur.parent_id)) break;
+    visited.add(cur.parent_id);
     cur = get('SELECT parent_id FROM storage_node WHERE id=?', [cur.parent_id]);
   }
   return false;
@@ -57,15 +63,16 @@ function tileCounts(node) {
 }
 
 export default async function locationsRoutes(fastify) {
-  // 树/列表：?domain= 只认白名单值（isolate/fta_dna），其余忽略=全部（兼容所有现有调用）。
+  // 树/列表：?domain= 只认白名单值（isolate/fta_dna）；?kind= 支持逗号分隔白名单（如 device,level）避免被 500 孔位挤掉设备/层。
   // operator 角色严格隔离在 isolate（菌域），禁止访问 fta_dna 域节点。
   fastify.get('/api/locations', { preHandler: [authMiddleware] }, async (req, reply) => {
-    const { parent, root, domain } = req.query;
+    const { parent, root, domain, kind } = req.query;
     const isOp = req.user.role === 'operator';
     if (isOp && domain === 'fta_dna') {
       return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
     }
     const dom = isOp ? 'isolate' : (DOMAINS.includes(domain) ? domain : null);
+    const kinds = kind ? String(kind).split(',').map(s => s.trim()).filter(s => KINDS.includes(s)) : [];
     if (root) {
       const params = [];
       let sql = 'SELECT * FROM storage_node WHERE parent_id IS NULL';
@@ -81,10 +88,11 @@ export default async function locationsRoutes(fastify) {
       }
       return { rows: all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY name', [parent]) };
     }
-    const params = [];
-    let sql = 'SELECT * FROM storage_node';
-    if (dom) { sql += ' WHERE domain=?'; params.push(dom); }
-    return { rows: all(sql + ' ORDER BY name LIMIT 500', params) };
+    const conds = [], params = [];
+    if (dom) { conds.push('domain=?'); params.push(dom); }
+    if (kinds.length) { conds.push(`kind IN (${kinds.map(() => '?').join(',')})`); params.push(...kinds); }
+    const where = conds.length ? ' WHERE ' + conds.join(' AND ') : '';
+    return { rows: all(`SELECT * FROM storage_node${where} ORDER BY kind, name LIMIT 500`, params) };
   });
   fastify.get('/api/locations/:id/path', { preHandler: [authMiddleware] }, async (req, reply) => {
     let cur = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
@@ -92,7 +100,13 @@ export default async function locationsRoutes(fastify) {
       return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
     }
     const parts = [];
-    while (cur) { parts.unshift(cur.name || cur.code); cur = cur.parent_id ? get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]) : null; }
+    const visited = new Set();
+    let depth = 0;
+    while (cur && !visited.has(cur.id) && ++depth <= MAX_TREE_DEPTH) {
+      visited.add(cur.id);
+      parts.unshift(cur.name || cur.code);
+      cur = cur.parent_id ? get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]) : null;
+    }
     return { path: parts.join(' / ') };
   });
   // 顶层设备（根）作为瓦片；?domain= 过滤（节点内子接口 /:id/grid、/:id/path 不需要 domain——节点本身已定位）
@@ -119,16 +133,35 @@ export default async function locationsRoutes(fastify) {
     }
     if (node.kind === 'box') {
       const slots = all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY name', [node.id]);
+      const slotIds = slots.map(s => s.id);
       // F5：FTA DNA 占用（管占用优先保持原样，DNA 只在没有管的孔上作为占用者返回；operator 绝不暴露 FTA 样品信息）
-      const ftaMap = isOp ? new Map() : ftaBySlot(slots.map(s => s.id));
+      const ftaMap = isOp ? new Map() : ftaBySlot(slotIds);
+      // 批量查询全盒在存冻存管 + 菌株 + 未解决巡检（3 次 SQL 替代 3×96 次 N+1 查询）
+      const tubeBySlot = new Map();
+      const isoById = new Map();
+      const openInspSet = new Set();
+      if (slotIds.length) {
+        const ph = slotIds.map(() => '?').join(',');
+        const tubes = all(`SELECT * FROM tube WHERE storage_node_id IN (${ph}) AND status='在存' ORDER BY filled_date DESC, created_at DESC`, slotIds);
+        for (const t of tubes) if (!tubeBySlot.has(t.storage_node_id)) tubeBySlot.set(t.storage_node_id, t);
+        const isoIds = [...new Set([...tubeBySlot.values()].map(t => t.isolate_id).filter(Boolean))];
+        if (isoIds.length) {
+          const iph = isoIds.map(() => '?').join(',');
+          for (const iso of all(`SELECT id,isolate_no,country,last_activation_date,status FROM isolate WHERE id IN (${iph})`, isoIds)) {
+            isoById.set(iso.id, iso);
+          }
+          for (const row of all(`SELECT DISTINCT isolate_id FROM inspection WHERE isolate_id IN (${iph}) AND status='open'`, isoIds)) {
+            openInspSet.add(row.isolate_id);
+          }
+        }
+      }
       const cells = slots.map(s => {
-        const tube = get("SELECT * FROM tube WHERE storage_node_id=? AND status='在存' ORDER BY filled_date DESC LIMIT 1", [s.id]);
+        const tube = tubeBySlot.get(s.id) || null;
         let occ = null;
         if (tube) {
-          const iso = get('SELECT id,isolate_no,country,last_activation_date FROM isolate WHERE id=?', [tube.isolate_id]);
-          const due = iso ? computeDue(iso.last_activation_date, cycleMonths(tube.medium)) : null;
-          // 异常：该菌株是否有未解决的巡检（open）。实验室规模下每孔一次 EXISTS 足够。
-          const abnormal = iso ? !!get("SELECT 1 FROM inspection WHERE isolate_id=? AND status='open' LIMIT 1", [iso.id]) : false;
+          const iso = isoById.get(tube.isolate_id) || null;
+          const due = iso ? computeIsolateDue(iso.last_activation_date, tube.medium) : null;
+          const abnormal = iso ? openInspSet.has(iso.id) : false;
           occ = { tubeId: tube.id, medium: tube.medium, isolateId: iso?.id || null, isolate_no: iso?.isolate_no || null, country: iso?.country || null, overdue: due?.overdue || false, due_soon: due?.due_soon || false, abnormal };
         } else {
           const fta = ftaMap.get(s.id) || null;
@@ -148,7 +181,8 @@ export default async function locationsRoutes(fastify) {
     return { node: { id: node.id, name: node.name, kind: node.kind, domain: node.domain }, view: 'tiles', childKind, tiles };
   });
   fastify.post('/api/locations', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
-    const d = req.body; const id = uuid(); const kind = d.kind || 'device';
+    const d = req.body || {}; const id = uuid(); const kind = d.kind || 'device';
+    if (!KINDS.includes(kind)) return reply.status(400).send({ error: '节点类型只能是 device / level / box / slot' });
     // 分域：白名单校验；未传默认 isolate；有 parent 时强制继承 parent 的 domain（显式传不同值 → 400）
     const requestedDomain = d.domain == null || String(d.domain).trim() === '' ? null : String(d.domain).trim();
     if (requestedDomain && !DOMAINS.includes(requestedDomain)) return reply.status(400).send({ error: '归属域只能是 isolate（菌域）或 fta_dna（FTA DNA 域）' });
@@ -200,6 +234,7 @@ export default async function locationsRoutes(fastify) {
         if (node.kind !== 'device') return reply.status(400).send({ error: '只有设备可以是顶层位置，其余位置必须挂在设备/层·侧/盒里' });
         parent = null;
       } else {
+        if (node.kind === 'device') return reply.status(400).send({ error: '设备是顶层位置，不能移动到其他位置下' });
         if (!get('SELECT 1 FROM storage_node WHERE id=?', [target])) return reply.status(400).send({ error: '目标位置不存在' });
         if (target === node.id || isDescendant(node.id, target)) return reply.status(400).send({ error: '不能移动到自身或其下级' });
         const targetNode = get('SELECT kind, domain FROM storage_node WHERE id=?', [target]);
@@ -239,6 +274,7 @@ export default async function locationsRoutes(fastify) {
   fastify.post('/api/locations/:id/levels', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const node = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
     if (!node) return reply.status(404).send({ error: '未找到' });
+    if (node.kind !== 'device') return reply.status(400).send({ error: '只能为设备（device）生成层/侧节点' });
     const devDomain = node.domain || 'isolate';
     const count = Math.max(0, Math.min(100, parseInt(req.body?.count, 10) || 0));
     const doubleDoor = !!req.body?.doubleDoor;
@@ -260,7 +296,7 @@ export default async function locationsRoutes(fastify) {
   // 删除仅 admin（v1.20.12 需求 3）：
   // - 删「盒」时孔位随盒一起删（孔位是盒的从属物，不单独提供删除入口）；
   // - 设备/层下还有子节点仍要求先删子节点；
-  // - 有冻存管（菌域）或有样品 DNA 存放（FTA DNA 域）的位置一律拒删，避免悬挂引用。
+  // - 有冻存管（菌域）、有样品 DNA 存放（FTA DNA 域）或有归档 FTA 卡的位置一律拒删，避免悬挂引用。
   fastify.delete('/api/locations/:id', { preHandler: [authMiddleware, adminOnly] }, async (req, reply) => {
     const node = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
     if (!node) return reply.status(404).send({ error: '未找到' });
@@ -275,10 +311,13 @@ export default async function locationsRoutes(fastify) {
     if (used) return reply.status(400).send({ error: '该位置仍有冻存管' });
     const dnaUsed = get('SELECT COUNT(*) c FROM fta_sample WHERE dna_location_node_id IN (SELECT id FROM storage_node WHERE id=? OR parent_id=?)', [req.params.id, req.params.id]).c;
     if (dnaUsed) return reply.status(400).send({ error: '该位置（或其孔位）仍有样品 DNA 存放' });
+    const cardUsed = get('SELECT COUNT(*) c FROM fta_card WHERE storage_node_id IN (SELECT id FROM storage_node WHERE id=? OR parent_id=?)', [req.params.id, req.params.id]).c;
+    if (cardUsed) return reply.status(400).send({ error: '该位置（或其孔位）仍有归档 FTA 卡存放' });
     tx(() => {
       run("DELETE FROM storage_node WHERE parent_id=? AND kind='slot'", [req.params.id]);
       run('DELETE FROM storage_node WHERE id=?', [req.params.id]);
     });
+    writeAudit({ table: 'storage_node', recordId: node.id, action: 'DELETE', req, before: { kind: node.kind, name: node.name, domain: node.domain } });
     return { success: true };
   });
 }

@@ -18,10 +18,11 @@ const CATEGORIES = ['activate', 'plate', 'tube'];
 function scopeIsolates(b) {
   if (b.scope_type === 'location' && b.scope_node_id) {
     return all(`
-      WITH RECURSIVE sub(id) AS (
-        SELECT id FROM storage_node WHERE id=?
+      WITH RECURSIVE sub(id, depth) AS (
+        SELECT id, 0 FROM storage_node WHERE id=?
         UNION ALL
-        SELECT s.id FROM storage_node s JOIN sub ON s.parent_id = sub.id
+        SELECT s.id, sub.depth + 1 FROM storage_node s JOIN sub ON s.parent_id = sub.id
+        WHERE sub.depth < 16
       )
       SELECT DISTINCT i.id, i.isolate_no FROM isolate i
         JOIN tube t ON t.isolate_id = i.id AND t.status='在存'

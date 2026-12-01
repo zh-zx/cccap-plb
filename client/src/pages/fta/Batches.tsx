@@ -25,6 +25,15 @@ function SortTh({ label, num, col, sort, onSort }: { label: string; num?: boolea
   );
 }
 
+function FormField({ label, type = 'text', ph = '', value, onChange }: { label: string; type?: string; ph?: string; value: string; onChange: (e: any) => void }) {
+  return (
+    <div className="field" style={{ minWidth: 150, flex: '1 1 150px' }}>
+      <span className="label">{label}</span>
+      <input className="input" type={type} placeholder={ph} value={value} onChange={onChange} />
+    </div>
+  );
+}
+
 export default function Batches() {
   const [rows, setRows] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
@@ -47,13 +56,6 @@ export default function Batches() {
   const set = (k: string) => (e: any) => setForm((f: any) => ({ ...f, [k]: e.target.value }));
   async function create() { await api('/api/fta/batches', { method: 'POST', body: JSON.stringify({ ...form, quantity: +form.quantity || 0 }) }); setOpen(false); setForm({ ...emptyForm }); setPage(1); load(); }
   async function addReturn() { await api(`/api/fta/batches/${retFor.id}/returns`, { method: 'POST', body: JSON.stringify({ ...ret, quantity: +ret.quantity || 0 }) }); const rid = retFor.id; setRetFor(null); load(); void rid; }
-
-  const F = ({ k, label, type = 'text', ph = '' }: any) => (
-    <div className="field" style={{ minWidth: 150, flex: '1 1 150px' }}>
-      <span className="label">{label}</span>
-      <input className="input" type={type} placeholder={ph} value={form[k]} onChange={set(k)} />
-    </div>
-  );
 
   return (
     <div>
@@ -102,19 +104,19 @@ export default function Batches() {
       <Modal open={open} onClose={() => setOpen(false)} title="新建发卡批次" wide
         footer={<><button className="btn btn-ghost" onClick={() => setOpen(false)}>取消</button><button className="btn btn-primary" onClick={create}>保存</button></>}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--sp-4)' }}>
-          <F k="send_date" label="发卡日期" type="date" />
-          <F k="send_year" label="发卡年份" ph="2024" />
+          <FormField label="发卡日期" type="date" value={form.send_date} onChange={set('send_date')} />
+          <FormField label="发卡年份" ph="2024" value={form.send_year} onChange={set('send_year')} />
           <div className="field"><span className="label">卡片类型</span>
             <select className="select" value={form.card_type} onChange={set('card_type')}><option value="">选择…</option>{(dict.card_type || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
-          <F k="quantity" label="发卡数量" type="number" />
-          <F k="card_no_start" label="编号起" /><F k="card_no_end" label="编号止" />
-          <F k="recipient" label="领用人" />
+          <FormField label="发卡数量" type="number" value={form.quantity} onChange={set('quantity')} />
+          <FormField label="编号起" value={form.card_no_start} onChange={set('card_no_start')} /><FormField label="编号止" value={form.card_no_end} onChange={set('card_no_end')} />
+          <FormField label="领用人" value={form.recipient} onChange={set('recipient')} />
           <div className="field"><span className="label">地区</span>
             <select className="select" value={form.country} onChange={set('country')}><option value="">选择…</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
           <div className="field"><span className="label">快递公司</span>
             <select className="select" value={form.courier} onChange={set('courier')}><option value="">选择…</option>{(dict.courier || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
-          <F k="contact" label="联系方式" /><F k="address" label="收件地址" /><F k="tracking_no" label="快递单号" />
-          <div style={{ gridColumn: '1 / -1' }}><F k="note" label="备注" /></div>
+          <FormField label="联系方式" value={form.contact} onChange={set('contact')} /><FormField label="收件地址" value={form.address} onChange={set('address')} /><FormField label="快递单号" value={form.tracking_no} onChange={set('tracking_no')} />
+          <div style={{ gridColumn: '1 / -1' }}><FormField label="备注" value={form.note} onChange={set('note')} /></div>
         </div>
       </Modal>
 

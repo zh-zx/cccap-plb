@@ -59,16 +59,19 @@ export default function BatchRecord() {
     return () => window.removeEventListener('hashchange', h);
   }, []);
 
-  // 转冻存管时才需要“目标冻存盒”：设备 → 子盒 拉平（只取菌域——菌管归菌域，与 FTA DNA 域分开）
+  // 转冻存管时才需要“目标冻存盒”：经 storage/overview 拉全量 设备→层/侧→盒（含余孔提示，只取菌域）
   useEffect(() => {
     if (opType !== 'tube' || boxes.length) return;
     (async () => {
       try {
-        const roots = (await api<{ rows: any[] }>('/api/locations?root=1&domain=isolate')).rows || [];
+        const r = await api<{ tree: any[] }>('/api/storage/overview?domain=isolate');
         const out: BoxOption[] = [];
-        for (const r of roots) {
-          const kids = (await api<{ rows: any[] }>('/api/locations?parent=' + r.id + '&domain=isolate')).rows || [];
-          for (const k of kids) out.push({ id: k.id, label: `${r.name} / ${k.name}` });
+        for (const d of r.tree || []) {
+          const dName = d.device?.name || '设备';
+          for (const b of d.boxes || []) {
+            const free = Math.max(0, (b.totalSlots || 0) - (b.occupied || 0));
+            out.push({ id: b.id, label: `${dName}${b.level ? ' / ' + b.level : ''} / ${b.name}${b.totalSlots ? `（余 ${free} 孔）` : ''}` });
+          }
         }
         setBoxes(out);
       } catch { /* 位置加载失败时仍可提交，只是不放管 */ }

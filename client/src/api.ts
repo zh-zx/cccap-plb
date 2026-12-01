@@ -32,7 +32,12 @@ export async function downloadFile(path: string) {
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const cd = res.headers.get('Content-Disposition') || '';
-  const name = (/filename="?([^"]+)"?/.exec(cd) || [])[1] || 'export.xlsx';
+  const mStar = /filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)/i.exec(cd);
+  let name = '';
+  if (mStar) {
+    try { name = decodeURIComponent(mStar[1].trim().replace(/^"|"$/g, '')); } catch { name = mStar[1]; }
+  }
+  if (!name) name = (/filename="?([^";\r\n]+)"?/i.exec(cd) || [])[1] || 'export.xlsx';
   const a = document.createElement('a');
   a.href = url; a.download = name; a.click();
   URL.revokeObjectURL(url);

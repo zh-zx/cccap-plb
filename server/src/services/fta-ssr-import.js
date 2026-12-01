@@ -165,7 +165,8 @@ export function parseSsr(buffer, override = null) {
 }
 
 // fill_blank / overwrite 的写与不写判定（预览与确认共用同一逻辑，保证所见即所写）：
-// genotype 块（genotype_json + result_status 一起写）：仅补空时「现 genotype_json 为空 或 现结果为未结果」才写；
+// genotype 块（genotype_json + result_status 一起写）：仅补空时，只有「尚无最终结论（未结果/空）且现 genotype_json 为空」才写；
+// 已确认的 Failed / 存疑 / 对照 虽然 genotype_json=[]，但属于有效结论，fill_blank 绝不覆盖！
 // alleles：仅补空时现 alleles_json 为空才写；overwrite 无条件；与现值完全相同的字段不列不写。
 function decideWrites(cur, entry, mode) {
   const writes = [], skipped = [];
@@ -173,8 +174,9 @@ function decideWrites(cur, entry, mode) {
     const changed = String(cur.genotype_json ?? '') !== String(entry._genotype.genotype_json)
       || String(cur.result_status ?? '') !== String(entry._genotype.result_status);
     if (changed) {
-      const blank = !cur.genotype_json || String(cur.genotype_json).trim() === '' || cur.genotype_json === '[]';
-      if (mode === 'overwrite' || blank || cur.result_status === '未结果') writes.push('genotype_json', 'result_status');
+      const isUnresolved = !cur.result_status || cur.result_status === '未结果';
+      const noGenes = !cur.genotype_json || String(cur.genotype_json).trim() === '' || cur.genotype_json === '[]';
+      if (mode === 'overwrite' || (isUnresolved && noGenes)) writes.push('genotype_json', 'result_status');
       else skipped.push('genotype_json');
     }
   }
@@ -229,11 +231,6 @@ export function analyzeSsr(buffer, { mode = 'fill_blank', override = null } = {}
     // 表内基因型为空的行不计划基因型写入（overwrite 也不拿空值抹掉系统已有基因型）。
     if (row.genotype_raw) {
       const norm = normalizeSample({ genotype: row.genotype_raw });
-      // normalizeSample 的状态回写只覆盖 Failed/存疑，chk→「对照」会被默认「成功」盖掉——这里补组合映射
-      if (norm.result_status === '成功' && norm.genotype_json === '[]'
-        && parseGenotypes(row.genotype_raw).map(mapPseudoGenotype).some(x => x.result_status === '对照')) {
-        norm.result_status = '对照';
-      }
       entry._genotype = { genotype_json: norm.genotype_json, result_status: norm.result_status };
       entry.genotype_new = JSON.parse(norm.genotype_json);
       entry.result_status_new = norm.result_status;
@@ -258,32 +255,47 @@ function cur0(json) {
   return arr.length ? arr : null;
 }
 
-// 确认写入（须在 tx 内调用；逐样品重读现值，行序应用——同一样品被多行命中时后行接续前行结果）。
+// 确认写入（须在 tx 内调用）：同一样品被本次导入多行命中时，先按「后行覆盖前行」合并成一条有效变更，
+// 再对照导入前的库内现值执行 decideWrites（保证 fill_blank 与 overwrite 均遵循“后行生效”）。
 function applyPlan(h, plan, mode) {
-  const bySample = new Map();
+  const mergedBySample = new Map();
   for (const entry of plan.matched) {
-    const cur = h.get('SELECT * FROM fta_sample WHERE id=?', [entry.sample_id]);
-    if (!cur) continue; // 预览后被删除的样品：跳过（确认前重新分析，正常不会发生）
-    let item = bySample.get(cur.sample_no);
-    if (!item) {
-      item = { sample_no: cur.sample_no, card_no: entry.card_no, duplicates: entry.duplicates, updated_cols: [], skipped_existing: [] };
-      bySample.set(cur.sample_no, item);
+    let agg = mergedBySample.get(entry.sample_id);
+    if (!agg) {
+      agg = {
+        sample_id: entry.sample_id,
+        sample_no: entry.sample_no,
+        card_no: entry.card_no,
+        duplicates: entry.duplicates,
+        _genotype: entry._genotype || null,
+        _alleles_json: entry._alleles_json || null,
+      };
+      mergedBySample.set(entry.sample_id, agg);
+    } else {
+      if (entry._genotype) agg._genotype = entry._genotype;
+      if (entry._alleles_json) agg._alleles_json = entry._alleles_json;
     }
-    const { writes, skipped } = decideWrites(cur, entry, mode);
+  }
+  const items = [];
+  for (const agg of mergedBySample.values()) {
+    const cur = h.get('SELECT * FROM fta_sample WHERE id=?', [agg.sample_id]);
+    if (!cur) continue;
+    const item = { sample_no: cur.sample_no, card_no: agg.card_no, duplicates: agg.duplicates, updated_cols: [], skipped_existing: [] };
+    const { writes, skipped } = decideWrites(cur, agg, mode);
     const cols = [], vals = [];
     for (const col of writes) {
       cols.push(col);
-      vals.push(col === 'genotype_json' ? entry._genotype.genotype_json
-        : col === 'result_status' ? entry._genotype.result_status
-        : entry._alleles_json);
+      vals.push(col === 'genotype_json' ? agg._genotype.genotype_json
+        : col === 'result_status' ? agg._genotype.result_status
+        : agg._alleles_json);
       item.updated_cols.push(col);
     }
     for (const col of skipped) if (!item.skipped_existing.includes(col)) item.skipped_existing.push(col);
     if (cols.length) {
       h.run(`UPDATE fta_sample SET ${cols.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`, [...vals, cur.id]);
     }
+    items.push(item);
   }
-  const items = [...bySample.values()];
   // updated 按「确实写入了字段的样品」计（同一样品多行命中只算一次）
   return { updated: items.filter(i => i.updated_cols.length > 0).length, items };
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Printer } from 'lucide-react';
-import { api } from '../../api';
+import { api, qs } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
 import { fmtDateTime } from '../../time';
 
@@ -41,6 +41,7 @@ export default function PrintCenter() {
   const [kind, setKind] = useState<'culture' | 'host' | 'fta_sample'>('culture');
   const [isolates, setIsolates] = useState<Iso[]>([]);
   const [samples, setSamples] = useState<any[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [templates, setTemplates] = useState<Template[]>([]);
   const [templateId, setTemplateId] = useState('');
@@ -69,11 +70,10 @@ export default function PrintCenter() {
   useEffect(() => {
     (async () => {
       try {
-        const [t, i] = await Promise.all([api('/api/labels/templates'), api('/api/isolates?limit=200')]);
+        const t = await api('/api/labels/templates');
         const tpl: Template[] = t.templates || [];
         setTemplates(tpl);
         if (tpl.length) setTemplateId(tpl[0].id);
-        setIsolates(i.rows || []);
       } catch (e: any) { toast(e?.message || '加载失败', 'danger'); }
       await Promise.all([loadPrinters(), loadJobs()]);
     })();
@@ -82,22 +82,33 @@ export default function PrintCenter() {
     return () => { clearInterval(iv); clearInterval(ivJobs); };
   }, []);
 
-  // FTA 样品数据源：切到该数据源时加载（最近 200 条）
+  // 服务端防抖检索：全库（466+ 菌株 / 1545+ 样品）均可搜到并勾选打印，不再截断在前 200 条
   useEffect(() => {
-    if (kind !== 'fta_sample') return;
-    (async () => { try { const r = await api('/api/fta/samples?limit=200'); setSamples(r.rows || []); } catch { /* 忽略加载错误 */ } })();
-  }, [kind]);
+    let alive = true;
+    const kw = q.trim();
+    const t = setTimeout(async () => {
+      try {
+        if (kind === 'fta_sample') {
+          const r = await api('/api/fta/samples' + qs({ q: kw, limit: 100 }));
+          if (!alive) return;
+          setSamples(r.rows || []);
+          setTotalCount(r.total ?? (r.rows || []).length);
+        } else {
+          const r = await api('/api/isolates' + qs({ q: kw, limit: 100 }));
+          if (!alive) return;
+          setIsolates(r.rows || []);
+          setTotalCount(r.total ?? (r.rows || []).length);
+        }
+      } catch { /* 忽略加载错误 */ }
+    }, kw ? 220 : 0);
+    return () => { alive = false; clearTimeout(t); };
+  }, [kind, q]);
   // 切换数据源时清空已选（菌株 id 与样品 id 不混用）
   useEffect(() => { setSel(new Set()); }, [kind]);
 
   const genoText = (j?: string) => { try { const a = JSON.parse(j || '[]'); return Array.isArray(a) && a.length ? a.join(', ') : '—'; } catch { return '—'; } };
 
-  const filtered = useMemo<any[]>(() => {
-    const kw = q.trim().toLowerCase();
-    const base: any[] = kind === 'fta_sample' ? samples : isolates;
-    if (!kw) return base;
-    return base.filter((x: any) => [x.sample_no, x.isolate_no, x.country, x.host].some(v => String(v || '').toLowerCase().includes(kw)));
-  }, [kind, isolates, samples, q]);
+  const filtered = useMemo<any[]>(() => (kind === 'fta_sample' ? samples : isolates), [kind, isolates, samples]);
 
   const selectedAgent = agents.find(a => a.agentId === agentId);
   const printers: Printer[] = selectedAgent ? (selectedAgent.printers || []) : agents.flatMap(a => a.printers || []);
@@ -228,7 +239,7 @@ export default function PrintCenter() {
           {filtered.length === 0 && <EmptyState icon={<Printer size={20} />} title="没有匹配记录" hint={kind === 'fta_sample' ? '调整搜索词或先在样品库录入/回收样品' : '调整搜索词或先录入菌株'} />}
         </div>
         <div className="muted" style={{ padding: '10px 16px', fontSize: 'var(--fs-sm)', borderTop: '1px solid var(--border)' }}>
-          已选 {ids.length} / 共 {filtered.length} 条
+          已选 {ids.length} / 当前显示 {filtered.length} 条{totalCount > filtered.length ? `（共匹配 ${totalCount} 条，请细化搜索词）` : ''}
         </div>
       </div>
 

@@ -116,15 +116,15 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
   }
   async function openMove() {
     try {
-      // 移动目标设备/层列表属树列表类请求：按当前域过滤，避免把盒移进别的域（后端会拒绝跨域）
-      const r = await api<{ rows: any[] }>(`/api/locations?domain=${domain}`);
+      // 移动目标设备/层列表：仅拉 device/level（防止大量 slot 挤占 LIMIT 500 截断设备列表）
+      const r = await api<{ rows: any[] }>(`/api/locations?kind=device,level&domain=${domain}`);
       const rows = r.rows || [];
       const opts: { id: string; label: string }[] = [];
       for (const d of rows.filter(x => x.kind === 'device')) {
         opts.push({ id: d.id, label: d.name || d.code || '设备' });
         for (const l of rows.filter(x => x.kind === 'level' && x.parent_id === d.id)) opts.push({ id: l.id, label: `　└ ${l.name || l.code}` });
       }
-      setMoveOpts(opts); setMoveTarget(current || ''); setMoveOpen(true);
+      setMoveOpts(opts); setMoveTarget(''); setMoveOpen(true);
     } catch (e: any) { toast(e.message || '加载失败', 'danger'); }
   }
   async function doMove() {

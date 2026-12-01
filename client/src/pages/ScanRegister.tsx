@@ -24,13 +24,16 @@ export default function ScanRegister({ user }: { user?: any }) {
   const [tube, setTube] = useState<any>({ date: today(), storage_node_id: '' });
   const [submitting, setSubmitting] = useState(false);
 
-  async function flatLocs() { // 菌管挂载选择器：只要菌域设备，与 FTA DNA 域分开
-    const roots = (await api('/api/locations?root=1&domain=isolate')).rows;
+  async function flatLocs() { // 菌管挂载选择器：经 storage/overview 拉全量 设备→层/侧→盒（只取菌域）
+    const r = await api<{ tree: any[] }>('/api/storage/overview?domain=isolate');
     const out: any[] = [];
-    for (const r of roots) {
-      out.push({ id: r.id, label: `${r.name}` });
-      const kids = (await api('/api/locations?parent=' + r.id + '&domain=isolate')).rows;
-      for (const k of kids) out.push({ id: k.id, label: `${r.name} / ${k.name}` });
+    for (const d of r.tree || []) {
+      const dName = d.device?.name || '设备';
+      out.push({ id: d.device.id, label: dName });
+      for (const b of d.boxes || []) {
+        const free = Math.max(0, (b.totalSlots || 0) - (b.occupied || 0));
+        out.push({ id: b.id, label: `${dName}${b.level ? ' / ' + b.level : ''} / ${b.name}${b.totalSlots ? `（余 ${free} 孔）` : ''}` });
+      }
     }
     setLocs(out);
   }

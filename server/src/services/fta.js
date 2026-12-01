@@ -14,16 +14,31 @@ export function parseGenotypes(v) {
   const s = String(v ?? '').trim();
   if (!s) return [];
   if (s.startsWith('[')) { try { return JSON.parse(s).map(x => String(x).trim()).filter(Boolean); } catch { return []; } }
-  return s.split(/[,，、|]/).map(x => x.trim()).filter(Boolean);
+  return s.split(/[,，、|;；]/).map(x => x.trim()).filter(Boolean);
 }
 export function serializeGenotypes(arr) { return JSON.stringify(parseGenotypes(arr)); }
-// 月份规整：英语月份名/缩写（大小写不敏感，去尾点）→ 1–12 数字字符串；纯数字去前导零（05→5）；越界/未知原样返回
-const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+// 月份规整：完整英语月份名与标准缩写（大小写不敏感，去尾点）→ 1–12 数字字符串；
+// 不做盲目 slice(0,3)，避免 "maybe" / "marchant" 等非月份词误匹配。
+const MONTHS = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
 export function normalizeMonth(v) {
   const s = String(v ?? '').trim();
   if (!s) return s;
   if (/^\d+$/.test(s)) { const n = Number(s); return n >= 1 && n <= 12 ? String(n) : s; }
-  const m = MONTHS[s.toLowerCase().replace(/\.+$/, '').slice(0, 3)];
+  const key = s.toLowerCase().replace(/\.+$/, '');
+  const m = MONTHS[key];
   return m ? String(m) : s;
 }
 // 规整一行(表单或导入)为可入库对象；genotype 可为字符串或数组
@@ -34,10 +49,15 @@ export function normalizeSample(input = {}) {
   let result_status = input.result_status || (list.length ? '成功' : '未结果');
   if (p.some(x => x.result_status === 'Failed')) result_status = 'Failed';
   else if (p.some(x => x.result_status === '存疑')) result_status = '存疑';
+  else if (p.some(x => x.result_status === '对照')) result_status = '对照';
   const num = (x) => (x === '' || x == null || Number.isNaN(Number(x)) ? null : Number(x));
+  const rawLat = num(input.latitude);
+  const rawLng = num(input.longitude);
+  const latitude = rawLat !== null && rawLat >= -90 && rawLat <= 90 ? rawLat : null;
+  const longitude = rawLng !== null && rawLng >= -180 && rawLng <= 180 ? rawLng : null;
   return {
     ...input,
-    longitude: num(input.longitude), latitude: num(input.latitude), well_no: num(input.well_no),
+    longitude, latitude, well_no: num(input.well_no),
     genotype_json: serializeGenotypes(genotypes), result_status,
   };
 }

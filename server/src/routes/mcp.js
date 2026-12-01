@@ -100,7 +100,7 @@ async function handleRpc(request, ctx, body) {
       recordId: ctx.id,
       action: 'MCP_CALL',
       req: request,
-      after: { method, tool: name, ok: res.ok },
+      after: { method, tool: name, name: ctx.name, ok: res.ok },
     });
     if (res.ok) {
       return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(res.data, null, 2) }], isError: false } };

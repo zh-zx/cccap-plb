@@ -128,7 +128,11 @@ export default function FileHub() {
         await api('/api/files', { method: 'POST', body: JSON.stringify({ root_id: form.root_id, rel_path: form.rel_path, category: form.category, note: form.note }) });
         toast('已登记');
       } else {
-        await api(`/api/files/${editing.id}`, { method: 'PATCH', body: JSON.stringify(form) });
+        // 上传副本记录没有库根/相对路径，编辑时只提交 category 与 note，避免后端拒绝改路径
+        const payload = editing.storage === 'upload'
+          ? { category: form.category, note: form.note }
+          : form;
+        await api(`/api/files/${editing.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
         toast('已保存');
       }
       setEditing(null); load();
@@ -174,7 +178,7 @@ export default function FileHub() {
       const r = await api<any>('/api/files/scan', { method: 'POST', body: JSON.stringify({ root_id: scanRootId, subdir: scanSubdir }) });
       setScanRows(r.rows || []);
       const sel: Record<string, boolean> = {};
-      for (const row of r.rows || []) if (!row.exists) sel[row.rel_path] = true; // 已登记的默认不勾
+      for (const row of r.rows || []) if (!row.exists && row.cloud !== 1) sel[row.rel_path] = true; // 已登记或云占位默认不勾
       setScanSelected(sel);
       setScanStep('confirm' as any);
     } catch (e: any) { toast(e.message || '扫描失败', 'danger'); }
@@ -271,10 +275,18 @@ export default function FileHub() {
             </div>
           </>
         )}
-        <div className="field">
-          <span className="label">&nbsp;</span>
-          {canWrite && <button className="btn btn-primary" onClick={() => setUploadOpen(true)}><Upload size={15} /> 上传归档</button>}
-        </div>
+        {canWrite && (
+          <>
+            <div className="field">
+              <span className="label">&nbsp;</span>
+              <button className="btn btn-ghost" onClick={openNew} title="登记已在硬盘/OneDrive 里的文件路径（不占额外空间）"><LinkIcon size={15} /> 链接登记</button>
+            </div>
+            <div className="field">
+              <span className="label">&nbsp;</span>
+              <button className="btn btn-primary" onClick={() => setUploadOpen(true)}><Upload size={15} /> 上传归档</button>
+            </div>
+          </>
+        )}
       </Toolbar>
       {canWrite && (
         <div className="muted" style={{ ...hintStyle, margin: '0 0 var(--sp-2)' }}>
@@ -343,23 +355,32 @@ export default function FileHub() {
             <code> protocols\pi-separate.md</code>，就填 <code>protocols/pi-separate.md</code>（正斜杠或反斜杠都行）。文件必须真实存在，否则会提示。
           </div>
         )}
-        {editing !== 'new' && (
+        {editing !== 'new' && editing?.storage !== 'upload' && (
           <div className="muted" style={{ ...hintStyle, marginBottom: 'var(--sp-3)' }}>
             文件失效（被移动/改名）后，在这里把「相对路径」改成新位置即可恢复；改成别的文件也可以（相当于指向新文件）。
           </div>
         )}
+        {editing !== 'new' && editing?.storage === 'upload' && (
+          <div className="muted" style={{ ...hintStyle, marginBottom: 'var(--sp-3)' }}>
+            上传副本记录由系统保管，这里可以修改分类和备注。
+          </div>
+        )}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
-          <div className="field" style={{ gridColumn: '1 / -1' }}>
-            <span className="label">库根目录</span>
-            <select className="input" value={form.root_id || ''} onChange={(e) => setForm((f: any) => ({ ...f, root_id: e.target.value }))}>
-              <option value="">— 选择库根 —</option>
-              {roots.map((r) => <option key={r.id} value={r.id}>{r.name}（{r.path}）</option>)}
-            </select>
-          </div>
-          <div className="field" style={{ gridColumn: '1 / -1' }}>
-            <span className="label">文件相对路径</span>
-            <input className="input" placeholder="如 protocols/pi-separate.md" value={form.rel_path || ''} onChange={(e) => setForm((f: any) => ({ ...f, rel_path: e.target.value }))} />
-          </div>
+          {(editing === 'new' || editing?.storage !== 'upload') && (
+            <>
+              <div className="field" style={{ gridColumn: '1 / -1' }}>
+                <span className="label">库根目录</span>
+                <select className="input" value={form.root_id || ''} onChange={(e) => setForm((f: any) => ({ ...f, root_id: e.target.value }))}>
+                  <option value="">— 选择库根 —</option>
+                  {roots.map((r) => <option key={r.id} value={r.id}>{r.name}（{r.path}）</option>)}
+                </select>
+              </div>
+              <div className="field" style={{ gridColumn: '1 / -1' }}>
+                <span className="label">文件相对路径</span>
+                <input className="input" placeholder="如 protocols/pi-separate.md" value={form.rel_path || ''} onChange={(e) => setForm((f: any) => ({ ...f, rel_path: e.target.value }))} />
+              </div>
+            </>
+          )}
           <div className="field">
             <span className="label">分类</span>
             <select className="input" value={form.category || ''} onChange={(e) => setForm((f: any) => ({ ...f, category: e.target.value }))}>

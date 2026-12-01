@@ -28,9 +28,9 @@ function hashPreset(): { country: string; year: string } {
 
 // F3 列表进度：单一「走到哪一步」指示（提取→PCR→测序→结果 四个节点），不是三个独立状态胶囊。
 // 推算（历史老样品没补过阶段状态也能正确显示，日期全可空）：
-//   结果已出（成功/Failed/存疑）= 已出结果；某阶段进行中/失败 = 停在该步（黄/红）；
+//   结果已出（成功/Failed/存疑/对照）= 已出结果；某阶段进行中/失败 = 停在该步（黄/红）；
 //   否则 = 最远已完成阶段的下一步（如提取完成 → 已到 PCR）；全空 = 未开始。
-const RESULT_DONE = ['成功', 'Failed', '存疑'];
+const RESULT_DONE = ['成功', 'Failed', '存疑', '对照'];
 function StageProgress({ s }: { s: any }) {
   const names = ['提取', 'PCR', '测序', '结果'];
   const st = [s.extract_status, s.pcr_status, s.seq_status].map(x => String(x || ''));
@@ -186,6 +186,10 @@ export default function Samples() {
   );
   async function exportXlsx() {
     try { await downloadFile('/api/export/samples' + qs(filters)); toast('已按当前筛选导出样品 Excel', 'ok'); }
+    catch (e: any) { toast(e.message || '导出失败', 'danger'); }
+  }
+  async function exportSsrMatrix() {
+    try { await downloadFile('/api/export/ssr-matrix' + qs(filters)); toast('已导出 SSR 基因型矩阵 CSV（GenAlEx / R poppr 兼容）', 'ok'); }
     catch (e: any) { toast(e.message || '导出失败', 'danger'); }
   }
   function applyScan(code: string) { setFilters((s: any) => ({ ...s, q: code })); setPage(1); setScan(false); }
@@ -422,6 +426,7 @@ export default function Samples() {
           <input className="input" style={{ width: 220 }} placeholder="搜索 样品号/品种/采样人" value={filters.q} onChange={e => upd('q', e.target.value)} />
           <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={() => setScan(true)}><ScanLine size={16} />扫码</button>
           <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配样品（Excel）" onClick={exportXlsx}><Download size={16} />导出</button>
+          <button className="btn btn-ghost btn-sm" title="按当前筛选导出 SSR 等位基因矩阵（GenAlEx / R poppr 兼容 CSV）" onClick={exportSsrMatrix}><Download size={16} />SSR 矩阵</button>
           <button className="btn btn-ghost btn-sm" title="Excel 批量导入 / 补录样品信息：新样品批量建，旧样品可只填编号+要补的列（如经纬度 GPS），其他列留空不动原值" onClick={() => setImpOpen(true)}><Upload size={16} />批量导入</button>
           <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={() => setAddOpen(true)}>+ 新增样品</button>
         </>)}

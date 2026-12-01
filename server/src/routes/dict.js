@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { all, get, run } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { adminOnly } from '../middleware/permissions.js';
+import { writeAudit } from '../lib/audit.js';
 
 export default async function dictRoutes(fastify) {
   fastify.get('/api/dict', { preHandler: [authMiddleware] }, async (req) => {
@@ -22,6 +23,7 @@ export default async function dictRoutes(fastify) {
     const id = crypto.randomUUID();
     run('INSERT INTO code_value (id, group_code, code, title_zh, title_en, sort_order) VALUES (?,?,?,?,?,?)',
       [id, group_code, code, title_zh || code, title_en || '', sort_order || 0]);
+    writeAudit({ table: 'code_value', recordId: id, action: 'CREATE', req, after: { group_code, code, title_zh: title_zh || code } });
     return { id };
   });
   // 编辑既有项（改代码会牵动已引用该代码的记录，故仅管理员；与新增/删除同权限档）
@@ -39,10 +41,13 @@ export default async function dictRoutes(fastify) {
     const sort_order = b.sort_order !== undefined ? (+b.sort_order || 0) : cur.sort_order;
     run('UPDATE code_value SET group_code=?, code=?, title_zh=?, title_en=?, sort_order=? WHERE id=?',
       [group_code, code, title_zh, title_en, sort_order, cur.id]);
+    writeAudit({ table: 'code_value', recordId: cur.id, action: 'UPDATE', req, before: { group_code: cur.group_code, code: cur.code, title_zh: cur.title_zh }, after: { group_code, code, title_zh } });
     return { success: true };
   });
   fastify.delete('/api/dict/:id', { preHandler: [authMiddleware, adminOnly] }, async (req) => {
+    const cur = get('SELECT group_code, code, title_zh FROM code_value WHERE id = ?', [req.params.id]);
     run('DELETE FROM code_value WHERE id = ?', [req.params.id]);
+    if (cur) writeAudit({ table: 'code_value', recordId: req.params.id, action: 'DELETE', req, before: cur });
     return { success: true };
   });
 }

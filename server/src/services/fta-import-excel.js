@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { get, run } from '../db/connection.js';
 import { normalizeSample, normalizeMonth } from './fta.js';
+import { normalizeDateValue } from '../lib/date-normalize.js';
 
 // FTA 发卡批次 / 样品信息 Excel 批量导入：按「批次号」/「样品编号」upsert。
 // 仅覆盖本次提供且非空的字段，未提供的列保持原值，避免误清空。返回 'inserted' | 'updated'。
@@ -43,11 +44,13 @@ export function applyBatchRow(row, mapping) {
   const countryHeader = row['地区'] !== undefined ? '地区' : '国别';
   const partial = {};
   for (const [col, def] of Object.entries(BATCH_FIELDS)) {
-    const val = String(row[mapping?.[col] || (col === 'country' ? countryHeader : def)] ?? '').trim();
+    const raw = row[mapping?.[col] || (col === 'country' ? countryHeader : def)];
+    const val = String(raw ?? '').trim();
     if (!val) continue;                                  // 只收非空值
     if (col === 'card_type') partial[col] = mapCardType(val);
     else if (col === 'country') partial[col] = mapCountry(val);
     else if (col === 'quantity') partial[col] = +val || 0;
+    else if (col === 'send_date') partial[col] = normalizeDateValue(raw) || val;
     else partial[col] = val;
   }
 

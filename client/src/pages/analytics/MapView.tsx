@@ -22,9 +22,15 @@ const MAP_NAME = 'world';
 const GEO_NAME: Record<string, string> = {
   CN: 'China', JP: 'Japan', KR: 'Korea', KP: 'Dem. Rep. Korea', VN: 'Vietnam',
   BD: 'Bangladesh', PK: 'Pakistan', KZ: 'Kazakhstan', KG: 'Kyrgyzstan', PH: 'Philippines',
-  NP: 'Nepal', BT: 'Bhutan', LA: 'Lao PDR', TH: 'Thailand', IDN: 'Indonesia',
-  GEO: 'Georgia', IND: 'India', UZ: 'Uzbekistan', MY: 'Malaysia', IR: 'Iran',
-  IQ: 'Iraq', KE: 'Kenya',
+  NP: 'Nepal', BT: 'Bhutan', LA: 'Lao PDR', TH: 'Thailand',
+  ID: 'Indonesia', IDN: 'Indonesia',
+  GE: 'Georgia', GEO: 'Georgia',
+  IN: 'India', IND: 'India',
+  UZ: 'Uzbekistan', MY: 'Malaysia', IR: 'Iran', IQ: 'Iraq', KE: 'Kenya',
+  MM: 'Myanmar', KH: 'Cambodia', LK: 'Sri Lanka', MN: 'Mongolia',
+  PE: 'Peru', EC: 'Ecuador', CO: 'Colombia', BO: 'Bolivia', MX: 'Mexico',
+  US: 'United States', GB: 'United Kingdom', NL: 'Netherlands', RU: 'Russia',
+  ET: 'Ethiopia', UG: 'Uganda', RW: 'Rwanda', TZ: 'Tanzania',
 };
 
 // ---- 颜色工具：给 visualMap 造 accent 连续色阶（亮/暗主题方向相反：低=淡，高=深/更亮）----

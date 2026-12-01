@@ -71,11 +71,17 @@ export function dnaBoxStats(boxId) {
   };
 }
 
-// 存储节点完整路径：设备 / 层 / 盒（/ 孔位），名字缺失回退 code
+// 存储节点完整路径：设备 / 层 / 盒（/ 孔位），名字缺失回退 code；带环保护防止脏数据死循环
 export function nodePath(nodeId) {
   const parts = [];
+  const visited = new Set();
   let cur = get('SELECT * FROM storage_node WHERE id=?', [nodeId]);
   const first = cur;
-  while (cur) { parts.unshift(cur.name || cur.code || ''); cur = cur.parent_id ? get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]) : null; }
+  let depth = 0;
+  while (cur && !visited.has(cur.id) && ++depth <= 16) {
+    visited.add(cur.id);
+    parts.unshift(cur.name || cur.code || '');
+    cur = cur.parent_id ? get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]) : null;
+  }
   return { path: parts.join(' / '), node: first };
 }

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import {
-  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon, Bell, QrCode, ClipboardList, Dna, LibraryBig, ListTodo,
+  LayoutDashboard, BookMarked, Fingerprint, Microscope, Printer, Map, Sun, Moon, Settings as SettingsIcon, Bell, QrCode, ClipboardList, Dna, LibraryBig, ListTodo, KeyRound,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import Login from './pages/Login';
@@ -26,8 +26,8 @@ const StorageOverview = lazy(() => import('./pages/operator/StorageOverview'));
 const Todos = lazy(() => import('./pages/Todos'));
 const Primers = lazy(() => import('./pages/Primers'));
 const FileHub = lazy(() => import('./pages/FileHub'));
-import { Toaster } from './components/ui';
-import { api, getToken, clearToken } from './api';
+import { Modal, Toaster, toast } from './components/ui';
+import { api, getToken, setToken, clearToken } from './api';
 import { APP_VERSION } from './version';
 import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, loadThemeAccentFromServer } from './theme';
 import type { PresetAccent } from './theme';
@@ -115,6 +115,11 @@ export default function App() {
   const [unread, setUnread] = useState(0);
   const [siteName, setSiteName] = useState('');
   const [route, setRoute] = useState(location.hash);
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [oldPwd, setOldPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [pwdSaving, setPwdSaving] = useState(false);
   useEffect(() => { const h = () => setRoute(location.hash); addEventListener('hashchange', h); return () => removeEventListener('hashchange', h); }, []);
   useEffect(() => { (async () => {
     if (!getToken()) { setLoading(false); return; }
@@ -155,6 +160,31 @@ export default function App() {
       location.hash = '#/dashboard';
     }
   }, [user, route]);
+
+  async function submitPasswordChange() {
+    if (!oldPwd || !newPwd) { toast('请填写原密码和新密码', 'warn'); return; }
+    if (newPwd.length < 8) { toast('新密码至少 8 位', 'warn'); return; }
+    if (newPwd !== confirmPwd) { toast('两次输入的新密码不一致', 'warn'); return; }
+    setPwdSaving(true);
+    try {
+      // 直接 fetch 避免原密码输错返回 401 时被 api() 误清登录态
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
+        body: JSON.stringify({ old_password: oldPwd, new_password: newPwd }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { toast(data.error || `修改失败 (${res.status})`, 'danger'); return; }
+      if (data.token) setToken(data.token);
+      setPwdOpen(false);
+      setOldPwd(''); setNewPwd(''); setConfirmPwd('');
+      toast('密码已修改，其他终端旧会话已自动失效', 'ok');
+    } catch (e: any) {
+      toast(e?.message || '修改密码失败', 'danger');
+    } finally {
+      setPwdSaving(false);
+    }
+  }
 
   if (loading) return <div className="skeleton" style={{ height: '100vh', borderRadius: 0 }} />;
   if (!user) return <Login onOk={setUser} />;
@@ -200,6 +230,9 @@ export default function App() {
               <span className="user-avatar" aria-hidden>{initial(user.display_name || user.username)}</span>
               <span className="user-name">{user.display_name || user.username}<span className="muted" style={{ fontWeight: 400 }}>· {user.role}</span></span>
             </div>
+            <button className="btn btn-ghost btn-sm" onClick={() => { setOldPwd(''); setNewPwd(''); setConfirmPwd(''); setPwdOpen(true); }} title="修改当前账号密码">
+              <KeyRound size={14} /> 改密码
+            </button>
             <button className="btn btn-ghost btn-sm" onClick={() => { clearToken(); setUser(null); }}>退出</button>
           </div>
         </div>
@@ -207,6 +240,27 @@ export default function App() {
           {effectiveRoute.startsWith('#/operator/record') ? <BatchRecord /> : effectiveRoute.startsWith('#/operator/inspection') ? <Inspection /> : effectiveRoute.startsWith('#/operator/storage') ? <StorageOverview /> : effectiveRoute.startsWith('#/operator/todos') ? <Todos user={user} /> : effectiveRoute === '#/operator' ? <OperatorHome user={user} /> : effectiveRoute.startsWith('#/print') ? <PrintHub /> : effectiveRoute.startsWith('#/stats') ? <AnalyticsHub /> : effectiveRoute.startsWith('#/scan') ? <ScanRegister user={user} /> : effectiveRoute.startsWith('#/oplog') ? <OpLog /> : effectiveRoute.startsWith('#/isolate/3d') ? <StorageOverview variant="admin" /> : effectiveRoute.startsWith('#/isolate') ? <IsolateHub user={user} /> : isOperator && effectiveRoute.startsWith('#/fta') ? <Dashboard user={user} /> : effectiveRoute.startsWith('#/fta/locations') ? <FtaLocations fixedDomain="fta_dna" /> : effectiveRoute.startsWith('#/fta') ? <FtaHub /> : effectiveRoute.startsWith('#/primers') ? <Primers /> : effectiveRoute.startsWith('#/files') ? <FileHub /> : effectiveRoute.startsWith('#/messages') ? <Messages user={user} /> : effectiveRoute === '#/dict' ? <Dict /> : effectiveRoute === '#/settings' && user.role === 'admin' ? <Settings /> : <Dashboard user={user} />}
         </Suspense>
       </main>
+      <Modal open={pwdOpen} onClose={() => setPwdOpen(false)} title="修改登录密码"
+        footer={<>
+          <button className="btn btn-ghost" onClick={() => setPwdOpen(false)} disabled={pwdSaving}>取消</button>
+          <button className="btn btn-primary" onClick={submitPasswordChange} disabled={pwdSaving}>{pwdSaving ? '保存中…' : '确认修改'}</button>
+        </>}>
+        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="field">
+            <span className="label">原密码</span>
+            <input className="input" type="password" value={oldPwd} onChange={e => setOldPwd(e.target.value)} autoComplete="current-password" />
+          </div>
+          <div className="field">
+            <span className="label">新密码（至少 8 位）</span>
+            <input className="input" type="password" value={newPwd} onChange={e => setNewPwd(e.target.value)} autoComplete="new-password" />
+          </div>
+          <div className="field">
+            <span className="label">确认新密码</span>
+            <input className="input" type="password" value={confirmPwd} onChange={e => setConfirmPwd(e.target.value)} autoComplete="new-password"
+              onKeyDown={e => { if (e.key === 'Enter' && !pwdSaving) submitPasswordChange(); }} />
+          </div>
+        </div>
+      </Modal>
       <Toaster />
     </div>
   );

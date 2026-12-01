@@ -10,7 +10,7 @@ type Msg = {
 
 import { fmtDateTime as fmtTime } from '../time';
 // 消息来源 → 前端路由（未知来源仅标已读，不跳转）
-const REF_ROUTE: Record<string, string> = { isolate: '#/isolate' };
+const REF_ROUTE: Record<string, string> = { isolate: '#/isolate', primer: '#/primers' };
 
 function broadcastUnread(n: number) {
   window.dispatchEvent(new CustomEvent('plb:unread', { detail: n }));

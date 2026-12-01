@@ -3,20 +3,24 @@ import { all, get, run, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
-import { cycleMonths, computeDue } from '../services/isolate.js';
+import { computeIsolateDue } from '../services/isolate.js';
 import { nodePath } from '../services/fta-dna.js';
 import { clampLimit, clampOffset } from '../lib/pagination.js';
+import { normalizeDateValue } from '../lib/date-normalize.js';
+
 const uuid = () => crypto.randomUUID();
+const ISOLATE_STATUSES = new Set(['在保', '污染淘汰', '失活', '移出']);
 function like(v) { return `%${String(v ?? '')}%`; }
 
 export default async function isolatesRoutes(fastify) {
   fastify.get('/api/isolates', { preHandler: [authMiddleware] }, async (req) => {
-    const { q, country, limit = 50, offset = 0 } = req.query;
+    const { q, country, status, limit = 50, offset = 0 } = req.query;
     const lim = clampLimit(limit, 50, 500);
     const off = clampOffset(offset);
     const conds = [], params = [];
     if (q) { conds.push('(isolate_no LIKE ? OR region LIKE ? OR source_org LIKE ?)'); params.push(like(q), like(q), like(q)); }
     if (country) { conds.push('country=?'); params.push(country); }
+    if (status && ISOLATE_STATUSES.has(status)) { conds.push("COALESCE(status,'在保')=?"); params.push(status); }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
     // 最新一次巡检状态（v1.20.10）：按业务日期取最新一条，状态/问题/日期随行返回，
     // 台账列表与卡片直接展示（正常=绿，异常=红），不用前端再拉详情。
@@ -29,9 +33,13 @@ export default async function isolatesRoutes(fastify) {
       total: get(`SELECT COUNT(*) c FROM isolate ${where}`, params).c };
   });
   fastify.get('/api/isolates/due', { preHandler: [authMiddleware] }, async () => {
-    const rows = all('SELECT * FROM isolate').map(r => {
-      const cur = get("SELECT medium FROM tube WHERE isolate_id=? AND status='在存' ORDER BY filled_date DESC LIMIT 1", [r.id]);
-      const d = computeDue(r.last_activation_date, cycleMonths(cur?.medium));
+    const latestTube = new Map();
+    for (const t of all("SELECT isolate_id, medium FROM tube WHERE status='在存' ORDER BY filled_date DESC, created_at DESC")) {
+      if (!latestTube.has(t.isolate_id)) latestTube.set(t.isolate_id, t);
+    }
+    const rows = all("SELECT * FROM isolate WHERE status IS NULL OR status='在保'").map(r => {
+      const cur = latestTube.get(r.id);
+      const d = computeIsolateDue(r.last_activation_date, cur?.medium);
       return { ...r, due_date: d.due_date, overdue: d.overdue, due_soon: d.due_soon, days_left: d.days_left };
     }).filter(r => r.due_date && (r.overdue || r.due_soon)).sort((a, b) => (a.days_left ?? 0) - (b.days_left ?? 0));
     return { rows };
@@ -51,7 +59,7 @@ export default async function isolatesRoutes(fastify) {
        ORDER BY (i.status='open') DESC, i.created_at DESC, i.inspect_date DESC LIMIT 20`,
       [req.params.id]);
     const cur = tubes.find(t => t.status === '在存');
-    const due = computeDue(iso.last_activation_date, cycleMonths(cur?.medium));
+    const due = computeIsolateDue(iso.last_activation_date, cur?.medium);
     // 最近一次巡检（按业务日期最新，不看 open/resolved）：详情综述卡的「最近巡检」用；
     // inspections 数组是 open 优先排序，第一个不一定是时间上最新的，所以单独取。
     // v1.20.14：与列表口径一致，只认冻存管检查（category='tube'）。
@@ -62,22 +70,68 @@ export default async function isolatesRoutes(fastify) {
        ORDER BY i.inspect_date DESC, i.created_at DESC, i.rowid DESC LIMIT 1`, [req.params.id]) || null;
     return { isolate: iso, tubes, events, due, inspections, lastInspection };
   });
-  fastify.post('/api/isolates', { preHandler: [authMiddleware, canEdit] }, async (req) => {
-    const d = req.body; const id = uuid();
-    run('INSERT INTO isolate (id,isolate_no,isolation_year,country,region,host,source_sample_id,source_org,note,last_activation_date,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-      [id, d.isolate_no, d.isolation_year || null, d.country || null, d.region || null, d.host || null, d.source_sample_id || null, d.source_org || null, d.note || null, d.last_activation_date || null, req.user.id]);
+  fastify.post('/api/isolates', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const d = req.body || {}; const id = uuid();
+    const status = d.status && ISOLATE_STATUSES.has(d.status) ? d.status : '在保';
+    let lastAct = d.last_activation_date || null;
+    if (lastAct) {
+      const norm = normalizeDateValue(lastAct);
+      if (!norm) return reply.status(400).send({ error: '最近活化日期格式须为 YYYY-MM-DD' });
+      lastAct = norm;
+    }
+    const srcSampleId = d.source_sample_id ? String(d.source_sample_id).trim() : null;
+    if (srcSampleId && !get('SELECT id FROM fta_sample WHERE id=?', [srcSampleId])) {
+      return reply.status(400).send({ error: '关联的来源 FTA 样品不存在' });
+    }
+    tx((h) => {
+      h.run('INSERT INTO isolate (id,isolate_no,isolation_year,country,region,host,source_sample_id,source_org,note,last_activation_date,status,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+        [id, d.isolate_no, d.isolation_year || null, d.country || null, d.region || null, d.host || null, srcSampleId, d.source_org || null, d.note || null, lastAct, status, req.user.id]);
+      if (srcSampleId) h.run("UPDATE fta_sample SET isolate_id=?, updated_at=datetime('now') WHERE id=?", [id, srcSampleId]);
+    });
+    writeAudit({ table: 'isolate', recordId: id, action: 'CREATE', req, after: { isolate_no: d.isolate_no, status, source_sample_id: srcSampleId } });
     return { id };
   });
-  fastify.patch('/api/isolates/:id', { preHandler: [authMiddleware, canEdit] }, async (req) => {
-    const body = req.body; const cols = Object.keys(body).filter(k => ['isolation_year','country','region','host','source_sample_id','source_org','note','last_activation_date'].includes(k));
-    if (cols.length) run(`UPDATE isolate SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+  fastify.patch('/api/isolates/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const cur = get('SELECT * FROM isolate WHERE id=?', [req.params.id]);
+    if (!cur) return reply.status(404).send({ error: '未找到' });
+    const body = { ...(req.body || {}) };
+    if ('status' in body && body.status !== null && !ISOLATE_STATUSES.has(body.status)) {
+      return reply.status(400).send({ error: '菌株状态只能是 在保 / 污染淘汰 / 失活 / 移出' });
+    }
+    if ('last_activation_date' in body && body.last_activation_date) {
+      const norm = normalizeDateValue(body.last_activation_date);
+      if (!norm) return reply.status(400).send({ error: '最近活化日期格式须为 YYYY-MM-DD' });
+      body.last_activation_date = norm;
+    }
+    if ('source_sample_id' in body) {
+      const sid = body.source_sample_id ? String(body.source_sample_id).trim() : null;
+      if (sid && !get('SELECT id FROM fta_sample WHERE id=?', [sid])) {
+        return reply.status(400).send({ error: '关联的来源 FTA 样品不存在' });
+      }
+      body.source_sample_id = sid;
+    }
+    const cols = Object.keys(body).filter(k => ['isolation_year','country','region','host','source_sample_id','source_org','note','last_activation_date','status'].includes(k));
+    if (cols.length) {
+      tx((h) => {
+        h.run(`UPDATE isolate SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+        // 双向同步 isolate.source_sample_id ↔ fta_sample.isolate_id
+        if ('source_sample_id' in body && body.source_sample_id !== cur.source_sample_id) {
+          if (cur.source_sample_id) h.run("UPDATE fta_sample SET isolate_id=NULL, updated_at=datetime('now') WHERE id=? AND isolate_id=?", [cur.source_sample_id, cur.id]);
+          if (body.source_sample_id) h.run("UPDATE fta_sample SET isolate_id=?, updated_at=datetime('now') WHERE id=?", [cur.id, body.source_sample_id]);
+        }
+      });
+      writeAudit({ table: 'isolate', recordId: cur.id, action: 'UPDATE', req, after: Object.fromEntries(cols.map(c => [c, body[c]])) });
+    }
     return { isolate: get('SELECT * FROM isolate WHERE id=?', [req.params.id]) };
   });
   // 批量编辑：仅白名单字段，同一事务内按 id 逐条更新
-  fastify.post('/api/isolates/batch', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+  fastify.post('/api/isolates/batch', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(x => typeof x === 'string' && x) : [];
     const patch = req.body?.patch || {};
-    const fields = ['isolation_year','country','region','host','source_org','note'].filter(k => k in patch);
+    if ('status' in patch && patch.status !== null && !ISOLATE_STATUSES.has(patch.status)) {
+      return reply.status(400).send({ error: '菌株状态只能是 在保 / 污染淘汰 / 失活 / 移出' });
+    }
+    const fields = ['isolation_year','country','region','host','source_org','note','status'].filter(k => k in patch);
     if (!ids.length || !fields.length) return { updated: 0 };
     const setSql = `UPDATE isolate SET ${fields.map(f => `${f}=?`).join(',')} WHERE id=?`;
     let updated = 0;
@@ -88,37 +142,58 @@ export default async function isolatesRoutes(fastify) {
       after: { ids, patch: Object.fromEntries(fields.map(f => [f, patch[f] ?? null])) } });
     return { updated };
   });
-  // 存储分域守卫：菌株冻存管只能放菌域（isolate）位置，放进 FTA DNA 域一律拒绝（用户裁决：分开存放）。
-  // nodeId 是 slot/盒/层任一节点；空 = 未定位置，放行；历史 NULL 按菌域处理。
-  function tubeDomainError(nodeId) {
+  // 存储分域守卫 + 孔位防碰撞守卫：
+  // 1) 菌株冻存管只能放菌域（isolate）位置，放进 FTA DNA 域一律拒绝（用户裁决：分开存放）；
+  // 2) 若目标节点是具体孔位（kind='slot'）且管状态为「在存」，同一孔位不允许重叠放两支在存冻存管。
+  function tubePlaceError(nodeId, status, excludeTubeId = null) {
     if (!nodeId) return null;
-    const d = (get('SELECT domain FROM storage_node WHERE id=?', [nodeId]) || {}).domain || 'isolate';
-    return d === 'isolate' ? null : '该位置在 FTA DNA 域。菌株与 FTA DNA 分开存放，冻存管请选择菌域的位置';
+    const node = get('SELECT id, kind, domain, name FROM storage_node WHERE id=?', [nodeId]);
+    if (!node) return { code: 400, error: '目标存储位置不存在' };
+    if ((node.domain || 'isolate') !== 'isolate') {
+      return { code: 400, error: '该位置在 FTA DNA 域。菌株与 FTA DNA 分开存放，冻存管请选择菌域的位置' };
+    }
+    if (node.kind === 'slot' && (status || '在存') === '在存') {
+      const occ = excludeTubeId
+        ? get("SELECT id FROM tube WHERE storage_node_id=? AND status='在存' AND id<>? LIMIT 1", [nodeId, excludeTubeId])
+        : get("SELECT id FROM tube WHERE storage_node_id=? AND status='在存' LIMIT 1", [nodeId]);
+      if (occ) return { code: 409, error: `孔位 ${node.name || nodeId} 已被其他在存冻存管占用，请先移出原管或选择空孔` };
+    }
+    return null;
   }
   fastify.post('/api/isolates/:id/tubes', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
-    const d = req.body; const id = uuid();
-    const domErr = tubeDomainError(d.storage_node_id);
-    if (domErr) return reply.status(400).send({ error: domErr });
+    const d = req.body || {}; const id = uuid();
+    const placeErr = tubePlaceError(d.storage_node_id, d.status || '在存');
+    if (placeErr) return reply.status(placeErr.code).send({ error: placeErr.error });
     run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status,note) VALUES (?,?,?,?,?,?,?)',
       [id, req.params.id, d.storage_node_id || null, d.medium || 'water', d.filled_date || null, d.status || '在存', d.note || null]);
+    writeAudit({ table: 'tube', recordId: id, action: 'CREATE', req, after: { isolate_id: req.params.id, storage_node_id: d.storage_node_id || null, medium: d.medium || 'water', status: d.status || '在存' } });
     return { id };
   });
   fastify.patch('/api/tubes/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
-    const body = req.body; const cols = Object.keys(body).filter(k => ['storage_node_id','medium','filled_date','status','note'].includes(k));
-    if (cols.includes('storage_node_id')) {
-      const domErr = tubeDomainError(body.storage_node_id);
-      if (domErr) return reply.status(400).send({ error: domErr });
+    const cur = get('SELECT * FROM tube WHERE id=?', [req.params.id]);
+    if (!cur) return reply.status(404).send({ error: '未找到' });
+    const body = req.body || {};
+    const cols = Object.keys(body).filter(k => ['storage_node_id','medium','filled_date','status','note'].includes(k));
+    const nextNodeId = cols.includes('storage_node_id') ? body.storage_node_id : cur.storage_node_id;
+    const nextStatus = cols.includes('status') ? body.status : cur.status;
+    if (cols.includes('storage_node_id') || cols.includes('status')) {
+      const placeErr = tubePlaceError(nextNodeId, nextStatus, cur.id);
+      if (placeErr) return reply.status(placeErr.code).send({ error: placeErr.error });
     }
-    if (cols.length) run(`UPDATE tube SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+    if (cols.length) {
+      run(`UPDATE tube SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+      writeAudit({ table: 'tube', recordId: cur.id, action: 'UPDATE', req, after: Object.fromEntries(cols.map(c => [c, body[c]])) });
+    }
     return { success: true };
   });
   fastify.post('/api/isolates/:id/subcultures', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
-    const d = req.body; const iid = req.params.id; const eid = uuid(); let tubeId = null;
+    const d = req.body || {}; const iid = req.params.id; const eid = uuid(); let tubeId = null;
     if (d.new_tube) {
-      const domErr = tubeDomainError(d.new_tube.storage_node_id);
-      if (domErr) return reply.status(400).send({ error: domErr });
+      const placeErr = tubePlaceError(d.new_tube.storage_node_id, '在存');
+      if (placeErr) return reply.status(placeErr.code).send({ error: placeErr.error });
     }
-    const clock = d.return_date || d.activation_date;
+    const rawClock = d.return_date || d.activation_date || null;
+    const clock = rawClock ? (normalizeDateValue(rawClock) || rawClock) : null;
     // 操作人一律归属登录用户（忽略客户端传入的 operator）
     const operator = req.user.display_name || req.user.username;
     const kind = d.kind === 'tube' ? 'tube' : 'plate';
@@ -127,7 +202,10 @@ export default async function isolatesRoutes(fastify) {
         [tubeId, iid, d.new_tube.storage_node_id || null, d.new_tube.medium || d.medium || 'water', d.new_tube.filled_date || clock || null, '在存']); }
       run('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,result,return_date,new_tube_id,medium,note,created_by,kind) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
         [eid, iid, operator, d.activation_date || null, d.result || null, d.return_date || null, tubeId, d.medium || null, d.note || null, req.user.id, kind]);
-      run('UPDATE isolate SET last_activation_date=? WHERE id=?', [clock, iid]);
+      // 传代未成功时不刷新时钟；补录更早日期时不倒退时钟
+      if (clock && d.result !== '未成功') {
+        run("UPDATE isolate SET last_activation_date=? WHERE id=? AND (last_activation_date IS NULL OR last_activation_date='' OR last_activation_date <= ?)", [clock, iid, clock]);
+      }
     });
     writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req, after: { isolate_id: iid, kind, activation_date: d.activation_date, result: d.result } });
     return { id: eid, tubeId };

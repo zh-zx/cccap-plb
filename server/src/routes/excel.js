@@ -6,6 +6,8 @@ import { applyResultRow } from '../services/fta-import.js';
 import { applyIsolateRow } from '../services/isolate-import.js';
 import { applyBatchRow, applySampleRow } from '../services/fta-import-excel.js';
 import { writeAudit } from '../lib/audit.js';
+import { getSettingInt } from '../db/settings.js';
+import { readPartWithLimit } from '../lib/upload-safety.js';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
@@ -20,7 +22,11 @@ export default async function excelRoutes(fastify) {
   fastify.post('/api/excel/preview', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const file = await req.file();
     if (!file) return reply.status(400).send({ error: '没有文件' });
-    const rows = parseExcel(await file.toBuffer());
+    const maxMb = getSettingInt('upload.max_mb', 30);
+    let buf;
+    try { buf = await readPartWithLimit(file, maxMb * 1024 * 1024); }
+    catch { return reply.status(413).send({ error: `文件超过上传上限（${maxMb}MB）` }); }
+    const rows = parseExcel(buf);
     return { headers: rows.length ? Object.keys(rows[0]) : [], preview: rows.slice(0, 5), total: rows.length };
   });
 

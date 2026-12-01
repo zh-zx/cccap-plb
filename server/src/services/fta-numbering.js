@@ -49,16 +49,30 @@ function provCodeOf(province) {
   return code;
 }
 
-// 在给定执行句柄（tx 的 {run,get} 或全局）上对 scope 生成 count 个连续编号并推进计数器
+function existsNo(handle, no) {
+  return !!(
+    handle.get('SELECT 1 FROM fta_sample WHERE sample_no=?', [no])
+    || handle.get('SELECT 1 FROM fta_card WHERE card_no=?', [no])
+  );
+}
+
+// 在给定执行句柄（tx 的 {run,get} 或全局）上对 scope 生成 count 个不撞车的编号并推进计数器
 function allocateIn(handle, { country, year, province, count }) {
   const cc = String(country).toUpperCase();
   const code = cc === 'CN' ? provCodeOf(province) : null;
   const scope = scopeKey(cc, year, code);
   const row = handle.get('SELECT next_no FROM fta_no_counter WHERE scope=?', [scope]);
-  const next = row ? row.next_no : 1;
-  if (!row) handle.run('INSERT INTO fta_no_counter (scope, next_no) VALUES (?,?)', [scope, next]);
-  const nos = Array.from({ length: count }, (_, i) => formatNo(cc, year, code, next + i));
-  handle.run('UPDATE fta_no_counter SET next_no=? WHERE scope=?', [next + count, scope]);
+  let cur = row ? row.next_no : 1;
+  if (!row) handle.run('INSERT INTO fta_no_counter (scope, next_no) VALUES (?,?)', [scope, cur]);
+  const nos = [];
+  let guard = 0;
+  while (nos.length < count) {
+    if (++guard > count + 10000) throw new Error(`编号段 ${scope} 冲突过多，无法分配`);
+    const candidate = formatNo(cc, year, code, cur++);
+    if (existsNo(handle, candidate)) continue;
+    nos.push(candidate);
+  }
+  handle.run('UPDATE fta_no_counter SET next_no=? WHERE scope=?', [cur, scope]);
   return nos;
 }
 
@@ -68,27 +82,38 @@ export function allocateMany(opts, handle = null) {
   return tx(h => allocateIn(h, opts));
 }
 
-// 预览：只按当前计数器计算、不落库不推进
+// 预览：按当前计数器跳过已有撞车号计算、不落库不推进
 export function previewAllocation({ country, year, province, count }) {
   const cc = String(country).toUpperCase();
   const code = cc === 'CN' ? provCodeOf(province) : null;
   const scope = scopeKey(cc, year, code);
   const row = get('SELECT next_no FROM fta_no_counter WHERE scope=?', [scope]);
-  const next = row ? row.next_no : 1;
-  return Array.from({ length: count }, (_, i) => formatNo(cc, year, code, next + i));
+  let cur = row ? row.next_no : 1;
+  const handle = { get };
+  const nos = [];
+  let guard = 0;
+  while (nos.length < count) {
+    if (++guard > count + 10000) break;
+    const candidate = formatNo(cc, year, code, cur++);
+    if (existsNo(handle, candidate)) continue;
+    nos.push(candidate);
+  }
+  return nos;
 }
 
-// 存量播种：从 fta_sample.sample_no 解析各 scope 的 max 序号，next_no = max+1。
+// 存量播种：从 fta_sample.sample_no 与 fta_card.card_no 解析各 scope 的 max 序号，next_no = max+1。
 // 仅在 scope 不存在时插入（INSERT OR IGNORE）：已分配过的计数器绝不回退。返回播种的 scope 数。
 export function seedCounters() {
   const maxes = new Map();
-  for (const r of all("SELECT sample_no FROM fta_sample WHERE sample_no IS NOT NULL AND sample_no != ''")) {
-    const p = parseSampleNo(r.sample_no);
-    if (!p) continue;
+  const track = (raw) => {
+    const p = parseSampleNo(raw);
+    if (!p) return;
     const scope = scopeKey(p.cc, p.year, p.prov);
     const cur = maxes.get(scope);
     if (cur === undefined || p.serial > cur) maxes.set(scope, p.serial);
-  }
+  };
+  for (const r of all("SELECT sample_no FROM fta_sample WHERE sample_no IS NOT NULL AND sample_no != ''")) track(r.sample_no);
+  for (const r of all("SELECT card_no FROM fta_card WHERE card_no IS NOT NULL AND card_no != ''")) track(r.card_no);
   let seeded = 0;
   for (const [scope, max] of maxes) {
     const res = run('INSERT INTO fta_no_counter (scope, next_no) VALUES (?,?) ON CONFLICT(scope) DO NOTHING', [scope, max + 1]);

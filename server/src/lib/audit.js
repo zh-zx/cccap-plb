@@ -17,5 +17,5 @@ export function writeAudit({ table, recordId, action, before, after, req }) {
         req?.ip || '',
       ],
     );
-  } catch (_) { /* 审计失败不阻断业务 */ }
+  } catch (e) { console.error('[audit] writeAudit failed:', e?.message || e); }
 }

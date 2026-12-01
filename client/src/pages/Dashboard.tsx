@@ -1,11 +1,18 @@
 import { useEffect, useState } from 'react';
-import { CalendarClock, Inbox, ClipboardList, SlidersHorizontal, ArrowUp, ArrowDown } from 'lucide-react';
+import { CalendarClock, Inbox, ClipboardList, SlidersHorizontal, ArrowUp, ArrowDown, ShieldAlert } from 'lucide-react';
 import { api } from '../api';
 import { PageHeader, StatCard, EmptyState, SectionCard, Modal, toast } from '../components/ui';
 import { useDict, dictLabel } from './operator/shared';
 
 type Summary = { samples_total: number; isolates_total: number; due_overdue: number; due_soon: number };
 type DueRow = { id: string; isolate_no: string; due_date: string | null; overdue: boolean; due_soon: boolean; days_left: number | null };
+type RiskData = {
+  active_total: number;
+  counts: { no_tube: number; single_tube: number; single_device: number; multi_device_safe: number };
+  no_tube: Array<{ id: string; isolate_no: string; devices: string[] }>;
+  single_tube: Array<{ id: string; isolate_no: string; devices: string[] }>;
+  single_device: Array<{ id: string; isolate_no: string; tube_count: number; devices: string[] }>;
+};
 type Msg = { id: string; title: string; body?: string; created_at: string; read_flag: number; ref_table?: string | null };
 type WorkRecord = { id: string; op_date: string; op_type: string; count: number; operator: string };
 type DashPref = { order: string[]; hidden: string[] };
@@ -24,6 +31,7 @@ const QUICK: { label: string; href: string; adminOnly?: boolean }[] = [
 const MODULES: { id: string; label: string; desc: string }[] = [
   { id: 'stats', label: '数据统计', desc: '样品 / 菌株数量与到期概况' },
   { id: 'due', label: '到期 / 传代提醒', desc: '逾期与 30 天内临期的菌株' },
+  { id: 'risk', label: '保藏备份风险', desc: '无在存管 / 仅单管 / 同设备单点保藏预警' },
   { id: 'quick', label: '快捷入口', desc: '常用页面的跳转按钮' },
   { id: 'msgs', label: '最新消息', desc: '系统提醒与通知' },
   { id: 'recent', label: '最近操作记录', desc: '工作记录的最近几条（录入/巡检）' },
@@ -33,6 +41,7 @@ const DEFAULT_ORDER = MODULES.map(m => m.id);
 export default function Dashboard({ user }: { user?: any }) {
   const [sum, setSum] = useState<Summary | null>(null);
   const [due, setDue] = useState<DueRow[]>([]);
+  const [risk, setRisk] = useState<RiskData | null>(null);
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [unread, setUnread] = useState(0);
   const [recent, setRecent] = useState<WorkRecord[]>([]);
@@ -48,8 +57,14 @@ export default function Dashboard({ user }: { user?: any }) {
   useEffect(() => {
     (async () => {
       try {
-        const [s, d, m] = await Promise.all([api('/api/stats/summary'), api('/api/isolates/due'), api('/api/messages')]);
+        const [s, d, m, rk] = await Promise.all([
+          api('/api/stats/summary'),
+          api('/api/isolates/due'),
+          api('/api/messages'),
+          api<RiskData>('/api/stats/preservation-risk').catch(() => null),
+        ]);
         setSum(s); setDue(d.rows || []); setMsgs((m.items || []).slice(0, 5)); setUnread(m.unread || 0);
+        if (rk) setRisk(rk);
       } catch { /* 无数据/未登录时保持空态 */ } finally { setLoading(false); }
     })();
     (async () => {
@@ -112,6 +127,43 @@ export default function Dashboard({ user }: { user?: any }) {
           )}
         </SectionCard>
       );
+      case 'risk': {
+        const c = risk?.counts;
+        const riskyCount = (c?.no_tube || 0) + (c?.single_tube || 0) + (c?.single_device || 0);
+        const examples = [
+          ...(risk?.no_tube || []).slice(0, 3).map(x => ({ ...x, tag: '无在存管', tone: 'danger' })),
+          ...(risk?.single_tube || []).slice(0, 3).map(x => ({ ...x, tag: '仅 1 支管', tone: 'warn' })),
+          ...(risk?.single_device || []).slice(0, 2).map(x => ({ ...x, tag: `仅单设备(${x.devices[0] || '未分'})`, tone: 'warn' })),
+        ].slice(0, 5);
+        return (
+          <SectionCard key={id} eyebrow="质控" title="保藏备份风险" actions={<a className="btn btn-ghost btn-sm" href="#/isolate">核查菌株 →</a>}>
+            {!risk || risk.active_total === 0 ? (
+              <EmptyState icon={<ShieldAlert size={20} />} title="暂无在保菌株" hint="录入在保菌株后自动评估双设备冗余风险" />
+            ) : (
+              <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <span className={`pill ${c!.no_tube > 0 ? 'danger' : 'ok'}`}>无管 {c!.no_tube}</span>
+                  <span className={`pill ${c!.single_tube > 0 ? 'warn' : 'ok'}`}>单管 {c!.single_tube}</span>
+                  <span className={`pill ${c!.single_device > 0 ? 'warn' : 'ok'}`}>单设备 {c!.single_device}</span>
+                  <span className="pill ok">跨设备安全 {c!.multi_device_safe}</span>
+                </div>
+                {riskyCount === 0 ? (
+                  <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>所有在保菌株（{risk.active_total} 株）均已跨设备多管保藏。</div>
+                ) : (
+                  <div>
+                    {examples.map(r => (
+                      <div key={r.id + r.tag} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+                        <span className="mono" style={{ fontWeight: 600 }}>{r.isolate_no}</span>
+                        <span className={`pill ${r.tone}`}>{r.tag}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </SectionCard>
+        );
+      }
       case 'quick': return (
         <SectionCard key={id} eyebrow="导航" title="快捷入口">
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>

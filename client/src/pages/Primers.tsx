@@ -106,7 +106,7 @@ export default function Primers() {
   const loadPrimers = async () => {
     setLoading(true);
     try {
-      const r = await api(`/api/primers${qs({ q, low: lowOnly ? '1' : '', page, size: SIZE })}`);
+      const r = await api(`/api/primers${qs({ q, low: lowOnly ? '1' : '', limit: SIZE, offset: (page - 1) * SIZE })}`);
       setRows(r.rows || []); setTotal(r.total || 0);
     } catch (e: any) { toast(e.message || '加载失败', 'danger'); }
     setLoading(false);
@@ -139,8 +139,20 @@ export default function Primers() {
     if (!form.name.trim()) return toast('名称不能为空', 'warn');
     setSaving(true);
     try {
-      if (editing === 'new') { await api('/api/primers', { method: 'POST', body: JSON.stringify(form) }); toast('已新增引物'); }
-      else { await api(`/api/primers/${editing.id}`, { method: 'PATCH', body: JSON.stringify(form) }); toast('已保存'); }
+      if (editing === 'new') {
+        await api('/api/primers', { method: 'POST', body: JSON.stringify(form) });
+        toast('已新增引物');
+      } else {
+        // 修改序列且用户未手动改 tm/mw 时，省略未改动的 tm/mw 让后端按新序列重算（避免回传旧值锁死手改）
+        const payload: any = { ...form };
+        const seqChanged = cleanSeq(form.sequence) !== cleanSeq(editing.sequence || '');
+        if (seqChanged) {
+          if (String(form.tm ?? '') === String(editing.tm ?? '')) delete payload.tm;
+          if (String(form.mw ?? '') === String(editing.mw ?? '')) delete payload.mw;
+        }
+        await api(`/api/primers/${editing.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        toast('已保存');
+      }
       setEditing(null); loadPrimers();
     } catch (e: any) { toast(e.message || '保存失败', 'danger'); }
     setSaving(false);
@@ -161,7 +173,7 @@ export default function Primers() {
   };
   const ensureOptions = async () => {
     // 每次打开弹层都重拉：新建/编辑引物后下拉要能看到最新数据（不能只拉一次）
-    try { const r = await api(`/api/primers${qs({ page: 1, size: 500 })}`); setPrimerOptions(r.rows || []); } catch {}
+    try { const r = await api(`/api/primers${qs({ limit: 500, offset: 0 })}`); setPrimerOptions(r.rows || []); } catch {}
   };
   const savePair = async () => {
     if (!pairForm.name.trim()) return toast('名称不能为空', 'warn');
@@ -272,13 +284,16 @@ export default function Primers() {
                   <th>名称</th><th>正向 → 反向</th><th>目标</th><th>Marker</th><th className="num">预期产物 bp</th><th className="ta-r">操作</th>
                 </tr></thead>
                 <tbody>
-                  {pairs.map((p) => (
+                  {pairs.map((p) => {
+                    const fMods = [p.forward_mod, p.forward_mod_3p].filter(Boolean).join('/');
+                    const rMods = [p.reverse_mod_5p, p.reverse_mod].filter(Boolean).join('/');
+                    return (
                     <tr key={p.id}>
                       <td>{p.name}</td>
                       <td className="num" style={{ fontSize: 'var(--fs-sm)' }}>
-                        <b>{p.forward_name || '（已删除）'}</b>{p.forward_mod ? `（${p.forward_mod}）` : ''}{p.forward_tm != null ? ` Tm ${p.forward_tm}` : ''}
+                        <b>{p.forward_name || '（已删除）'}</b>{fMods ? `（${fMods}）` : ''}{p.forward_tm != null ? ` Tm ${p.forward_tm}` : ''}
                         {' → '}
-                        <b>{p.reverse_name || '（已删除）'}</b>{p.reverse_mod ? `（${p.reverse_mod}）` : ''}{p.reverse_tm != null ? ` Tm ${p.reverse_tm}` : ''}
+                        <b>{p.reverse_name || '（已删除）'}</b>{rMods ? `（${rMods}）` : ''}{p.reverse_tm != null ? ` Tm ${p.reverse_tm}` : ''}
                       </td>
                       <td>{p.target || '—'}</td>
                       <td>{p.marker || '—'}</td>
@@ -288,7 +303,8 @@ export default function Primers() {
                         <button className="btn btn-ghost btn-sm" onClick={() => delPair(p)} title="删除"><Trash2 size={14} /></button>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                   {pairs.length === 0 && <tr><td colSpan={6}><EmptyState icon={<Dna size={22} />} title="还没有引物对" hint="先在「引物」页签登记正、反向引物，再点「新增引物对」把它们组成一对。" /></td></tr>}
                 </tbody>
               </table>

@@ -14,8 +14,12 @@ export function resolveCardLocation(storageNodeId) {
   const node = get('SELECT * FROM storage_node WHERE id=?', [storageNodeId]);
   if (!node) return null;
   if (node.kind === 'box') return { box: node, slot: null };
+  const visited = new Set([node.id]);
   let cur = node;
-  while (cur && cur.parent_id) {
+  let depth = 0;
+  while (cur && cur.parent_id && ++depth <= 16) {
+    if (visited.has(cur.parent_id)) break;
+    visited.add(cur.parent_id);
     const p = get('SELECT * FROM storage_node WHERE id=?', [cur.parent_id]);
     if (!p) break;
     if (p.kind === 'box') return { box: p, slot: node.kind === 'slot' ? node : null };

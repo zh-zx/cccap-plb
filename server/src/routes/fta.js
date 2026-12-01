@@ -6,12 +6,14 @@ import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { clampLimit, clampOffset } from '../lib/pagination.js';
-import { normalizeSample } from '../services/fta.js';
-import { PROVINCE_CODE, allocateMany, previewAllocation } from '../services/fta-numbering.js';
+import { normalizeSample, serializeGenotypes } from '../services/fta.js';
+import { PROVINCE_CODE, allocateMany, previewAllocation, parseSampleNo } from '../services/fta-numbering.js';
 import { analyzeSampling, confirmSampling, uploadDir, buildSamplingTemplate } from '../services/fta-sampling-import.js';
 import { analyzeSsr, confirmSsr } from '../services/fta-ssr-import.js';
 import { nodePath, dnaBoxStats, parseWell } from '../services/fta-dna.js';
 import { archiveBoxes, archiveBoxDetail, cardSamples, resolveCardLocation, locateCard } from '../services/fta-archive.js';
+import { getSettingInt } from '../db/settings.js';
+import { readPartWithLimit } from '../lib/upload-safety.js';
 
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
@@ -21,7 +23,7 @@ function like(v) { return `%${String(v ?? '')}%`; }
 // PROGRESS_SQL 主查询与 progress_counts 计数查询复用同一常量，避免两处漂移。
 const PROGRESS_STAGES = ['未开始', '进行中', '失败', '已到 PCR', '已到 测序', '待出结果', '已出结果'];
 const PROGRESS_SQL = `CASE
-  WHEN f.result_status IN ('成功','Failed','存疑') THEN '已出结果'
+  WHEN f.result_status IN ('成功','Failed','存疑','对照') THEN '已出结果'
   WHEN '失败' IN (f.extract_status, f.pcr_status, f.seq_status) THEN '失败'
   WHEN '进行中' IN (f.extract_status, f.pcr_status, f.seq_status) THEN '进行中'
   WHEN f.seq_status = '完成' THEN '待出结果'
@@ -82,11 +84,15 @@ export default async function ftaRoutes(fastify) {
       [id, d.batch_no || d.card_no_start || id.slice(0, 8), d.send_date || null, d.send_year || null, d.card_type || null, +d.quantity || 0,
        d.card_no_start || null, d.card_no_end || null, d.recipient || null, d.country || null, d.contact || null, d.address || null,
        d.courier || null, d.tracking_no || null, d.status || 'issued', d.note || null, req.user.id]);
+    writeAudit({ table: 'fta_batch', recordId: id, action: 'CREATE', req, after: { batch_no: d.batch_no || d.card_no_start, quantity: +d.quantity || 0, country: d.country } });
     return { id };
   });
   fastify.put('/api/fta/batches/:id', { preHandler: [authMiddleware, canEdit] }, async (req) => {
     const d = req.body; const cols = Object.keys(d).filter(k => ['send_date','send_year','card_type','quantity','card_no_start','card_no_end','recipient','country','contact','address','courier','tracking_no','status','note'].includes(k));
-    if (cols.length) run(`UPDATE fta_batch SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => d[c]), req.params.id]);
+    if (cols.length) {
+      run(`UPDATE fta_batch SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => d[c]), req.params.id]);
+      writeAudit({ table: 'fta_batch', recordId: req.params.id, action: 'UPDATE', req, after: Object.fromEntries(cols.map(c => [c, d[c]])) });
+    }
     return { success: true };
   });
   fastify.get('/api/fta/batches/:id/returns', { preHandler: [authMiddleware] }, async (req) =>
@@ -130,14 +136,34 @@ export default async function ftaRoutes(fastify) {
     if (!d.country) return reply.status(400).send({ error: '请选择来源地区' });
     const first = String(d.card_no_first || '').trim(), last = String(d.card_no_last || '').trim();
     if (!!first !== !!last) return reply.status(400).send({ error: '首卡号与末卡号要同时填写（或都留空）' });
-    if (first && last && first > last) return reply.status(400).send({ error: '首卡号应不大于末卡号（如 TH-2019-01 至 TH-2019-40）' });
+    const pf = first ? parseSampleNo(first) : null;
+    const pl = last ? parseSampleNo(last) : null;
+    const sameNumericScope = !!(pf && pl && pf.cc === pl.cc && pf.year === pl.year && (pf.prov || '') === (pl.prov || ''));
+    if (first && last) {
+      if (sameNumericScope) {
+        if (pf.serial > pl.serial) return reply.status(400).send({ error: '首卡号序号应不大于末卡号（如 TH-2019-01 至 TH-2019-40）' });
+      } else if (first > last) {
+        return reply.status(400).send({ error: '首卡号应不大于末卡号（如 TH-2019-01 至 TH-2019-40）' });
+      }
+    }
     const id = uuid();
     const out = tx((h) => {
       h.run(`INSERT INTO fta_return (id,batch_id,return_date,return_year,sender,quantity,country,province,courier,tracking_no,note,created_by) VALUES (?,NULL,?,?,?,?,?,?,?,?,?,?)`,
         [id, d.return_date || null, String(d.return_year), d.sender || null, +d.quantity || 0, String(d.country), d.province || null, d.courier || null, d.tracking_no || null, d.note || null, req.user.id]);
       let linked = 0, skipped = 0;
       if (first && last) {
-        for (const c of h.all('SELECT id, card_no, return_id FROM fta_card WHERE card_no>=? AND card_no<=?', [first, last])) {
+        let candidates;
+        if (sameNumericScope) {
+          // 按标准编号数值序比对：避免字典序把 TH-2019-100..399 误吞进 TH-2019-01..40
+          const prefix = pf.cc === 'CN' ? `CN-${pf.year}-${pf.prov}%` : `${pf.cc}-${pf.year}-%`;
+          candidates = h.all('SELECT id, card_no, return_id FROM fta_card WHERE card_no LIKE ?', [prefix]).filter((c) => {
+            const p = parseSampleNo(c.card_no);
+            return p && p.cc === pf.cc && p.year === pf.year && (p.prov || '') === (pf.prov || '') && p.serial >= pf.serial && p.serial <= pl.serial;
+          });
+        } else {
+          candidates = h.all('SELECT id, card_no, return_id FROM fta_card WHERE card_no>=? AND card_no<=?', [first, last]);
+        }
+        for (const c of candidates) {
           if (c.return_id) { skipped++; continue; }
           h.run('UPDATE fta_card SET return_id=? WHERE id=?', [id, c.id]);
           linked++;
@@ -184,6 +210,7 @@ export default async function ftaRoutes(fastify) {
     const d = req.body; const id = uuid();
     run(`INSERT INTO fta_card (id,card_no,batch_id,sample_count,storage_node_id,country,sample_year,province,return_date,note) VALUES (?,?,?,?,?,?,?,?,?,?)`,
       [id, d.card_no, d.batch_id || null, +d.sample_count || 1, d.storage_node_id || null, d.country || null, d.sample_year || null, d.province || null, d.return_date || null, d.note || null]);
+    writeAudit({ table: 'fta_card', recordId: id, action: 'CREATE', req, after: { card_no: d.card_no, country: d.country, sample_year: d.sample_year } });
     return { id };
   });
 
@@ -254,16 +281,76 @@ export default async function ftaRoutes(fastify) {
     }
     return { ...row, card, dna_location };
   });
-  fastify.post('/api/fta/samples', { preHandler: [authMiddleware, canEdit] }, async (req) => {
+  fastify.post('/api/fta/samples', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const s = normalizeSample(req.body); const id = uuid();
-    run(`INSERT INTO fta_sample (id,sample_no,card_id,well_no,host,variety,sampler,collect_year,collect_month,collect_day,nearby_town,longitude,latitude,country,province,old_card_no,note,extract_status,extract_date,extract_operator,dna_location_node_id,pcr_status,pcr_date,seq_status,seq_date,result_status,genotype_json,isolate_id,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [id, s.sample_no, s.card_id || null, s.well_no, s.host || null, s.variety || null, s.sampler || null, s.collect_year || null, s.collect_month || null, s.collect_day || null, s.nearby_town || null, s.longitude, s.latitude, s.country || null, s.province || null, s.old_card_no || null, s.note || null, s.extract_status || '未开始', s.extract_date || null, s.extract_operator || null, s.dna_location_node_id || null, s.pcr_status || '未开始', s.pcr_date || null, s.seq_status || '未开始', s.seq_date || null, s.result_status, s.genotype_json, s.isolate_id || null, req.user.id]);
+    if (s.dna_location_node_id) {
+      const n = get('SELECT id, domain FROM storage_node WHERE id=?', [s.dna_location_node_id]);
+      if (!n) return reply.status(400).send({ error: 'DNA 存储位置不存在' });
+      if ((n.domain || 'isolate') !== 'fta_dna') return reply.status(400).send({ error: 'DNA 只能存放在 FTA DNA 域的存储位置中' });
+    }
+    const isoId = s.isolate_id ? String(s.isolate_id).trim() : null;
+    if (isoId && !get('SELECT id FROM isolate WHERE id=?', [isoId])) {
+      return reply.status(400).send({ error: '关联的菌株不存在' });
+    }
+    tx((h) => {
+      h.run(`INSERT INTO fta_sample (id,sample_no,card_id,well_no,host,variety,sampler,collect_year,collect_month,collect_day,nearby_town,longitude,latitude,country,province,old_card_no,note,extract_status,extract_date,extract_operator,dna_location_node_id,pcr_status,pcr_date,seq_status,seq_date,result_status,genotype_json,isolate_id,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, s.sample_no, s.card_id || null, s.well_no, s.host || null, s.variety || null, s.sampler || null, s.collect_year || null, s.collect_month || null, s.collect_day || null, s.nearby_town || null, s.longitude, s.latitude, s.country || null, s.province || null, s.old_card_no || null, s.note || null, s.extract_status || '未开始', s.extract_date || null, s.extract_operator || null, s.dna_location_node_id || null, s.pcr_status || '未开始', s.pcr_date || null, s.seq_status || '未开始', s.seq_date || null, s.result_status, s.genotype_json, isoId, req.user.id]);
+      if (isoId) h.run('UPDATE isolate SET source_sample_id=? WHERE id=?', [id, isoId]);
+    });
+    writeAudit({ table: 'fta_sample', recordId: id, action: 'CREATE', req, after: { sample_no: s.sample_no, country: s.country, result_status: s.result_status } });
     return { id };
   });
   fastify.patch('/api/fta/samples/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const cur = get('SELECT * FROM fta_sample WHERE id=?', [req.params.id]);
+    if (!cur) return reply.status(404).send({ error: '未找到' });
     const allowed = ['host','variety','sampler','collect_year','collect_month','collect_day','nearby_town','longitude','latitude','country','province','old_card_no','note','extract_status','extract_date','extract_operator','dna_location_node_id','pcr_status','pcr_date','seq_status','seq_date','result_status','genotype_json','isolate_id','well_no','seq_batch_id','result_file_path'];
-    const body = { ...req.body };
+    const body = { ...(req.body || {}) };
     if ('genotype' in body) { const n = normalizeSample({ genotype: body.genotype, result_status: body.result_status }); body.genotype_json = n.genotype_json; body.result_status = n.result_status; delete body.genotype; }
+    else if ('genotype_json' in body) {
+      // 直接传 genotype_json 时必须校验/规整为合法 JSON 字符串数组，避免损坏统计页 json_each
+      if (body.genotype_json === null || body.genotype_json === '') body.genotype_json = '[]';
+      else if (Array.isArray(body.genotype_json)) body.genotype_json = serializeGenotypes(body.genotype_json);
+      else if (typeof body.genotype_json === 'string') {
+        try {
+          const parsed = JSON.parse(body.genotype_json);
+          if (!Array.isArray(parsed)) return reply.status(400).send({ error: 'genotype_json 必须是 JSON 字符串数组' });
+          body.genotype_json = serializeGenotypes(parsed);
+        } catch {
+          return reply.status(400).send({ error: 'genotype_json 不是合法的 JSON 数组' });
+        }
+      } else {
+        return reply.status(400).send({ error: 'genotype_json 必须是 JSON 字符串数组' });
+      }
+    }
+    // 经纬度边界守卫
+    if ('latitude' in body && body.latitude !== null && body.latitude !== '') {
+      const lat = Number(body.latitude);
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90) return reply.status(400).send({ error: '纬度必须在 -90 到 90 之间' });
+      body.latitude = lat;
+    } else if (body.latitude === '') body.latitude = null;
+    if ('longitude' in body && body.longitude !== null && body.longitude !== '') {
+      const lng = Number(body.longitude);
+      if (!Number.isFinite(lng) || lng < -180 || lng > 180) return reply.status(400).send({ error: '经度必须在 -180 到 180 之间' });
+      body.longitude = lng;
+    } else if (body.longitude === '') body.longitude = null;
+    // DNA 存储分域守卫：单样编辑同样只能绑定 fta_dna 域节点（空/null = 清空位置）
+    if ('dna_location_node_id' in body) {
+      const nid = body.dna_location_node_id ? String(body.dna_location_node_id).trim() : null;
+      if (nid) {
+        const node = get('SELECT id, domain FROM storage_node WHERE id=?', [nid]);
+        if (!node) return reply.status(400).send({ error: 'DNA 存储位置不存在' });
+        if ((node.domain || 'isolate') !== 'fta_dna') return reply.status(400).send({ error: 'DNA 只能存放在 FTA DNA 域的存储位置中' });
+      }
+      body.dna_location_node_id = nid;
+    }
+    // 菌株关联校验与双向同步准备
+    if ('isolate_id' in body) {
+      const iid = body.isolate_id ? String(body.isolate_id).trim() : null;
+      if (iid && !get('SELECT id FROM isolate WHERE id=?', [iid])) {
+        return reply.status(400).send({ error: '关联的菌株不存在' });
+      }
+      body.isolate_id = iid;
+    }
     // F6：seq_batch_id 非空时必须是真实存在的送测批次（空/null = 移出批次）；result_file_path 限长
     if ('seq_batch_id' in body && body.seq_batch_id != null && String(body.seq_batch_id).trim() !== '') {
       const bid = String(body.seq_batch_id).trim();
@@ -276,7 +363,15 @@ export default async function ftaRoutes(fastify) {
       body.result_file_path = p || null;
     }
     const cols = Object.keys(body).filter(k => allowed.includes(k));
-    if (cols.length) run(`UPDATE fta_sample SET ${cols.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+    if (cols.length) {
+      tx((h) => {
+        h.run(`UPDATE fta_sample SET ${cols.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
+        if ('isolate_id' in body && body.isolate_id !== cur.isolate_id) {
+          if (cur.isolate_id) h.run('UPDATE isolate SET source_sample_id=NULL WHERE id=? AND source_sample_id=?', [cur.isolate_id, cur.id]);
+          if (body.isolate_id) h.run('UPDATE isolate SET source_sample_id=? WHERE id=?', [cur.id, body.isolate_id]);
+        }
+      });
+    }
     writeAudit({ table: 'fta_sample', recordId: req.params.id, action: 'UPDATE', req, after: body });
     return { sample: get('SELECT * FROM fta_sample WHERE id=?', [req.params.id]) };
   });
@@ -371,11 +466,18 @@ export default async function ftaRoutes(fastify) {
   const pubMatch = ({ row_index, sample_no, card_no, will_update, skipped_existing }) => ({ row_index, sample_no, card_no, will_update, skipped_existing });
 
   fastify.post('/api/fta/sampling-import', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const maxMb = getSettingInt('upload.max_mb', 30);
+    const maxBytes = maxMb * 1024 * 1024;
     let buf = null, filename = '';
     const fields = {};
-    for await (const part of req.parts()) {
-      if (part.type === 'file') { buf = await part.toBuffer(); filename = part.filename || ''; }
-      else fields[part.fieldname] = part.value;
+    try {
+      for await (const part of req.parts()) {
+        if (part.type === 'file') { buf = await readPartWithLimit(part, maxBytes); filename = part.filename || ''; }
+        else fields[part.fieldname] = part.value;
+      }
+    } catch (e) {
+      if (e.statusCode === 413) return reply.status(413).send({ error: `文件超过上传上限（${maxMb}MB）` });
+      throw e;
     }
     if (!buf || !buf.length) return reply.status(400).send({ error: '没有文件' });
     const mode = fields.mode || 'fill_blank';
@@ -386,7 +488,9 @@ export default async function ftaRoutes(fastify) {
     const dir = uploadDir();
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     const id = uuid();
-    const storedPath = path.join(dir, `${id}${path.extname(filename || '') || '.xlsx'}`);
+    const rawExt = path.extname(filename || '').toLowerCase();
+    const safeExt = ['.xlsx', '.xls', '.csv'].includes(rawExt) ? rawExt : '.xlsx';
+    const storedPath = path.join(dir, `${id}${safeExt}`);
     fs.writeFileSync(storedPath, buf);
     const meta = { identity: plan.identity, mode, country_map: plan.country_map, country_unknown: plan.country_unknown };
     run(`INSERT INTO fta_import (id, kind, filename, stored_path, meta_json, total_rows, matched_count, unmatched_json, imported_by, note) VALUES (?,?,?,?,?,?,?,?,?,?)`,
@@ -448,11 +552,18 @@ export default async function ftaRoutes(fastify) {
     ({ row_index, sample_id, sample_no, card_no, genotype_old, genotype_new, result_status_new, alleles_old, alleles_new, duplicates, writes });
 
   fastify.post('/api/fta/ssr-import', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+    const maxMb = getSettingInt('upload.max_mb', 30);
+    const maxBytes = maxMb * 1024 * 1024;
     let buf = null, filename = '';
     const fields = {};
-    for await (const part of req.parts()) {
-      if (part.type === 'file') { buf = await part.toBuffer(); filename = part.filename || ''; }
-      else fields[part.fieldname] = part.value;
+    try {
+      for await (const part of req.parts()) {
+        if (part.type === 'file') { buf = await readPartWithLimit(part, maxBytes); filename = part.filename || ''; }
+        else fields[part.fieldname] = part.value;
+      }
+    } catch (e) {
+      if (e.statusCode === 413) return reply.status(413).send({ error: `文件超过上传上限（${maxMb}MB）` });
+      throw e;
     }
     if (!buf || !buf.length) return reply.status(400).send({ error: '没有文件' });
     const mode = fields.mode || 'fill_blank';
@@ -471,7 +582,9 @@ export default async function ftaRoutes(fastify) {
       const dir = uploadDir();
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
       const id = uuid();
-      const storedPath = path.join(dir, `${id}${path.extname(filename || '') || '.xlsx'}`);
+      const rawExt = path.extname(filename || '').toLowerCase();
+      const safeExt = ['.xlsx', '.xls', '.csv'].includes(rawExt) ? rawExt : '.xlsx';
+      const storedPath = path.join(dir, `${id}${safeExt}`);
       fs.writeFileSync(storedPath, buf);
       return { id, storedPath };
     };
