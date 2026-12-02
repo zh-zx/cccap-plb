@@ -13,10 +13,11 @@ const VIEWS = [['list', '列表'], ['card', '卡片']] as const;
 // v1.20.14 需求 1b：传代历史的类型标签补齐「活化」并写白话——转板即「转接培养基」；
 // 行内随行显示培养基/介质，让每条活动一眼看清做了什么。
 // Batch2 补充：淘汰/丢弃、单独转接培养基两类活动也给出中文标签；ISO_STATUSES 供状态筛选。
-const SC_KIND_LABEL: Record<string, string> = { activate: '活化', plate: '转板（转接培养基）', tube: '转冻存管', discard: '淘汰/丢弃', medium: '转接培养基' };
+const SC_KIND_LABEL: Record<string, string> = { activate: '活化', plate: '转板（转接培养基）', tube: '转冻存管', discard: '状态/停保留痕', medium: '转接培养基' };
 const MEDIUM_ZH: Record<string, string> = { water: '水', ln2: '液氮', dmso: 'DMSO', liquid_nitrogen: '液氮' };
 const mediumZh = (m?: string | null) => (m ? (MEDIUM_ZH[m] || m) : '');
-const ISO_STATUSES = ['在保', '污染淘汰', '失活', '移出'] as const;
+const ISO_STATUSES = ['在保', '长势不良', '失活', '丢失', '污染停保', '移出'] as const;
+const STOPPED_SET = new Set(['失活', '丢失', '污染停保', '污染淘汰']);
 // 批量编辑可选字段的中文名（弹层提示用）
 const BATCH_LABEL: Record<string, string> = { country:'地区', host:'寄主', region:'省/州', isolation_year:'分离年份', source_org:'来源院所', status:'保藏状态', note:'备注' };
 
@@ -29,21 +30,35 @@ function DuePill({ due }: { due: any }) {
 function StatusBadge({ status }: { status?: string }) {
   const s = status || '在保';
   if (s === '在保') return <span className="pill ok">在保</span>;
+  if (s === '长势不良') return <span className="pill warn" title="长势差/需优先关注抢救，仍参与提醒与待办">长势不良</span>;
+  if (STOPPED_SET.has(s)) return <span className="pill danger" title="已停保（保留完整历史留痕，不删除；可导出补引清单向原保存单位重新索要，日后录活化/转管自动恢复在保）">{s}</span>;
   return <span className="pill warn">{s}</span>;
 }
 
 // 最新一次巡检状态 pill：open = 未解决异常（红）；resolved = 已处理（绿/灰）；normal = 正常（绿）；空 = 未巡检。
 function InspPill({ iso }: { iso: any }) {
-  if (!iso.last_insp_status) return <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>未巡检</span>;
+  if (!iso.last_insp_status) {
+    if (iso.open_insp_count > 0) {
+      return <span className="pill warn" title="活化/转板存在未解决巡检异常（见「待办」tab）">过程异常({iso.open_insp_count})</span>;
+    }
+    return <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>未巡检</span>;
+  }
   const isOpen = iso.last_insp_status === 'open';
   const isResolved = iso.last_insp_status === 'resolved';
-  const tip = `最新巡检（${iso.last_insp_date || '日期未填'}）：${isOpen ? (iso.last_insp_issue || '异常未解决') : isResolved ? `已解决（${iso.last_insp_issue || '异常'}）` : '正常'}`;
-  return <span className={`pill ${isOpen ? 'danger' : 'ok'}`} title={tip}>{isOpen ? '异常' : isResolved ? '已处理' : '正常'}</span>;
+  const tip = `最新冻存管巡检（${iso.last_insp_date || '日期未填'}）：${isOpen ? (iso.last_insp_issue || '异常未解决') : isResolved ? `已解决（${iso.last_insp_issue || '异常'}）` : '正常'}`;
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+      <span className={`pill ${isOpen ? 'danger' : 'ok'}`} title={tip}>{isOpen ? '异常' : isResolved ? '已处理' : '正常'}</span>
+      {!isOpen && iso.open_insp_count > 0 && (
+        <span className="pill warn" title="活化/转板存在未解决巡检异常（见「待办」tab）">过程异常({iso.open_insp_count})</span>
+      )}
+    </span>
+  );
 }
 
 export default function Isolates() {
   const [rows,setRows]=useState<any[]>([]); const [total,setTotal]=useState(0);
-  const [page,setPage]=useState(1); const size=25; const [q,setQ]=useState(''); const [country,setCountry]=useState(''); const [statusFilter,setStatusFilter]=useState('');
+  const [page,setPage]=useState(1); const size=25; const [q,setQ]=useState(''); const [country,setCountry]=useState(''); const [statusFilter,setStatusFilter]=useState(''); const [attentionOnly,setAttentionOnly]=useState(false);
   const [dict,setDict]=useState<any>({});
   const [addOpen,setAddOpen]=useState(false); const [add,setAdd]=useState<any>({...emptyIso});
   const [sel,setSel]=useState<any>(null); const [detail,setDetail]=useState<any>(null);
@@ -59,10 +74,10 @@ export default function Isolates() {
   const [batchOpen,setBatchOpen]=useState(false); const [batchField,setBatchField]=useState('country'); const [batchValue,setBatchValue]=useState(''); const [batchSaving,setBatchSaving]=useState(false);
   const [impOpen,setImpOpen]=useState(false); const [impFileName,setImpFileName]=useState(''); const [impHeaders,setImpHeaders]=useState<string[]>([]); const [impRows,setImpRows]=useState<any[]>([]); const [impBusy,setImpBusy]=useState(false); const [impRes,setImpRes]=useState<any>(null);
 
-  async function load(){ const r=await api('/api/isolates'+qs({q,country,status:statusFilter,limit:size,offset:(page-1)*size})); setRows(r.rows); setTotal(r.total); }
-  async function loadCards(){ const r=await api('/api/isolates'+qs({q,country,status:statusFilter,limit:200,offset:0})); setCardRows(r.rows); }
-  useEffect(()=>{load();},[page,q,country,statusFilter]);
-  useEffect(()=>{ if(view==='card') loadCards(); },[view,q,country,statusFilter]);
+  async function load(){ const r=await api('/api/isolates'+qs({q,country,status:statusFilter,attention:attentionOnly?'1':'',limit:size,offset:(page-1)*size})); setRows(r.rows); setTotal(r.total); }
+  async function loadCards(){ const r=await api('/api/isolates'+qs({q,country,status:statusFilter,attention:attentionOnly?'1':'',limit:200,offset:0})); setCardRows(r.rows); }
+  useEffect(()=>{load();},[page,q,country,statusFilter,attentionOnly]);
+  useEffect(()=>{ if(view==='card') loadCards(); },[view,q,country,statusFilter,attentionOnly]);
   useEffect(()=>{ (async()=>{ const [c,h,m,sr]=await Promise.all([api('/api/dict?group=country'),api('/api/dict?group=host'),api('/api/dict?group=medium'),api('/api/dict?group=subculture_result')]); setDict({country:c.items,host:h.items,medium:m.items,sr:sr.items}); })(); },[]);
   async function openIso(iso:any){ const d=await api(`/api/isolates/${iso.id}`); setDetail(d); setSel(iso); setEditMode(false); setSmpQuery(''); setSmpMatches([]); setSrcLabel(''); if(d.isolate.source_sample_id){ try{ const s=await api(`/api/fta/samples/${d.isolate.source_sample_id}`); setSrcLabel(s.sample_no||''); }catch{ setSrcLabel(''); } } }
   // ── 菌株可编辑（分离年份/国别/地区/寄主/状态/备注）──
@@ -139,6 +154,10 @@ export default function Isolates() {
     try { await downloadFile('/api/export/isolates'+qs({q,country,status:statusFilter})); toast('已按当前筛选导出菌株 Excel','ok'); }
     catch(e:any){ toast(e.message||'导出失败','danger'); }
   }
+  async function exportResourcing(){
+    try { await downloadFile('/api/export/resourcing'); toast('已导出补引与状态预警清单（按来源院所排序）','ok'); }
+    catch(e:any){ toast(e.message||'导出失败','danger'); }
+  }
   // ── 批量导入（Excel，按菌株号新增/更新）──
   function openImport(){ setImpFileName(''); setImpHeaders([]); setImpRows([]); setImpRes(null); setImpOpen(true); }
   async function onImpFile(e:any){
@@ -176,11 +195,14 @@ export default function Isolates() {
               style={{font:'inherit',fontSize:'var(--fs-sm)',cursor:'pointer',padding:'5px 14px',border:'none',background:on?'var(--accent)':'transparent',color:on?'var(--accent-contrast)':'var(--text-dim)'}}>{label}</button>;
           })}
         </div>
-        <input className="input" style={{width:220}} placeholder="搜索 菌株号/地区/来源院所" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
-        <select className="select" style={{width:130}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">地区 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+        <input className="input" style={{width:200}} placeholder="搜索 菌株号/地区/来源院所" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
+        <select className="select" style={{width:120}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">地区 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
         <select className="select" style={{width:120}} value={statusFilter} onChange={e=>{setPage(1);setStatusFilter(e.target.value);}}><option value="">状态 全部</option>{ISO_STATUSES.map(s=><option key={s} value={s}>{s}</option>)}</select>
+        <button className={`btn btn-sm ${attentionOnly?'btn-primary':'btn-ghost'}`} title="筛选状态不良、存在未解决异常、传代未成功或失活/丢失待补引的菌株"
+          onClick={()=>{setPage(1);setAttentionOnly(v=>!v);}}>{attentionOnly?'✓ 仅看预警/待补引':'仅看预警/待补引'}</button>
         <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
         <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配菌株（Excel）" onClick={exportXlsx}><Download size={16}/>导出</button>
+        <button className="btn btn-ghost btn-sm" title="导出失活/丢失待补引与状态不良预警清单（按来源院所排序，方便联系原保存单位）" onClick={exportResourcing}><Download size={16}/>补引清单</button>
         <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入菌株（按菌株号新增/更新）" onClick={openImport}><Upload size={16}/>导入</button>
         {selected.size>0 && <button className="btn btn-primary btn-sm" title="批量修改所选菌株字段" onClick={openBatch}>批量编辑({selected.size})</button>}
         {view==='card' && <span className="muted" style={{fontSize:'var(--fs-sm)'}}>共 {total} 条{cardRows.length<total?` · 显示前 ${cardRows.length} 条`:''}</span>}
@@ -189,8 +211,13 @@ export default function Isolates() {
       {view==='list' && <>
       <div className="card" style={{overflow:'auto'}}>
         <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th>状态</th><th className="num">分离年</th><th>地区</th><th>省/州</th><th>寄主</th><th>来源院所</th><th className="num">最近活化</th><th>巡检</th><th>到期</th></tr></thead>
-        <tbody>{rows.map(iso=>(
-          <tr key={iso.id} style={{cursor:'pointer'}} onClick={()=>openIso(iso)}>
+        <tbody>{rows.map(iso=>{
+          const isStopped = STOPPED_SET.has(iso.status||'');
+          const isPoor = iso.status==='长势不良' || iso.last_insp_status==='open' || iso.open_insp_count>0;
+          const rowTint = isStopped ? { background:'color-mix(in srgb, var(--danger) 5%, transparent)' }
+            : isPoor ? { background:'color-mix(in srgb, var(--warn) 6%, transparent)' } : {};
+          return (
+          <tr key={iso.id} style={{cursor:'pointer',...rowTint}} onClick={()=>openIso(iso)}>
             <td onClick={e=>e.stopPropagation()}><input type="checkbox" checked={selected.has(iso.id)} onChange={()=>toggleSel(iso.id)}/></td>
             <td className="mono" style={{fontWeight:600}}>{iso.isolate_no}</td>
             <td><StatusBadge status={iso.status}/></td>
@@ -198,7 +225,7 @@ export default function Isolates() {
             <td>{iso.region||'—'}</td><td>{iso.host||'—'}</td><td>{iso.source_org||'—'}</td><td className="num">{iso.last_activation_date||'—'}</td>
             <td><InspPill iso={iso}/></td>
             <td><span className="muted" style={{fontSize:'var(--fs-xs)'}}>打开详情查看到期</span></td>
-          </tr> ))}
+          </tr> ); })}
         {rows.length===0 && <tr><td colSpan={11}><EmptyState icon={<Microscope size={20}/>} title="还没有菌株" hint="点“+ 新菌株”录入，或从 Excel 批量导入"/></td></tr>}</tbody></table>
       </div>
       <Pagination page={page} size={size} total={total} onPage={setPage}/>
@@ -206,10 +233,14 @@ export default function Isolates() {
       {view==='card' && (
         <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(220px,1fr))',gap:'var(--sp-4)'}}>
           {cardRows.map(iso=>(
-            (()=>{ const abnormal = iso.last_insp_status==='open'; return (
+            (()=>{
+              const isDanger = iso.last_insp_status==='open' || STOPPED_SET.has(iso.status||'');
+              const isWarn = !isDanger && (iso.status==='长势不良' || iso.open_insp_count>0);
+              return (
               <div key={iso.id} className="card card-pad card-hover" style={{cursor:'pointer',display:'flex',flexDirection:'column',gap:'var(--sp-3)',
-                ...(abnormal ? { background:'color-mix(in srgb, var(--danger) 8%, transparent)', borderLeft:'3px solid var(--danger)' } : {})}} onClick={()=>openIso(iso)}
-                title={abnormal?'存在未解决巡检异常的菌株，卡片以淡红底色醒目提示':'最新巡检结果见「巡检」一行'}>
+                ...(isDanger ? { background:'color-mix(in srgb, var(--danger) 8%, transparent)', borderLeft:'3px solid var(--danger)' }
+                  : isWarn ? { background:'color-mix(in srgb, var(--warn) 8%, transparent)', borderLeft:'3px solid var(--warn)' } : {})}} onClick={()=>openIso(iso)}
+                title={isDanger?'已停保（待补引）或存在冻存管异常':isWarn?'长势不良或存在过程异常，需重点关注':'最新巡检结果见「巡检」一行'}>
                 <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:6}}>
                   <span className="mono" style={{fontWeight:700}}>{iso.isolate_no}</span>
                   <StatusBadge status={iso.status}/>
@@ -249,7 +280,7 @@ export default function Isolates() {
           {editMode ? (
             <div className="card card-pad" style={{marginBottom:'var(--sp-4)'}}>
               <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'var(--sp-4)'}}>
-                <div className="field"><span className="label">保藏状态</span><select className="select" value={editForm.status||'在保'} onChange={ei('status')}>{ISO_STATUSES.map(s=><option key={s} value={s}>{s}</option>)}</select></div>
+                <div className="field"><span className="label">保藏状态</span><select className="select" value={editForm.status||'在保'} onChange={ei('status')}>{editForm.status && !(ISO_STATUSES as readonly string[]).includes(editForm.status) && <option value={editForm.status}>{editForm.status}</option>}{ISO_STATUSES.map(s=><option key={s} value={s}>{s}</option>)}</select></div>
                 <div className="field"><span className="label">分离年份</span><input className="input" value={editForm.isolation_year} onChange={ei('isolation_year')}/></div>
                 <div className="field"><span className="label">地区</span><select className="select" value={editForm.country} onChange={ei('country')}><option value="">选择…</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
                 <div className="field"><span className="label">省/州</span><input className="input" value={editForm.region} onChange={ei('region')}/></div>
@@ -331,9 +362,10 @@ export default function Isolates() {
               detail.events.map((e:any)=>
                   <div key={e.id} style={{display:'flex',alignItems:'center',gap:'var(--sp-3)',padding:'10px var(--sp-5)',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)',flexWrap:'wrap'}}>
                     <span className="num" style={{minWidth:88}}>{e.activation_date||'—'}</span>
-                    {/* v1.20.14 需求 1b：醒目类型标签（活化/转板/转冻存管）+ 培养基/介质随行 */}
-                    <span className={`pill ${e.kind==='tube'?'warn':e.kind==='activate'?'ok':''}`} style={{fontWeight:700}}>{SC_KIND_LABEL[e.kind]||'传代'}</span>
+                    {/* v1.20.14 需求 1b：醒目类型标签（活化/转板/转冻存管）+ 培养基/介质随行；discard 给红标 */}
+                    <span className={`pill ${e.kind==='discard'?'danger':e.kind==='tube'?'warn':e.kind==='activate'?'ok':''}`} style={{fontWeight:700}}>{SC_KIND_LABEL[e.kind]||'传代'}</span>
                     {e.medium && <span className="muted" style={{fontSize:'var(--fs-xs)'}}>{e.kind==='tube' ? '介质' : '培养基'}：{mediumZh(e.medium)}</span>}
+                    {e.note && <span className="muted" style={{fontSize:'var(--fs-xs)',maxWidth:220,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}} title={e.note}>{e.note}</span>}
                     <span className="muted" style={{marginLeft:'auto'}}>{e.operator||'—'}</span>
                     <StatusPill status={e.result}/>
                   </div>)

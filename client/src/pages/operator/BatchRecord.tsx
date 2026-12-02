@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ScanLine, Search, X, ClipboardList, Sprout, ArrowRightLeft, Snowflake, FlaskConical, Trash2,
+  ScanLine, Search, X, ClipboardList, Sprout, ArrowRightLeft, Snowflake, FlaskConical, AlertTriangle,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { api } from '../../api';
@@ -20,7 +20,12 @@ function hashOpType() {
 }
 
 const OP_ICON: Record<string, LucideIcon> = {
-  activate: Sprout, plate: ArrowRightLeft, tube: Snowflake, discard: Trash2, medium: FlaskConical,
+  activate: Sprout, plate: ArrowRightLeft, tube: Snowflake, discard: AlertTriangle, medium: FlaskConical,
+};
+// 存量库 code_value 默认把 discard 写为「淘汰/丢弃」；前台改以非删除口径展示（若管理员在字典里改过别的名称则尊重原值）
+const opTypeTitle = (items: DictItem[], code: string) => {
+  const raw = dictLabel(items, code);
+  return code === 'discard' && raw === '淘汰/丢弃' ? '状态标记 / 停保' : raw;
 };
 
 type BoxOption = { id: string; label: string };
@@ -35,6 +40,7 @@ export default function BatchRecord() {
   const [date, setDate] = useState(today());
   const [medium, setMedium] = useState('');
   const [boxId, setBoxId] = useState('');
+  const [discardStatus, setDiscardStatus] = useState('长势不良');
   const [note, setNote] = useState('');
   const [boxes, setBoxes] = useState<BoxOption[]>([]);
   const [selected, setSelected] = useState<IsoRow[]>([]);
@@ -136,7 +142,7 @@ export default function BatchRecord() {
     if (!selected.length) { toast('请先添加菌株', 'warn'); return; }
     setSubmitting(true);
     try {
-      const r = await api<{ id: string; count: number; tubesPlaced: number }>('/api/work-records', {
+      const r = await api<{ id: string; count: number; tubesPlaced: number; statusRestored?: number }>('/api/work-records', {
         method: 'POST',
         body: JSON.stringify({
           op_type: opType,
@@ -145,11 +151,15 @@ export default function BatchRecord() {
           note: note.trim() || undefined,
           medium: medium || undefined,
           box_id: opType === 'tube' && boxId ? boxId : undefined,
+          discard_status: opType === 'discard' ? discardStatus : undefined,
         }),
       });
       const placed = r.tubesPlaced ?? 0;
       const short = opType === 'tube' && !!boxId && placed < r.count;
-      toast(`已记录 ${r.count} 株（放管 ${placed}）`, short ? 'warn' : 'ok');
+      const restoredHint = r.statusRestored ? `（${r.statusRestored} 株自动恢复在保）` : '';
+      toast(opType === 'discard'
+        ? `已留痕更新 ${r.count} 株状态为「${discardStatus}」（历史记录完整保留）`
+        : `已记录 ${r.count} 株（放管 ${placed}）${restoredHint}`, short ? 'warn' : 'ok');
       selectedRef.current = [];
       setSelected([]); setNote('');
       clearResults();
@@ -174,36 +184,52 @@ export default function BatchRecord() {
 
       <SectionCard
         eyebrow="本次操作"
-        title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><OpIcon size={18} />{dictLabel(opTypes, opType)}</span>}
+        title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><OpIcon size={18} />{opTypeTitle(opTypes, opType)}</span>}
         actions={<span className={`pill${selected.length ? ' ok' : ''}`}>已选 {selected.length} 株</span>}
       >
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--sp-4)' }}>
           <div className="field">
             <span className="label">操作类型</span>
             <select className="select" value={opType} onChange={e => setOpType(e.target.value)}>
-              {opTypes.map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
+              {opTypes.map(i => <option key={i.code} value={i.code}>{opTypeTitle(opTypes, i.code)}</option>)}
             </select>
           </div>
           <div className="field">
             <span className="label">操作日期</span>
             <input className="input" type="date" value={date} onChange={e => setDate(e.target.value)} />
           </div>
-          <div className="field">
-            <span className="label">{opType === 'plate' || opType === 'medium' ? '培养基' : '介质（可选）'}</span>
-            <select className="select" value={medium} onChange={e => setMedium(e.target.value)}>
-              <option value="">不记录</option>
-              {(opType === 'plate' || opType === 'medium' ? cultureMedia : media).map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
-            </select>
-            {opType === 'plate' || opType === 'medium' ? (
+          {opType === 'discard' ? (
+            <div className="field">
+              <span className="label">标记保藏状态（留痕不删数据）</span>
+              <select className="select" value={discardStatus} onChange={e => setDiscardStatus(e.target.value)}>
+                <option value="长势不良">长势不良（继续观察，保留现有冻存管）</option>
+                <option value="失活">失活（留档进入待补引清单，释放旧孔位）</option>
+                <option value="丢失">丢失（留档进入待补引清单，释放旧孔位）</option>
+                <option value="污染停保">污染停保（留档进入待补引清单，释放旧孔位）</option>
+                <option value="移出">移出（外借/移交留档）</option>
+              </select>
               <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
-                新皿/新板用的培养基；预设列表由管理员在「系统 → 字典管理」里维护。
+                绝不删除菌株与任何历史记录；日后从原保存单位重新引回并录活化/转管时会自动恢复「在保」。
               </span>
-            ) : opType === 'tube' ? (
-              <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
-                新管的保存介质（水 12 个月、液氮/DMSO 60 个月），影响到期计算。
-              </span>
-            ) : null}
-          </div>
+            </div>
+          ) : (
+            <div className="field">
+              <span className="label">{opType === 'plate' || opType === 'medium' ? '培养基' : '介质（可选）'}</span>
+              <select className="select" value={medium} onChange={e => setMedium(e.target.value)}>
+                <option value="">不记录</option>
+                {(opType === 'plate' || opType === 'medium' ? cultureMedia : media).map(i => <option key={i.code} value={i.code}>{i.title_zh}</option>)}
+              </select>
+              {opType === 'plate' || opType === 'medium' ? (
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
+                  新皿/新板用的培养基；预设列表由管理员在「系统 → 字典管理」里维护。
+                </span>
+              ) : opType === 'tube' ? (
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
+                  新管的保存介质（水 12 个月、液氮/DMSO 60 个月），影响到期计算。
+                </span>
+              ) : null}
+            </div>
+          )}
         </div>
 
         <div style={{ borderTop: '1px solid var(--border)', margin: 'var(--sp-5) 0' }} />
@@ -272,7 +298,7 @@ export default function BatchRecord() {
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginTop: 'var(--sp-5)', flexWrap: 'wrap' }}>
           <span className="muted num" style={{ fontSize: 'var(--fs-sm)' }}>
-            {dictLabel(opTypes, opType)} · {date} · 共 {selected.length} 株{opType === 'tube' && boxId ? '（提交时自动放管）' : ''}
+            {opTypeTitle(opTypes, opType)} · {date} · 共 {selected.length} 株{opType === 'tube' && boxId ? '（提交时自动放管）' : ''}
           </span>
           <button className="btn btn-primary" disabled={!selected.length || submitting} onClick={submit}>
             {submitting ? '提交中…' : `提交录入（${selected.length} 株）`}
@@ -295,7 +321,7 @@ export default function BatchRecord() {
                   {recent.map(r => (
                     <tr key={r.id}>
                       <td className="num">{r.op_date}</td>
-                      <td>{dictLabel(opTypes, r.op_type)}</td>
+                      <td>{opTypeTitle(opTypes, r.op_type)}</td>
                       <td className="num">{r.count}</td>
                       <td>{r.operator || '—'}</td>
                     </tr>

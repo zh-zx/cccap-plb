@@ -4,19 +4,21 @@ import { authMiddleware } from '../middleware/auth.js';
 import { canOperate } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { clampLimit } from '../lib/pagination.js';
-import { sortSlots, nodePath } from '../services/fta-dna.js';
+import { sortSlots } from '../services/fta-dna.js';
 import { computeIsolateDue } from '../services/isolate.js';
 import { normalizeDateValue } from '../lib/date-normalize.js';
+import { ACTIVE_ISOLATE_SQL, buildTubeLocationLookup, collectTodos, localTodayISO } from '../services/todos.js';
 
 // 阶段N（操作员工作流）B2：批量补录工作记录。
-// 一次提交把同一操作（转板/活化/转管/淘汰…）落到多株菌株上：写 work_record + 每株一条 subculture_event；
-// - discard（淘汰/丢弃）：置菌株状态为「污染淘汰」（或指定失活/移出）、释放其在存冻存管孔位，不刷新最近活化日期；
-// - 其余操作：仅当 op_date >= 原 last_activation_date 时推进时钟（补录历史不倒退时钟）；
-// - op_type='tube' 且给了 box_id 时按 A1, A2, ..., A10 自然孔位序占用空闲孔位放管，并回填 new_tube_id。
+// 一次提交把同一操作（转板/活化/转管/状态留痕…）落到多株菌株上：写 work_record + 每株一条 subculture_event；
+// - discard（停保/状态标记，绝不删除任何数据）：更新菌株状态（长势不良/失活/丢失/污染停保/污染淘汰/移出）；
+//   仅当非「长势不良」时才将在存冻存管标为「移出」以腾出物理孔位（旧管记录保留留痕），不刷新活化日期；
+// - 其余操作（活化/转板/转冻存管/转接培养基）：推进时钟不倒退；若原菌株曾失活/丢失/污染停保/移出
+//   （如从原保存单位重新引回），自动恢复为「在保」；长势不良菌株在成功转冻存管时自动恢复「在保」。
 const uuid = () => crypto.randomUUID();
-const DISCARD_STATUSES = new Set(['污染淘汰', '失活', '移出']);
-// 业务“今天”取本地时钟（toISOString 是 UTC，北京时间 0–8 点会默认到昨天）
-const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const DISCARD_STATUSES = new Set(['长势不良', '失活', '丢失', '污染停保', '污染淘汰', '移出']);
+const STOPPED_STATUSES = new Set(['失活', '丢失', '污染停保', '污染淘汰', '移出']);
+const todayISO = localTodayISO;
 function like(v) { return `%${String(v ?? '')}%`; }
 
 export default async function workRecordsRoutes(fastify) {
@@ -29,8 +31,11 @@ export default async function workRecordsRoutes(fastify) {
 
     const ids = Array.isArray(d.isolate_ids) ? [...new Set(d.isolate_ids.filter((x) => typeof x === 'string' && x))] : [];
     if (!ids.length) return reply.status(400).send({ error: 'isolate_ids 不能为空' });
+    const isoById = new Map();
     for (const id of ids) {
-      if (!get('SELECT id FROM isolate WHERE id=?', [id])) return reply.status(400).send({ error: `菌株不存在：${id}` });
+      const row = get('SELECT id, status FROM isolate WHERE id=?', [id]);
+      if (!row) return reply.status(400).send({ error: `菌株不存在：${id}` });
+      isoById.set(id, row);
     }
 
     // 存储分域守卫：转管入盒的盒必须在菌域（isolate）——FTA DNA 域的盒不收菌株冻存管。
@@ -42,11 +47,12 @@ export default async function workRecordsRoutes(fastify) {
     const opDateRaw = d.op_date || todayISO();
     const opDate = normalizeDateValue(opDateRaw);
     if (!opDate) return reply.status(400).send({ error: '操作日期格式须为 YYYY-MM-DD' });
-    const discardStatus = DISCARD_STATUSES.has(d.discard_status) ? d.discard_status : '污染淘汰';
+    const discardStatus = DISCARD_STATUSES.has(d.discard_status) ? d.discard_status : '污染停保';
     const operator = req.user.display_name || req.user.username;
     const wrId = uuid();
     let tubesPlaced = 0;
     let tubesReleased = 0;
+    let statusRestored = 0;
 
     tx(({ run: tRun, all: tAll }) => {
       tRun('INSERT INTO work_record (id,user_id,operator,op_date,op_type,count,isolate_ids_json,note) VALUES (?,?,?,?,?,?,?,?)',
@@ -64,6 +70,7 @@ export default async function workRecordsRoutes(fastify) {
 
       for (let i = 0; i < ids.length; i++) {
         const id = ids[i];
+        const curStatus = String(isoById.get(id)?.status || '在保');
         let newTubeId = null;
         if (opType === 'tube' && i < freeSlots.length) {
           newTubeId = uuid();
@@ -75,18 +82,25 @@ export default async function workRecordsRoutes(fastify) {
           [uuid(), id, operator, opDate, opType === 'tube' ? opDate : null, null, newTubeId, d.medium || null, opType, wrId, d.note || null, req.user.id]);
         if (opType === 'discard') {
           tRun('UPDATE isolate SET status=? WHERE id=?', [discardStatus, id]);
-          const rel = tRun("UPDATE tube SET status='移出' WHERE isolate_id=? AND status='在存'", [id]);
-          tubesReleased += rel.changes || 0;
+          if (discardStatus !== '长势不良') {
+            const rel = tRun("UPDATE tube SET status='移出' WHERE isolate_id=? AND status='在存'", [id]);
+            tubesReleased += rel.changes || 0;
+          }
         } else {
           // 仅推进不倒退：补录历史记录不会把最近活化日期覆盖成更早的日期
           tRun("UPDATE isolate SET last_activation_date=? WHERE id=? AND (last_activation_date IS NULL OR last_activation_date='' OR last_activation_date <= ?)", [opDate, id, opDate]);
+          // 全周期闭环：曾失活/丢失/停保菌株重新引回后录活化/转板/转管自动恢复「在保」；长势不良菌株转冻存管成功恢复「在保」
+          if (STOPPED_STATUSES.has(curStatus) || (curStatus === '长势不良' && opType === 'tube')) {
+            tRun("UPDATE isolate SET status='在保' WHERE id=?", [id]);
+            statusRestored++;
+          }
         }
       }
     });
 
     writeAudit({ table: 'work_record', recordId: wrId, action: 'CREATE', req,
-      after: { op_type: opType, op_date: opDate, count: ids.length, tubesPlaced, tubesReleased } });
-    return { id: wrId, count: ids.length, tubesPlaced, tubesReleased };
+      after: { op_type: opType, op_date: opDate, count: ids.length, tubesPlaced, tubesReleased, statusRestored } });
+    return { id: wrId, count: ids.length, tubesPlaced, tubesReleased, statusRestored };
   });
 
   fastify.get('/api/work-records', { preHandler: [authMiddleware] }, async (req) => {
@@ -100,20 +114,13 @@ export default async function workRecordsRoutes(fastify) {
     return { rows: all(`SELECT * FROM work_record ${where} ORDER BY op_date DESC, created_at DESC LIMIT ?`, [...params, lim]) };
   });
 
-  // 操作员「今日待办」聚合接口：把到期/逾期冻存管、未闭环转板/活化、未解决异常巡检汇总给工作台，附库位路径。
+  // 操作员「今日待办」聚合接口：与 /api/todos 复用同一套异常与传代窗口算法（保证首页与待办页数字完全一致），
+  // 额外叠加冻存管到期/逾期列表并附带库位路径。
   fastify.get('/api/operator/todo', { preHandler: [authMiddleware] }, async () => {
     const today = todayISO();
-    const active = all("SELECT id, isolate_no, last_activation_date FROM isolate WHERE status IS NULL OR status='在保'");
-    const latestTubeByIso = new Map();
-    for (const t of all("SELECT isolate_id, medium, storage_node_id, filled_date FROM tube WHERE status='在存' ORDER BY filled_date DESC, created_at DESC")) {
-      if (!latestTubeByIso.has(t.isolate_id)) latestTubeByIso.set(t.isolate_id, t);
-    }
-    const pathCache = new Map();
-    const locOf = (nid) => {
-      if (!nid) return null;
-      if (!pathCache.has(nid)) pathCache.set(nid, nodePath(nid).path || null);
-      return pathCache.get(nid);
-    };
+    const lookup = buildTubeLocationLookup();
+    const { latestTubeByIso, locOf } = lookup;
+    const active = all(`SELECT id, isolate_no, status, last_activation_date FROM isolate WHERE ${ACTIVE_ISOLATE_SQL}`);
 
     const overdue = [], due_soon = [];
     for (const iso of active) {
@@ -121,9 +128,9 @@ export default async function workRecordsRoutes(fastify) {
       const d = computeIsolateDue(iso.last_activation_date, t?.medium, today);
       if (!d.due_date || !(d.overdue || d.due_soon)) continue;
       const item = {
-        isolate_id: iso.id, isolate_no: iso.isolate_no, medium: t?.medium || 'water',
-        location: locOf(t?.storage_node_id), last_activation_date: iso.last_activation_date,
-        due_date: d.due_date, days_left: d.days_left,
+        isolate_id: iso.id, isolate_no: iso.isolate_no, isolate_status: iso.status || '在保',
+        medium: t?.medium || 'water', location: locOf(t?.storage_node_id),
+        last_activation_date: iso.last_activation_date, due_date: d.due_date, days_left: d.days_left,
       };
       if (d.overdue) overdue.push(item);
       else due_soon.push(item);
@@ -131,58 +138,22 @@ export default async function workRecordsRoutes(fastify) {
     overdue.sort((a, b) => (a.days_left ?? 0) - (b.days_left ?? 0));
     due_soon.sort((a, b) => (a.days_left ?? 0) - (b.days_left ?? 0));
 
-    const open_inspections = all(
-      `SELECT i.id, i.isolate_id, i.isolate_no, i.inspect_date, i.category, i.issue, i.note, i.operator,
-              (SELECT title_zh FROM code_value WHERE group_code='inspect_issue' AND code=i.issue) AS issue_zh
-         FROM inspection i WHERE i.status='open' ORDER BY i.inspect_date DESC, i.created_at DESC LIMIT 50`,
-    ).map((r) => ({ ...r, location: locOf(latestTubeByIso.get(r.isolate_id)?.storage_node_id) }));
-
-    const pending_plate = [], pending_activate = [];
-    const plateCfg = get("SELECT days FROM threshold_rule WHERE key='plate.check' AND enabled=1");
-    const actCfg = get("SELECT days FROM threshold_rule WHERE key='activate.to_tube' AND enabled=1");
-    for (const iso of active) {
-      if (plateCfg?.days > 0) {
-        const ev = get("SELECT activation_date FROM subculture_event WHERE isolate_id=? AND kind='plate' AND activation_date IS NOT NULL ORDER BY activation_date DESC, created_at DESC LIMIT 1", [iso.id]);
-        const d0 = normalizeDateValue(ev?.activation_date);
-        if (d0) {
-          const closed = get('SELECT 1 FROM inspection WHERE isolate_id=? AND inspect_date >= ? LIMIT 1', [iso.id, d0])
-            || get("SELECT 1 FROM subculture_event WHERE isolate_id=? AND kind='tube' AND activation_date >= ? LIMIT 1", [iso.id, d0]);
-          if (!closed) {
-            const daysSince = Math.floor((new Date(today) - new Date(d0)) / 86400000);
-            if (daysSince > plateCfg.days) {
-              pending_plate.push({ isolate_id: iso.id, isolate_no: iso.isolate_no, event_date: d0, days_since: daysSince, threshold_days: plateCfg.days, location: locOf(latestTubeByIso.get(iso.id)?.storage_node_id) });
-            }
-          }
-        }
-      }
-      if (actCfg?.days > 0) {
-        const ev = get("SELECT activation_date FROM subculture_event WHERE isolate_id=? AND kind='activate' AND activation_date IS NOT NULL ORDER BY activation_date DESC, created_at DESC LIMIT 1", [iso.id]);
-        const d0 = normalizeDateValue(ev?.activation_date);
-        if (d0) {
-          const closed = get("SELECT 1 FROM subculture_event WHERE isolate_id=? AND kind='tube' AND activation_date >= ? LIMIT 1", [iso.id, d0])
-            || get('SELECT 1 FROM tube WHERE isolate_id=? AND filled_date >= ? LIMIT 1', [iso.id, d0]);
-          if (!closed) {
-            const daysSince = Math.floor((new Date(today) - new Date(d0)) / 86400000);
-            if (daysSince > actCfg.days) {
-              pending_activate.push({ isolate_id: iso.id, isolate_no: iso.isolate_no, event_date: d0, days_since: daysSince, threshold_days: actCfg.days, location: locOf(latestTubeByIso.get(iso.id)?.storage_node_id) });
-            }
-          }
-        }
-      }
-    }
+    const { anomalies, windows } = collectTodos({ today, lookup });
+    const pending_plate = windows.filter(w => w.kind === 'plate');
+    const pending_activate = windows.filter(w => w.kind === 'activate');
 
     return {
       date: today,
       counts: {
         overdue: overdue.length,
         due_soon: due_soon.length,
-        open_inspections: open_inspections.length,
+        open_inspections: anomalies.length,
         pending_plate: pending_plate.length,
         pending_activate: pending_activate.length,
       },
       overdue: overdue.slice(0, 50),
       due_soon: due_soon.slice(0, 50),
-      open_inspections,
+      open_inspections: anomalies.slice(0, 50),
       pending_plate: pending_plate.slice(0, 50),
       pending_activate: pending_activate.slice(0, 50),
     };

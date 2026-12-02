@@ -208,7 +208,8 @@ export default function App() {
             <div className="navsection">{group.section}</div>
             {items.map(n => {
               const Icon = n.icon;
-              const active = effectiveRoute === n.href || (n.href === '#/operator' && effectiveRoute.startsWith('#/operator'));
+              const active = effectiveRoute === n.href
+                || (n.href === '#/operator' && effectiveRoute.startsWith('#/operator') && !effectiveRoute.startsWith('#/operator/todos'));
               const cls = `navlink${active ? ' active' : ''}`;
               const inner = <><span className="nav-ico"><Icon size={18} strokeWidth={1.9} /></span><span>{n.label}</span>{n.href === '#/messages' && unread > 0 && <span className="nav-badge">{unread > 99 ? '99+' : unread}</span>}</>;
               return n.live ? (

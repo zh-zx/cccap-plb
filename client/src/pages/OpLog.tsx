@@ -8,7 +8,7 @@ const KIND_LABEL: Record<string, string> = {
   plate: '转平板',
   tube: '转冻存管',
   activate: '活化',
-  discard: '淘汰/丢弃',
+  discard: '状态/停保留痕',
   medium: '转接培养基',
 };
 
@@ -28,7 +28,7 @@ export default function OpLog() {
 
   return (
     <div className="fade-up">
-      <PageHeader eyebrow="系统" title="操作记录" subtitle="扫码/批量登记的操作（活化 / 转平板 / 转冻存管 / 淘汰）按时间倒序，操作人自动归属登录用户。" />
+      <PageHeader eyebrow="系统" title="操作记录" subtitle="扫码/批量登记的操作（活化 / 转平板 / 转冻存管 / 状态标记）按时间倒序，操作人自动归属登录用户。" />
 
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 'var(--sp-4)', flexWrap: 'wrap' }}>
         <input className="input" style={{ width: 220 }} placeholder="按操作人筛选" value={operator}

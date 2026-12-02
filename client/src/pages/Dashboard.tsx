@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { CalendarClock, Inbox, ClipboardList, SlidersHorizontal, ArrowUp, ArrowDown, ShieldAlert } from 'lucide-react';
-import { api } from '../api';
+import { CalendarClock, Inbox, ClipboardList, SlidersHorizontal, ArrowUp, ArrowDown, ShieldAlert, Download } from 'lucide-react';
+import { api, downloadFile } from '../api';
 import { PageHeader, StatCard, EmptyState, SectionCard, Modal, toast } from '../components/ui';
 import { useDict, dictLabel } from './operator/shared';
 
@@ -8,10 +8,16 @@ type Summary = { samples_total: number; isolates_total: number; due_overdue: num
 type DueRow = { id: string; isolate_no: string; due_date: string | null; overdue: boolean; due_soon: boolean; days_left: number | null };
 type RiskData = {
   active_total: number;
-  counts: { no_tube: number; single_tube: number; single_device: number; multi_device_safe: number };
+  counts: {
+    no_tube: number; single_tube: number; single_device: number; multi_device_safe: number;
+    poor_health?: number; needs_resourcing?: number;
+  };
   no_tube: Array<{ id: string; isolate_no: string; devices: string[] }>;
   single_tube: Array<{ id: string; isolate_no: string; devices: string[] }>;
   single_device: Array<{ id: string; isolate_no: string; tube_count: number; devices: string[] }>;
+  poor_health?: Array<{ id: string; isolate_no: string; source_org?: string | null; reasons: string[] }>;
+  needs_resourcing?: Array<{ id: string; isolate_no: string; status: string; source_org?: string | null }>;
+  by_source_org?: Array<{ source_org: string; needs_resourcing: number; poor_health: number }>;
 };
 type Msg = { id: string; title: string; body?: string; created_at: string; read_flag: number; ref_table?: string | null };
 type WorkRecord = { id: string; op_date: string; op_type: string; count: number; operator: string };
@@ -31,7 +37,7 @@ const QUICK: { label: string; href: string; adminOnly?: boolean }[] = [
 const MODULES: { id: string; label: string; desc: string }[] = [
   { id: 'stats', label: '数据统计', desc: '样品 / 菌株数量与到期概况' },
   { id: 'due', label: '到期 / 传代提醒', desc: '逾期与 30 天内临期的菌株' },
-  { id: 'risk', label: '保藏备份风险', desc: '无在存管 / 仅单管 / 同设备单点保藏预警' },
+  { id: 'risk', label: '保藏风险与状态预警', desc: '待补引（失活/丢失）/ 状态差 / 单管单设备预警' },
   { id: 'quick', label: '快捷入口', desc: '常用页面的跳转按钮' },
   { id: 'msgs', label: '最新消息', desc: '系统提醒与通知' },
   { id: 'recent', label: '最近操作记录', desc: '工作记录的最近几条（录入/巡检）' },
@@ -90,6 +96,11 @@ export default function Dashboard({ user }: { user?: any }) {
   const val = (n?: number) => (n == null ? (loading ? '…' : '—') : n);
   const top = due.slice(0, 6);
 
+  async function exportResourcing() {
+    try { await downloadFile('/api/export/resourcing'); toast('已导出补引与状态预警清单（按来源院所排序）', 'ok'); }
+    catch (e: any) { toast(e?.message || '导出失败', 'danger'); }
+  }
+
   async function savePrefs(ord: string[], hid: string[]) {
     try { await api('/api/prefs/dashboard', { method: 'PUT', body: JSON.stringify({ value: { order: ord, hidden: hid } }) }); }
     catch { toast('保存布局失败，稍后再试', 'danger'); }
@@ -129,32 +140,55 @@ export default function Dashboard({ user }: { user?: any }) {
       );
       case 'risk': {
         const c = risk?.counts;
-        const riskyCount = (c?.no_tube || 0) + (c?.single_tube || 0) + (c?.single_device || 0);
+        const poorN = c?.poor_health || 0;
+        const resN = c?.needs_resourcing || 0;
+        const riskyCount = poorN + resN + (c?.no_tube || 0) + (c?.single_tube || 0) + (c?.single_device || 0);
         const examples = [
-          ...(risk?.no_tube || []).slice(0, 3).map(x => ({ ...x, tag: '无在存管', tone: 'danger' })),
-          ...(risk?.single_tube || []).slice(0, 3).map(x => ({ ...x, tag: '仅 1 支管', tone: 'warn' })),
-          ...(risk?.single_device || []).slice(0, 2).map(x => ({ ...x, tag: `仅单设备(${x.devices[0] || '未分'})`, tone: 'warn' })),
+          ...(risk?.needs_resourcing || []).slice(0, 2).map(x => ({ id: x.id, isolate_no: x.isolate_no, sub: x.source_org || '未填来源院所', tag: `待补引·${x.status}`, tone: 'danger' })),
+          ...(risk?.poor_health || []).slice(0, 2).map(x => ({ id: x.id, isolate_no: x.isolate_no, sub: x.reasons[0] || '状态不良', tag: '状态差', tone: 'warn' })),
+          ...(risk?.no_tube || []).slice(0, 2).map(x => ({ id: x.id, isolate_no: x.isolate_no, sub: '在保但无在存冻存管', tag: '无在存管', tone: 'danger' })),
+          ...(risk?.single_tube || []).slice(0, 2).map(x => ({ id: x.id, isolate_no: x.isolate_no, sub: x.devices[0] || '未分设备', tag: '仅 1 支管', tone: 'warn' })),
         ].slice(0, 5);
+        const topOrgs = (risk?.by_source_org || []).slice(0, 3);
         return (
-          <SectionCard key={id} eyebrow="质控" title="保藏备份风险" actions={<a className="btn btn-ghost btn-sm" href="#/isolate">核查菌株 →</a>}>
-            {!risk || risk.active_total === 0 ? (
-              <EmptyState icon={<ShieldAlert size={20} />} title="暂无在保菌株" hint="录入在保菌株后自动评估双设备冗余风险" />
+          <SectionCard key={id} eyebrow="质控" title="保藏风险与菌株状态" actions={
+            <div style={{ display: 'flex', gap: 6 }}>
+              {(poorN > 0 || resN > 0) && (
+                <button className="btn btn-ghost btn-sm" onClick={exportResourcing} title="按来源院所导出失活/丢失待补引与状态不良清单（Excel）">
+                  <Download size={14} /> 补引清单
+                </button>
+              )}
+              <a className="btn btn-ghost btn-sm" href="#/isolate?tab=todos">查看详情 →</a>
+            </div>
+          }>
+            {!risk || (risk.active_total === 0 && resN === 0) ? (
+              <EmptyState icon={<ShieldAlert size={20} />} title="暂无菌株数据" hint="录入菌株后自动评估健康预警、待补引与双设备冗余" />
             ) : (
               <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <span className={`pill ${resN > 0 ? 'danger' : 'ok'}`}>待补引 {resN}</span>
+                  <span className={`pill ${poorN > 0 ? 'warn' : 'ok'}`}>状态差 {poorN}</span>
                   <span className={`pill ${c!.no_tube > 0 ? 'danger' : 'ok'}`}>无管 {c!.no_tube}</span>
                   <span className={`pill ${c!.single_tube > 0 ? 'warn' : 'ok'}`}>单管 {c!.single_tube}</span>
                   <span className={`pill ${c!.single_device > 0 ? 'warn' : 'ok'}`}>单设备 {c!.single_device}</span>
                   <span className="pill ok">跨设备安全 {c!.multi_device_safe}</span>
                 </div>
+                {topOrgs.length > 0 && (
+                  <div className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.6 }}>
+                    按原保存单位统计：{topOrgs.map(o => `${o.source_org}（待补引 ${o.needs_resourcing} / 状态差 ${o.poor_health}）`).join('；')}
+                  </div>
+                )}
                 {riskyCount === 0 ? (
-                  <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>所有在保菌株（{risk.active_total} 株）均已跨设备多管保藏。</div>
+                  <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>所有在保菌株（{risk.active_total} 株）状态良好且均已跨设备多管保藏。</div>
                 ) : (
                   <div>
                     {examples.map(r => (
                       <div key={r.id + r.tag} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
-                        <span className="mono" style={{ fontWeight: 600 }}>{r.isolate_no}</span>
-                        <span className={`pill ${r.tone}`}>{r.tag}</span>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="mono" style={{ fontWeight: 600 }}>{r.isolate_no}</div>
+                          <div className="muted" style={{ fontSize: 'var(--fs-xs)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.sub}</div>
+                        </div>
+                        <span className={`pill ${r.tone}`} style={{ flex: '0 0 auto' }}>{r.tag}</span>
                       </div>
                     ))}
                   </div>

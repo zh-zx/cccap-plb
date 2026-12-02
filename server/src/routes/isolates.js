@@ -9,18 +9,26 @@ import { clampLimit, clampOffset } from '../lib/pagination.js';
 import { normalizeDateValue } from '../lib/date-normalize.js';
 
 const uuid = () => crypto.randomUUID();
-const ISOLATE_STATUSES = new Set(['在保', '污染淘汰', '失活', '移出']);
+const ISOLATE_STATUSES = new Set(['在保', '长势不良', '失活', '丢失', '污染停保', '污染淘汰', '移出']);
+const STOPPED_STATUSES = new Set(['失活', '丢失', '污染停保', '污染淘汰', '移出']);
 function like(v) { return `%${String(v ?? '')}%`; }
 
 export default async function isolatesRoutes(fastify) {
   fastify.get('/api/isolates', { preHandler: [authMiddleware] }, async (req) => {
-    const { q, country, status, limit = 50, offset = 0 } = req.query;
+    const { q, country, status, attention, limit = 50, offset = 0 } = req.query;
     const lim = clampLimit(limit, 50, 500);
     const off = clampOffset(offset);
     const conds = [], params = [];
-    if (q) { conds.push('(isolate_no LIKE ? OR region LIKE ? OR source_org LIKE ?)'); params.push(like(q), like(q), like(q)); }
-    if (country) { conds.push('country=?'); params.push(country); }
-    if (status && ISOLATE_STATUSES.has(status)) { conds.push("COALESCE(status,'在保')=?"); params.push(status); }
+    if (q) { conds.push('(i.isolate_no LIKE ? OR i.region LIKE ? OR i.source_org LIKE ?)'); params.push(like(q), like(q), like(q)); }
+    if (country) { conds.push('i.country=?'); params.push(country); }
+    if (status && ISOLATE_STATUSES.has(status)) { conds.push("COALESCE(i.status,'在保')=?"); params.push(status); }
+    if (attention === '1' || attention === 'true') {
+      conds.push(
+        "(COALESCE(i.status,'在保') IN ('长势不良','失活','丢失','污染停保','污染淘汰') " +
+        "OR EXISTS (SELECT 1 FROM inspection ix WHERE ix.isolate_id=i.id AND ix.status='open') " +
+        "OR (SELECT se.result FROM subculture_event se WHERE se.isolate_id=i.id ORDER BY COALESCE(se.activation_date,'') DESC, se.created_at DESC LIMIT 1)='未成功')",
+      );
+    }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
     // 最新一次巡检状态（v1.20.10）：按业务日期取最新一条，状态/问题/日期随行返回，
     // 台账列表与卡片直接展示（正常=绿，异常=红），不用前端再拉详情。
@@ -28,16 +36,17 @@ export default async function isolatesRoutes(fastify) {
     // 是作业过程检查，只留痕不改菌株状态；其异常统一进 /api/todos 让管理员知情。
     const inspCols = `(SELECT i2.status FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_status,
     (SELECT i2.issue FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_issue,
-    (SELECT i2.inspect_date FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_date`;
+    (SELECT i2.inspect_date FROM inspection i2 WHERE i2.isolate_id=i.id AND i2.category='tube' ORDER BY i2.inspect_date DESC, i2.created_at DESC, i2.rowid DESC LIMIT 1) AS last_insp_date,
+    (SELECT COUNT(*) FROM inspection i3 WHERE i3.isolate_id=i.id AND i3.status='open') AS open_insp_count`;
     return { rows: all(`SELECT i.*, ${inspCols} FROM isolate i ${where} ORDER BY i.isolate_no LIMIT ? OFFSET ?`, [...params, lim, off]),
-      total: get(`SELECT COUNT(*) c FROM isolate ${where}`, params).c };
+      total: get(`SELECT COUNT(*) c FROM isolate i ${where}`, params).c };
   });
   fastify.get('/api/isolates/due', { preHandler: [authMiddleware] }, async () => {
     const latestTube = new Map();
     for (const t of all("SELECT isolate_id, medium FROM tube WHERE status='在存' ORDER BY filled_date DESC, created_at DESC")) {
       if (!latestTube.has(t.isolate_id)) latestTube.set(t.isolate_id, t);
     }
-    const rows = all("SELECT * FROM isolate WHERE status IS NULL OR status='在保'").map(r => {
+    const rows = all("SELECT * FROM isolate WHERE status IS NULL OR status='' OR status IN ('在保','长势不良')").map(r => {
       const cur = latestTube.get(r.id);
       const d = computeIsolateDue(r.last_activation_date, cur?.medium);
       return { ...r, due_date: d.due_date, overdue: d.overdue, due_soon: d.due_soon, days_left: d.days_left };
@@ -96,7 +105,7 @@ export default async function isolatesRoutes(fastify) {
     if (!cur) return reply.status(404).send({ error: '未找到' });
     const body = { ...(req.body || {}) };
     if ('status' in body && body.status !== null && !ISOLATE_STATUSES.has(body.status)) {
-      return reply.status(400).send({ error: '菌株状态只能是 在保 / 污染淘汰 / 失活 / 移出' });
+      return reply.status(400).send({ error: '菌株状态只能是 在保 / 长势不良 / 失活 / 丢失 / 污染停保 / 移出' });
     }
     if ('last_activation_date' in body && body.last_activation_date) {
       const norm = normalizeDateValue(body.last_activation_date);
@@ -129,7 +138,7 @@ export default async function isolatesRoutes(fastify) {
     const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(x => typeof x === 'string' && x) : [];
     const patch = req.body?.patch || {};
     if ('status' in patch && patch.status !== null && !ISOLATE_STATUSES.has(patch.status)) {
-      return reply.status(400).send({ error: '菌株状态只能是 在保 / 污染淘汰 / 失活 / 移出' });
+      return reply.status(400).send({ error: '菌株状态只能是 在保 / 长势不良 / 失活 / 丢失 / 污染停保 / 移出' });
     }
     const fields = ['isolation_year','country','region','host','source_org','note','status'].filter(k => k in patch);
     if (!ids.length || !fields.length) return { updated: 0 };
@@ -162,12 +171,22 @@ export default async function isolatesRoutes(fastify) {
   }
   fastify.post('/api/isolates/:id/tubes', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const d = req.body || {}; const id = uuid();
-    const placeErr = tubePlaceError(d.storage_node_id, d.status || '在存');
+    const tubeStatus = d.status || '在存';
+    const placeErr = tubePlaceError(d.storage_node_id, tubeStatus);
     if (placeErr) return reply.status(placeErr.code).send({ error: placeErr.error });
-    run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status,note) VALUES (?,?,?,?,?,?,?)',
-      [id, req.params.id, d.storage_node_id || null, d.medium || 'water', d.filled_date || null, d.status || '在存', d.note || null]);
-    writeAudit({ table: 'tube', recordId: id, action: 'CREATE', req, after: { isolate_id: req.params.id, storage_node_id: d.storage_node_id || null, medium: d.medium || 'water', status: d.status || '在存' } });
-    return { id };
+    const iso = get('SELECT id, status FROM isolate WHERE id=?', [req.params.id]);
+    let autoRestored = false;
+    tx((h) => {
+      h.run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status,note) VALUES (?,?,?,?,?,?,?)',
+        [id, req.params.id, d.storage_node_id || null, d.medium || 'water', d.filled_date || null, tubeStatus, d.note || null]);
+      // 新增在存冻存管时：若此前处于失活/丢失/停保/长势不良，自动恢复为「在保」（保留全部历史留痕）
+      if (tubeStatus === '在存' && iso && (STOPPED_STATUSES.has(iso.status) || iso.status === '长势不良')) {
+        h.run("UPDATE isolate SET status='在保' WHERE id=?", [req.params.id]);
+        autoRestored = true;
+      }
+    });
+    writeAudit({ table: 'tube', recordId: id, action: 'CREATE', req, after: { isolate_id: req.params.id, storage_node_id: d.storage_node_id || null, medium: d.medium || 'water', status: tubeStatus, ...(autoRestored ? { auto_restored_status: '在保' } : {}) } });
+    return { id, autoRestored };
   });
   fastify.patch('/api/tubes/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const cur = get('SELECT * FROM tube WHERE id=?', [req.params.id]);
@@ -197,6 +216,8 @@ export default async function isolatesRoutes(fastify) {
     // 操作人一律归属登录用户（忽略客户端传入的 operator）
     const operator = req.user.display_name || req.user.username;
     const kind = d.kind === 'tube' ? 'tube' : 'plate';
+    const curIso = get('SELECT id, status FROM isolate WHERE id=?', [iid]);
+    let autoRestored = false;
     tx(() => {
       if (d.new_tube) { tubeId = uuid(); run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
         [tubeId, iid, d.new_tube.storage_node_id || null, d.new_tube.medium || d.medium || 'water', d.new_tube.filled_date || clock || null, '在存']); }
@@ -206,9 +227,13 @@ export default async function isolatesRoutes(fastify) {
       if (clock && d.result !== '未成功') {
         run("UPDATE isolate SET last_activation_date=? WHERE id=? AND (last_activation_date IS NULL OR last_activation_date='' OR last_activation_date <= ?)", [clock, iid, clock]);
       }
+      if (d.result !== '未成功' && curIso && (STOPPED_STATUSES.has(curIso.status) || (curIso.status === '长势不良' && (kind === 'tube' || d.new_tube)))) {
+        run("UPDATE isolate SET status='在保' WHERE id=?", [iid]);
+        autoRestored = true;
+      }
     });
-    writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req, after: { isolate_id: iid, kind, activation_date: d.activation_date, result: d.result } });
-    return { id: eid, tubeId };
+    writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req, after: { isolate_id: iid, kind, activation_date: d.activation_date, result: d.result, ...(autoRestored ? { auto_restored_status: '在保' } : {}) } });
+    return { id: eid, tubeId, autoRestored };
   });
   // 操作记录：最近传代事件（转平板/转冻存管），联表取菌株号，供「操作记录」页与管理员核查
   fastify.get('/api/isolate-events', { preHandler: [authMiddleware] }, async (req) => {

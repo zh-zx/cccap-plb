@@ -31,7 +31,8 @@ export function useDict(group: string) {
 
 export function dictLabel(items: DictItem[], code?: string | null) {
   if (!code) return '—';
-  return items.find(i => i.code === code)?.title_zh || code;
+  const raw = items.find(i => i.code === code)?.title_zh || code;
+  return code === 'discard' && raw === '淘汰/丢弃' ? '状态标记 / 停保' : raw;
 }
 
 // 时间显示统一走 src/time.ts（UTC 存储 → 本地时区渲染）

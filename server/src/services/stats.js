@@ -56,10 +56,20 @@ export function byCountryGenotype() {
     .filter(o => o.lat != null && o.lng != null);
 }
 
-// 菌株保藏风险分析（单管孤本 / 无在存管 / 单设备集中风险）：
-// 仅统计在保菌株（status IS NULL OR status='在保'），辅助保藏中心做异设备双备份决策。
-export function preservationRisk() {
-  const isolates = all("SELECT id, isolate_no, country, host, last_activation_date FROM isolate WHERE status IS NULL OR status='在保' ORDER BY isolate_no");
+const ACTIVE_STATUS_SET = new Set(['', '在保', '长势不良']);
+const RESOURCING_STATUS_SET = new Set(['失活', '丢失', '污染停保', '污染淘汰']);
+const CAT_ZH = { activate: '活化检查', plate: '转板检查', tube: '冻存管检查' };
+
+// 菌株保藏风险、状态不良预警与待补引统计（按来源院所聚合，辅助向原保存单位索要补引）：
+// - 保留全部历史菌株记录，不删除；
+// - 活跃保藏菌株（在保 / 长势不良）参与单管/无管/单设备备份风险评估与状态差预警；
+// - 失活 / 丢失 / 污染停保 菌株归入 needs_resourcing，并按 source_org（来源院所）汇总计数。
+export function preservationRisk({ limit = 100 } = {}) {
+  const allIsolates = all(
+    'SELECT id, isolate_no, status, isolation_year, country, region, host, source_org, last_activation_date, note FROM isolate ORDER BY isolate_no',
+  );
+  const activeIsolates = allIsolates.filter(i => ACTIVE_STATUS_SET.has(String(i.status || '')));
+
   const nodes = new Map(all('SELECT id, parent_id, kind, name FROM storage_node').map(n => [n.id, n]));
   const rootDevice = (nodeId) => {
     let cur = nodeId ? nodes.get(nodeId) : null;
@@ -79,31 +89,130 @@ export function preservationRisk() {
     if (!arr) { arr = []; tubesByIso.set(t.isolate_id, arr); }
     arr.push(t);
   }
+
+  // 未解决巡检异常（全类别）按菌株归集
+  const openInspsByIso = new Map();
+  for (const row of all(
+    `SELECT i.isolate_id, i.category, i.issue, i.inspect_date,
+            (SELECT title_zh FROM code_value WHERE group_code='inspect_issue' AND code=i.issue) AS issue_zh
+       FROM inspection i WHERE i.status='open' ORDER BY i.inspect_date DESC, i.created_at DESC`,
+  )) {
+    let arr = openInspsByIso.get(row.isolate_id);
+    if (!arr) { arr = []; openInspsByIso.set(row.isolate_id, arr); }
+    arr.push(row);
+  }
+
+  // 最近一次传代结果（按菌株取最新 1 条，识别「最近传代未成功」）
+  const latestEventByIso = new Map();
+  for (const ev of all(
+    'SELECT isolate_id, kind, result, activation_date FROM subculture_event ORDER BY COALESCE(activation_date, \'\') DESC, created_at DESC',
+  )) {
+    if (!latestEventByIso.has(ev.isolate_id)) latestEventByIso.set(ev.isolate_id, ev);
+  }
+
   const no_tube = [], single_tube = [], single_device = [];
+  const poor_health = [], needs_resourcing = [];
   let multi_device_safe = 0;
-  for (const iso of isolates) {
+
+  for (const iso of activeIsolates) {
     const ts = tubesByIso.get(iso.id) || [];
     if (ts.length === 0) {
-      no_tube.push({ id: iso.id, isolate_no: iso.isolate_no, country: iso.country, tube_count: 0, devices: [] });
-      continue;
+      no_tube.push({ id: iso.id, isolate_no: iso.isolate_no, country: iso.country, source_org: iso.source_org || null, tube_count: 0, devices: [] });
+    } else {
+      const devNames = [...new Set(ts.map(t => rootDevice(t.storage_node_id)?.name || '未分配设备'))];
+      const devIds = new Set(ts.map(t => rootDevice(t.storage_node_id)?.id || '__none__'));
+      const rec = { id: iso.id, isolate_no: iso.isolate_no, country: iso.country, source_org: iso.source_org || null, tube_count: ts.length, devices: devNames };
+      if (ts.length === 1) single_tube.push(rec);
+      else if (devIds.size <= 1) single_device.push(rec);
+      else multi_device_safe++;
     }
-    const devNames = [...new Set(ts.map(t => rootDevice(t.storage_node_id)?.name || '未分配设备'))];
-    const devIds = new Set(ts.map(t => rootDevice(t.storage_node_id)?.id || '__none__'));
-    const rec = { id: iso.id, isolate_no: iso.isolate_no, country: iso.country, tube_count: ts.length, devices: devNames };
-    if (ts.length === 1) single_tube.push(rec);
-    else if (devIds.size <= 1) single_device.push(rec);
-    else multi_device_safe++;
+
+    const reasons = [];
+    if (iso.status === '长势不良') reasons.push('状态标记：长势不良');
+    const insps = openInspsByIso.get(iso.id) || [];
+    for (const x of insps.slice(0, 3)) {
+      const cat = CAT_ZH[x.category] || x.category || '巡检';
+      const iss = x.issue_zh || x.issue || '异常';
+      reasons.push(`${cat}异常：${iss}`);
+    }
+    const lastEv = latestEventByIso.get(iso.id);
+    if (lastEv && lastEv.result === '未成功') {
+      reasons.push(`最近传代未成功（${lastEv.activation_date || '日期未填'}）`);
+    }
+    if (reasons.length) {
+      poor_health.push({
+        id: iso.id,
+        isolate_no: iso.isolate_no,
+        status: iso.status || '在保',
+        isolation_year: iso.isolation_year || null,
+        country: iso.country || null,
+        region: iso.region || null,
+        host: iso.host || null,
+        source_org: iso.source_org || null,
+        last_activation_date: iso.last_activation_date || null,
+        note: iso.note || null,
+        reasons,
+      });
+    }
   }
+
+  for (const iso of allIsolates) {
+    if (!RESOURCING_STATUS_SET.has(String(iso.status || ''))) continue;
+    needs_resourcing.push({
+      id: iso.id,
+      isolate_no: iso.isolate_no,
+      status: iso.status,
+      isolation_year: iso.isolation_year || null,
+      country: iso.country || null,
+      region: iso.region || null,
+      host: iso.host || null,
+      source_org: iso.source_org || null,
+      last_activation_date: iso.last_activation_date || null,
+      note: iso.note || null,
+    });
+  }
+
+  // 按来源院所（原保存单位）汇总待补引与状态不良菌株，便于集中联系原保存单位重新索要
+  const orgMap = new Map();
+  const touchOrg = (raw) => {
+    const key = String(raw || '').trim() || '未填来源院所';
+    let entry = orgMap.get(key);
+    if (!entry) {
+      entry = { source_org: key, needs_resourcing: 0, poor_health: 0, resourcing_nos: [], poor_health_nos: [] };
+      orgMap.set(key, entry);
+    }
+    return entry;
+  };
+  for (const r of needs_resourcing) {
+    const e = touchOrg(r.source_org);
+    e.needs_resourcing++;
+    if (e.resourcing_nos.length < 20) e.resourcing_nos.push(r.isolate_no);
+  }
+  for (const r of poor_health) {
+    const e = touchOrg(r.source_org);
+    e.poor_health++;
+    if (e.poor_health_nos.length < 20) e.poor_health_nos.push(r.isolate_no);
+  }
+  const by_source_org = [...orgMap.values()].sort(
+    (a, b) => (b.needs_resourcing - a.needs_resourcing) || (b.poor_health - a.poor_health) || a.source_org.localeCompare(b.source_org),
+  );
+
+  const sliceOrAll = (arr) => (limit > 0 ? arr.slice(0, limit) : arr);
   return {
-    active_total: isolates.length,
+    active_total: activeIsolates.length,
     counts: {
       no_tube: no_tube.length,
       single_tube: single_tube.length,
       single_device: single_device.length,
       multi_device_safe,
+      poor_health: poor_health.length,
+      needs_resourcing: needs_resourcing.length,
     },
-    no_tube: no_tube.slice(0, 100),
-    single_tube: single_tube.slice(0, 100),
-    single_device: single_device.slice(0, 100),
+    no_tube: sliceOrAll(no_tube),
+    single_tube: sliceOrAll(single_tube),
+    single_device: sliceOrAll(single_device),
+    poor_health: sliceOrAll(poor_health),
+    needs_resourcing: sliceOrAll(needs_resourcing),
+    by_source_org,
   };
 }

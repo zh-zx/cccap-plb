@@ -170,4 +170,43 @@ export default async function exportRoutes(fastify) {
     }));
     return sendXlsx(reply, data, ISOLATE_COLS, '菌株', 'isolates');
   });
+
+  // 补引与状态预警清单导出（按原保存单位/来源院所排序）：方便直接联系原保存单位重新索要失活/丢失/状态差菌株
+  const RESOURCING_COLS = ['分类', '菌株号', '保藏状态', '预警/补引原因', '来源院所', '分离年份', '地区', '省/州', '寄主', '最近活化日期', '备注'];
+  fastify.get('/api/export/resourcing', { preHandler: [authMiddleware] }, async (req, reply) => {
+    if (req.user.role === 'operator') {
+      return reply.status(403).send({ error: '无权导出补引与状态预警清单' });
+    }
+    const { preservationRisk } = await import('../services/stats.js');
+    const rep = preservationRisk({ limit: 0 });
+    const rows = [
+      ...rep.needs_resourcing.map(r => ({
+        '分类': '待补引（已停保）',
+        '菌株号': r.isolate_no,
+        '保藏状态': r.status,
+        '预警/补引原因': `保藏状态为「${r.status}」，建议向原保存单位重新索要`,
+        '来源院所': r.source_org || '',
+        '分离年份': r.isolation_year || '',
+        '地区': r.country || '',
+        '省/州': r.region || '',
+        '寄主': r.host || '',
+        '最近活化日期': r.last_activation_date || '',
+        '备注': r.note || '',
+      })),
+      ...rep.poor_health.map(r => ({
+        '分类': '状态不良预警（在保）',
+        '菌株号': r.isolate_no,
+        '保藏状态': r.status || '在保',
+        '预警/补引原因': (r.reasons || []).join('；'),
+        '来源院所': r.source_org || '',
+        '分离年份': r.isolation_year || '',
+        '地区': r.country || '',
+        '省/州': r.region || '',
+        '寄主': r.host || '',
+        '最近活化日期': r.last_activation_date || '',
+        '备注': r.note || '',
+      })),
+    ].sort((a, b) => String(a['来源院所']).localeCompare(String(b['来源院所'])) || String(a['分类']).localeCompare(String(b['分类'])) || String(a['菌株号']).localeCompare(String(b['菌株号'])));
+    return sendXlsx(reply, rows, RESOURCING_COLS, '补引与预警清单', 'resourcing');
+  });
 }

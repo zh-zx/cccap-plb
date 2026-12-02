@@ -15,7 +15,7 @@ function localTodayISO() {
 // - 单条坏数据用 try/catch 隔离，绝不中断整轮投递。
 export function postDueReminders() {
   let n = 0;
-  const activeIsolates = all("SELECT id, isolate_no, last_activation_date FROM isolate WHERE status IS NULL OR status='在保'");
+  const activeIsolates = all("SELECT id, isolate_no, last_activation_date FROM isolate WHERE status IS NULL OR status='' OR status IN ('在保','长势不良')");
 
   for (const r of activeIsolates) {
     try {
