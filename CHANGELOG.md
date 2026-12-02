@@ -16,6 +16,31 @@
 
 ---
 
+## [1.21.0] - 2026-12-02
+### 变更 Changed: 融合 all-in-one patch（安全 P0 + 领域/UI Batch 2 + 无人值守运维 Batch 3）
+将用户提供的 `cccap-plb-all-in-one.patch`（基于 v1.20.12 的 3 个提交）以 `git am -3` 融合进 v1.20.14 代码库；三个提交原样入库（`b11672d` / `10701ec` / `28e5b9e`），4 个与 v1.20.13/14 重叠的文件按「保住已有能力 + 采纳 patch 改动」原则手工融合。
+#### 安全 P0（b11672d）
+- **文件库与上传防 RCE/穿越**：禁配服务端/数据库目录为库根；`resolveEntryPath` 补 `realpathSync` 防符号链接逃逸；`/open` 限本机回环、禁可执行后缀并改用 PowerShell `Invoke-Item -LiteralPath`（移除 `cmd /c start`）；`/api/files` 与 `/api/uploads` 统一流式按 `upload.max_mb` 限流并禁危险后缀；修复 scan 子目录重复拼接、scan/confirm 同批重复崩溃；check-missing 收紧为 canEdit。
+- **标签 XSS/ZPL 注入防护**：label-render 数值范围严校验、`Object.hasOwn` 阻断原型访问并净化 ZPL 指令；预览 iframe 全部加 `sandbox=""`；预设模板不可 PUT 篡改；`print.agent_token` 默认 fail-closed，copies 持久化供离线补发，ids≤500；print-agent 禁 nodeIntegration、启用 contextIsolation/sandbox、preload IPC 取代 executeJavaScript/innerHTML、日志脱敏、串行打印队列。
+- **认证/RBAC 旁路封堵**：user 新增 `token_version`——改密/降权/停用旧 JWT 立即 401、每次请求读库内实时角色；新增自助改密 `POST /api/auth/change-password`（顶栏「改密码」弹窗）；彻底封死 operator 全部 FTA 旁路与越权接口（/api/fta/*、export/samples、labels/preview、stats、locations、storage fta_dna 域、print jobs）；巡检批次 IDOR 与 resolve 覆盖修复；AI 令牌状态机漏洞修复；prefs 键名与 32KB 上限；全路由 `clampLimit/clampOffset` 防 SQLite `LIMIT -1`。
+- **数据库恢复防丢数**：stageRestore 校验 `PRAGMA integrity_check` 与核心业务表；applyPendingRestore 留底前先 `wal_checkpoint(TRUNCATE)`；dbadmin/export 流式下载；服务端 SIGINT/SIGTERM 优雅退出。
+- **机器门禁**：新增 `npm run verify`（`scripts/verify-gates.mjs`：静态安全扫描 + 全量测试 + 类型检查 + 构建）与全量 buildApp() 对抗测试 `security-hardening.test.js`（5 大组）。
+#### 领域/UI Batch 2（10701ec）
+- **科学数据解析**：基因型分隔符、月份精确匹配、`chk`→对照、经纬度校验、业务日期标准化（新增 `server/src/lib/date-normalize.js`）；采样表 ISO-3→ISO-2 映射（IRQ→IQ 等）与 GPS 越界拦截；SSR 导入 `fill_blank` 不覆盖 Failed/存疑/对照；编号分配跳过手动占用号、收样卡号范围按数值匹配。
+- **菌株生命周期**：`discard` 淘汰释放孔位、防日期回退、单孔冲突 409；提醒服务 4 项修复；新增 `GET /api/operator/todo`——操作员工作台「今日待办」卡片（逾期/临期冻存管、未解决异常、待查转板、待转冻存管，含分类 tab 与直达作业链接），与 v1.20.14 的 `/api/todos` 独立待办页互补（首页摘要 + 详情页）。
+- **导出与审计**：导出防公式注入、SSR 矩阵 CSV、保藏单点风险评估、数据质量巡检、多表审计过滤。
+- **UI**：Isolates 状态筛选（`ISO_STATUSES`）+ 传代类型补 `discard/medium` 中文标签；Dashboard/FileHub/Primers/PrintCenter/Thresholds/AiAccess 等页面修复；`api.ts` 增加 `setToken`（改密后换新令牌）。
+#### 无人值守运维 Batch 3（28e5b9e）
+- 验证备份 + 异地镜像双写（backup.js）、深度健康探针（health.js）、398 天 SAN TLS 证书（tls.js）、`scripts/watchdog.mjs` 守护、cli/mcp-server 增强、`docs/unattended-ops.md` 运维手册。
+### 融合适配（手工处理 4 个冲突文件 + Windows 测试适配）
+- `server/src/routes/isolates.js`：保留 v1.20.14「状态只认冻存管检查」的 `category='tube'` 子查询，叠加 patch 的分页钳制 `lim/off`。
+- `client/src/App.tsx`：图标导入两侧合并（`ListTodo` + `KeyRound`）；保留 v1.20.14 的 `#/operator/todos` 路由与 `#/isolate/3d` 管理员分流，同时采纳改密码弹窗。
+- `client/src/pages/operator/OperatorHome.tsx`：保留 v1.20.13 主卡布局（批量录入主卡 + 快捷 chips + 待办/巡检/存储三卡），叠加 patch 的「今日待办」SectionCard（`/api/operator/todo`）。
+- `client/src/pages/isolate/Isolates.tsx`：`SC_KIND_LABEL` 合并（保留 v1.20.14 白话标签「转板（转接培养基）」+ patch 的 `discard/medium` 两类）+ 保留 `ISO_STATUSES`。
+- `server/test/security-hardening.test.js`（Windows 适配）：清理临时目录前先 `closeDb()` 关库句柄（否则 `rmSync` EPERM）；未开开发者模式的 Windows 无 symlink 权限时跳过符号链接逃逸子项（`t.diagnostic` 提示），其余断言照跑。
+### 测试
+- 全量 **218 例全绿**（v1.20.14 基线 204 + patch 新增 14 例）；`npm run build` + `tsc --noEmit` 通过。
+
 ## [1.20.14] - 2026-11-26
 ### 变更 Changed: 状态口径分层 + 统一待办双端 + 3D 视图角色分流 + 平板底部导航
 - **① 菌株状态只认「冻存管检查」**（需求原话「只有冻存管的巡检结果更新到菌株库的状态中去」）：台账列表 `last_insp_*` 三列与详情 `lastInspection` 的子查询加 `AND category='tube'`，3D 视图红点（`boxStats.abnormal`）同口径——活化/转板巡检只在传代历史留痕，不再染红菌株状态；其异常改由「待办」亮红知情。

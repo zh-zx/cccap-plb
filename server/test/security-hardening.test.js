@@ -116,6 +116,7 @@ test('全量 buildApp() 5 身份 RBAC 矩阵：彻底封死 operator 全部 FTA 
     assert.equal((await app.inject({ url: '/api/users', headers: V })).statusCode, 403);
   } finally {
     await app.close();
+    (await import('../src/db/connection.js')).closeDb(); // Windows: close the db handle before deleting the temp dir
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -154,11 +155,12 @@ test('JWT 吊销与实时降权：改密/降权旧令牌立即 401，自助改�
     assert.equal((await app.inject({ url: '/api/auth/me', headers: { authorization: `Bearer ${reLogin.token}` } })).statusCode, 401);
   } finally {
     await app.close();
+    (await import('../src/db/connection.js')).closeDb(); // Windows: close the db handle before deleting the temp dir
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('文件库与上传安全：相对路径根/敏感目录根/符号链接逃逸/危险后缀/非本机 open/超限上传全部拦死', async () => {
+test('文件库与上传安全：相对路径根/敏感目录根/符号链接逃逸/危险后缀/非本机 open/超限上传全部拦死', async (t) => {
   const { app, tmpDir } = await makeFullApp();
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plb-sec-root-'));
   const outsideFile = path.join(tmpDir, 'secret-outside.txt');
@@ -166,7 +168,11 @@ test('文件库与上传安全：相对路径根/敏感目录根/符号链接逃
   fs.writeFileSync(path.join(rootDir, 'safe.txt'), 'ok');
   fs.writeFileSync(path.join(rootDir, 'payload.bat'), '@echo pwned');
   const symlinkPath = path.join(rootDir, 'escape.txt');
-  fs.symlinkSync(outsideFile, symlinkPath);
+  // Windows 未开开发者模式时普通用户建不了符号链接（EPERM）——跳过该子项，
+  // 其余断言照常执行；Linux/macOS 或开启开发者模式的 Windows 上仍完整覆盖。
+  let symlinkOk = true;
+  try { fs.symlinkSync(outsideFile, symlinkPath); }
+  catch (e) { if (e.code === 'EPERM') symlinkOk = false; else throw e; }
 
   try {
     const adminTok = await makeUserAndToken(app, { username: 'adm3', password: 'Password123', role: 'admin' });
@@ -182,7 +188,11 @@ test('文件库与上传安全：相对路径根/敏感目录根/符号链接逃
     assert.ok(rootId);
 
     // 符号链接逃逸必须 400
-    assert.equal((await app.inject({ method: 'POST', url: '/api/files', headers: A, payload: { root_id: rootId, rel_path: 'escape.txt' } })).statusCode, 400);
+    if (symlinkOk) {
+      assert.equal((await app.inject({ method: 'POST', url: '/api/files', headers: A, payload: { root_id: rootId, rel_path: 'escape.txt' } })).statusCode, 400);
+    } else {
+      t.diagnostic('跳过符号链接逃逸子项：当前 Windows 环境无 symlink 权限（EPERM）');
+    }
 
     // 上传危险脚本后缀：/api/files 与 /api/uploads 均 400
     for (const badName of ['evil.bat', 'run.exe', 'script.ps1', 'macro.cmd', 'pwn.js']) {
@@ -219,6 +229,7 @@ test('文件库与上传安全：相对路径根/敏感目录根/符号链接逃
     assert.deepEqual(sc.json(), { added: 1, skipped: 1 });
   } finally {
     await app.close();
+    (await import('../src/db/connection.js')).closeDb(); // Windows: close the db handle before deleting the temp dir
     fs.rmSync(rootDir, { recursive: true, force: true });
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -279,6 +290,7 @@ test('标签 XSS/ZPL 注入防护、预设模板保护与打印代理 fail-close
     assert.equal(sent[0].copies, 7, '离线补发必须保留原始 copies');
   } finally {
     await app.close();
+    (await import('../src/db/connection.js')).closeDb(); // Windows: close the db handle before deleting the temp dir
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
@@ -333,6 +345,7 @@ test('巡检批次 IDOR、resolve 状态保护、AI 令牌状态机、偏好校�
     assert.equal(limTest.json().rows.length, 3);
   } finally {
     await app.close();
+    (await import('../src/db/connection.js')).closeDb(); // Windows: close the db handle before deleting the temp dir
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
