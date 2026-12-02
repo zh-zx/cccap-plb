@@ -83,3 +83,4 @@
 - 2026-12-02 00:00 | 10701ec | fix(domain+ui): 科学数据解析/菌株生命周期/提醒修复/SSR 导出/操作员今日待办（all-in-one patch 2/3）
 - 2026-12-02 00:00 | 28e5b9e | feat(ops): 验证备份+异地镜像、深度健康探针、398d SAN TLS、watchdog（all-in-one patch 3/3）
 - 2026-12-02 08:52 | c24a4f4 | v1.21.0: 融合 all-in-one patch（security P0 / domain+ui Batch 2 / ops Batch 3）
+- 2026-12-02 09:47 | 56dffc9 | chore: CHANGELOG.log 流水（v1.21.0 提交后自动追加）
