@@ -96,11 +96,9 @@ const AGENT_ID = getAgentId();
 
 const SERVER_URL = CONFIG.serverUrl.replace(/\/+$/, '');
 const AGENT_TOKEN = CONFIG.token;
-const WS_URL = SERVER_URL.replace(/^http/, 'ws') + '/ws/print-agent'
-  + '?token=' + encodeURIComponent(AGENT_TOKEN) + '&agentId=' + encodeURIComponent(AGENT_ID);
-// 日志展示用脱敏 URL（绝不在控制台/界面打印明文 token）
-const WS_URL_SAFE = SERVER_URL.replace(/^http/, 'ws') + '/ws/print-agent'
-  + '?agentId=' + encodeURIComponent(AGENT_ID) + (AGENT_TOKEN ? '&token=***' : '');
+// 令牌改走 WebSocket 握手 Authorization 头，绝不拼进连接 URL（防止进入服务端访问日志）
+const WS_URL = SERVER_URL.replace(/^http/, 'ws') + '/ws/print-agent?agentId=' + encodeURIComponent(AGENT_ID);
+const WS_URL_SAFE = WS_URL;
 
 const START_MINIMIZED = process.argv.includes('--start-minimized') || process.argv.includes('--hidden');
 
@@ -190,7 +188,14 @@ function connectWebSocket() {
   setStatus('○ CONNECTING...', '');
 
   try {
-    ws = new WebSocket(WS_URL, buildTlsOptions());
+    const wsOpts = {
+      ...buildTlsOptions(),
+      headers: {
+        ...(AGENT_TOKEN ? { Authorization: `Bearer ${AGENT_TOKEN}` } : {}),
+        'X-Agent-Id': AGENT_ID,
+      },
+    };
+    ws = new WebSocket(WS_URL, wsOpts);
 
     ws.on('open', () => {
       log(`Connected to server (agentId=${AGENT_ID}).`);
@@ -276,7 +281,7 @@ function notifyUpdate(jobId, result) {
       const u = new URL(`${SERVER_URL}/api/print/update`);
       const isHttps = u.protocol === 'https:';
       const mod = isHttps ? https : http;
-      const body = JSON.stringify({ jobId, status: result.status || (result.success ? 'completed' : 'error'), error: result.error || null });
+      const body = JSON.stringify({ jobId, agentId: AGENT_ID, status: result.status || (result.success ? 'completed' : 'error'), error: result.error || null });
       const req = mod.request({
         protocol: u.protocol,
         hostname: u.hostname,

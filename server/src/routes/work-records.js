@@ -33,15 +33,19 @@ export default async function workRecordsRoutes(fastify) {
     if (!ids.length) return reply.status(400).send({ error: 'isolate_ids 不能为空' });
     const isoById = new Map();
     for (const id of ids) {
-      const row = get('SELECT id, status FROM isolate WHERE id=?', [id]);
+      const row = get('SELECT id, isolate_no, status FROM isolate WHERE id=?', [id]);
       if (!row) return reply.status(400).send({ error: `菌株不存在：${id}` });
       isoById.set(id, row);
     }
 
-    // 存储分域守卫：转管入盒的盒必须在菌域（isolate）——FTA DNA 域的盒不收菌株冻存管。
-    if (opType === 'tube' && d.box_id) {
-      const boxDomain = (get('SELECT domain FROM storage_node WHERE id=?', [d.box_id]) || {}).domain || 'isolate';
-      if (boxDomain !== 'isolate') return reply.status(400).send({ error: '该盒在 FTA DNA 域。菌株与 FTA DNA 分开存放，请选择菌域的冻存盒' });
+    // 存储分域与节点合法性守卫：转管指定盒时必须真实存在、节点类型为 box 且属于菌株域（isolate）。
+    const wantBox = opType === 'tube' && Boolean(String(d.box_id || '').trim());
+    const boxId = wantBox ? String(d.box_id).trim() : null;
+    if (wantBox) {
+      const box = get('SELECT id, kind, domain, name FROM storage_node WHERE id=?', [boxId]);
+      if (!box) return reply.status(400).send({ error: '指定的冻存盒不存在，请刷新存储列表后重试' });
+      if (box.kind !== 'box') return reply.status(400).send({ error: '只能选择冻存盒（不能选择设备或层）' });
+      if ((box.domain || 'isolate') !== 'isolate') return reply.status(400).send({ error: '该盒在 FTA DNA 域。菌株与 FTA DNA 分开存放，请选择菌域的冻存盒' });
     }
 
     const opDateRaw = d.op_date || todayISO();
@@ -53,30 +57,47 @@ export default async function workRecordsRoutes(fastify) {
     let tubesPlaced = 0;
     let tubesReleased = 0;
     let statusRestored = 0;
+    const placed = [];
+    const unplaced = [];
+    let boxFull = false;
 
     tx(({ run: tRun, all: tAll }) => {
-      tRun('INSERT INTO work_record (id,user_id,operator,op_date,op_type,count,isolate_ids_json,note) VALUES (?,?,?,?,?,?,?,?)',
-        [wrId, req.user.id, operator, opDate, opType, ids.length, JSON.stringify(ids), d.note || null]);
-
-      // 转管且指定盒：先按 A1, A2, ..., A10 自然序取空闲孔位
+      // 转管且指定盒：在事务内按 A1, A2, ..., A10 自然序取空闲孔位，避免并发抢孔。
       let freeSlots = [];
-      if (opType === 'tube' && d.box_id) {
+      let activeIds = ids;
+      if (wantBox) {
         freeSlots = sortSlots(tAll(
           "SELECT s.id, s.name FROM storage_node s WHERE s.parent_id=? AND s.kind='slot' " +
           "AND NOT EXISTS (SELECT 1 FROM tube t WHERE t.storage_node_id=s.id AND t.status='在存')",
-          [d.box_id],
+          [boxId],
         ));
+        if (freeSlots.length === 0) {
+          // 整盒已满：不写任何记录、不推进日期、不误改状态
+          boxFull = true;
+          for (const id of ids) unplaced.push({ id, isolate_no: isoById.get(id)?.isolate_no || id });
+          return;
+        }
+        // 允许部分放入：只为实际落槽的菌株写管/传代/推进日期/恢复在保；未放下的原样保留待换盒续提交
+        activeIds = ids.slice(0, freeSlots.length);
+        for (const id of ids.slice(freeSlots.length)) {
+          unplaced.push({ id, isolate_no: isoById.get(id)?.isolate_no || id });
+        }
       }
 
-      for (let i = 0; i < ids.length; i++) {
-        const id = ids[i];
-        const curStatus = String(isoById.get(id)?.status || '在保');
+      tRun('INSERT INTO work_record (id,user_id,operator,op_date,op_type,count,isolate_ids_json,note) VALUES (?,?,?,?,?,?,?,?)',
+        [wrId, req.user.id, operator, opDate, opType, activeIds.length, JSON.stringify(activeIds), d.note || null]);
+
+      for (let i = 0; i < activeIds.length; i++) {
+        const id = activeIds[i];
+        const iso = isoById.get(id);
+        const curStatus = String(iso?.status || '在保');
         let newTubeId = null;
-        if (opType === 'tube' && i < freeSlots.length) {
+        if (wantBox && i < freeSlots.length) {
           newTubeId = uuid();
           tRun('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
             [newTubeId, id, freeSlots[i].id, d.medium || 'water', opDate, '在存']);
           tubesPlaced++;
+          placed.push({ id, isolate_no: iso?.isolate_no || id, tube_id: newTubeId, slot_name: freeSlots[i].name });
         }
         tRun('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,return_date,result,new_tube_id,medium,kind,work_record_id,note,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
           [uuid(), id, operator, opDate, opType === 'tube' ? opDate : null, null, newTubeId, d.medium || null, opType, wrId, d.note || null, req.user.id]);
@@ -98,9 +119,23 @@ export default async function workRecordsRoutes(fastify) {
       }
     });
 
+    if (boxFull) {
+      return reply.status(409).send({
+        error: '该冻存盒已满（剩余 0 个空孔），未写入任何记录，请更换有空位的冻存盒后重试',
+        count: 0,
+        requested: ids.length,
+        tubesPlaced: 0,
+        tubesReleased: 0,
+        statusRestored: 0,
+        placed: [],
+        unplaced,
+      });
+    }
+
+    const processedCount = wantBox ? placed.length : ids.length;
     writeAudit({ table: 'work_record', recordId: wrId, action: 'CREATE', req,
-      after: { op_type: opType, op_date: opDate, count: ids.length, tubesPlaced, tubesReleased, statusRestored } });
-    return { id: wrId, count: ids.length, tubesPlaced, tubesReleased, statusRestored };
+      after: { op_type: opType, op_date: opDate, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, unplacedCount: unplaced.length } });
+    return { id: wrId, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, placed, unplaced };
   });
 
   fastify.get('/api/work-records', { preHandler: [authMiddleware] }, async (req) => {

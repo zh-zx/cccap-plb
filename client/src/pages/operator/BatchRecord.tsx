@@ -142,7 +142,14 @@ export default function BatchRecord() {
     if (!selected.length) { toast('请先添加菌株', 'warn'); return; }
     setSubmitting(true);
     try {
-      const r = await api<{ id: string; count: number; tubesPlaced: number; statusRestored?: number }>('/api/work-records', {
+      const r = await api<{
+        id: string;
+        count: number;
+        requested?: number;
+        tubesPlaced: number;
+        statusRestored?: number;
+        unplaced?: Array<{ id: string; isolate_no: string }>;
+      }>('/api/work-records', {
         method: 'POST',
         body: JSON.stringify({
           op_type: opType,
@@ -155,13 +162,22 @@ export default function BatchRecord() {
         }),
       });
       const placed = r.tubesPlaced ?? 0;
-      const short = opType === 'tube' && !!boxId && placed < r.count;
+      const unplaced = Array.isArray(r.unplaced) ? r.unplaced : [];
       const restoredHint = r.statusRestored ? `（${r.statusRestored} 株自动恢复在保）` : '';
-      toast(opType === 'discard'
-        ? `已留痕更新 ${r.count} 株状态为「${discardStatus}」（历史记录完整保留）`
-        : `已记录 ${r.count} 株（放管 ${placed}）${restoredHint}`, short ? 'warn' : 'ok');
-      selectedRef.current = [];
-      setSelected([]); setNote('');
+      if (unplaced.length > 0) {
+        const unplacedIds = new Set(unplaced.map(u => u.id));
+        const remaining = selectedRef.current.filter(x => unplacedIds.has(x.id));
+        selectedRef.current = remaining;
+        setSelected(remaining);
+        setBoxId('');
+        toast(`已放管 ${placed} 株${restoredHint}；剩余 ${unplaced.length} 株因盒满未入库，已保留在列表中，换个空盒直接再提交即可`, 'warn');
+      } else {
+        toast(opType === 'discard'
+          ? `已留痕更新 ${r.count} 株状态为「${discardStatus}」（历史记录完整保留）`
+          : `已记录 ${r.count} 株（放管 ${placed}）${restoredHint}`, 'ok');
+        selectedRef.current = [];
+        setSelected([]); setNote('');
+      }
       clearResults();
       void loadRecent();
     } catch (e: any) {

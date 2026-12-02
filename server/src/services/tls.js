@@ -11,13 +11,19 @@ const CERT_VALID_DAYS = 398; // 符合 Apple iOS 13+ / Chrome / Safari 最长 39
 const RENEW_BEFORE_MS = 30 * 86400000;
 const VIRTUAL_IFACE_RE = /vEthernet|WSL|Docker|VMware|VirtualBox|Tailscale|ZeroTier|Hyper-V|Loopback|utun|tun\d|tap\d|br-|virbr/i;
 
-function isCertReusable(certPem) {
+function isCertReusable(certPem, expectedIp = '') {
   try {
     const x509 = new crypto.X509Certificate(certPem);
     const expMs = Date.parse(x509.validTo);
     if (!Number.isFinite(expMs) || expMs - Date.now() < RENEW_BEFORE_MS) return false;
     // 旧版无 SAN 的证书需要升级一次，以便现代浏览器/Node HTTPS 严格校验通过
-    if (!x509.subjectAltName) return false;
+    const san = String(x509.subjectAltName || '');
+    if (!san) return false;
+    // 主机局域网 DHCP 换 IP 后，旧证书 SAN 不再匹配当前访问地址 → 自动续签
+    if (expectedIp && /^\d+\.\d+\.\d+\.\d+$/.test(expectedIp)) {
+      const entries = san.split(',').map(s => s.trim());
+      if (!entries.includes(`IP Address:${expectedIp}`)) return false;
+    }
     return true;
   } catch {
     return false;
@@ -42,24 +48,24 @@ export function lanIp() {
 }
 
 // 自签名证书：用于局域网内手机扫码（摄像头 getUserMedia 需要 HTTPS 安全上下文）及内网加密通信。
-// 首次调用生成含 SAN（localhost / 127.0.0.1 / 局域网 IP）的 398 天证书并落盘；剩余 <30 天或设 PLB_REGEN_CERT=1 时自动续签。
+// 首次调用生成含 SAN（localhost / 127.0.0.1 / 局域网 IP）的 398 天证书并落盘；剩余 <30 天、局域网 IP 变化或设 PLB_REGEN_CERT=1 时自动续签。
 export async function ensureCerts({ certDir = DEFAULT_CERT_DIR, forceRegen = false } = {}) {
   const keyFile = path.join(certDir, 'plb-key.pem');
   const certFile = path.join(certDir, 'plb-cert.pem');
   const shouldRegen = forceRegen || process.env.PLB_REGEN_CERT === '1';
+  const ip = lanIp();
 
   if (!shouldRegen) {
     try {
       if (fs.existsSync(keyFile) && fs.existsSync(certFile)) {
         const key = fs.readFileSync(keyFile);
         const cert = fs.readFileSync(certFile);
-        if (isCertReusable(cert)) return { key, cert };
-        console.log('[tls] 现有证书临近过期或缺少 SAN，正在自动续签…');
+        if (isCertReusable(cert, ip)) return { key, cert };
+        console.log(`[tls] 现有证书临近过期、缺少 SAN 或局域网 IP(${ip}) 已变更，正在自动续签…`);
       }
     } catch (e) { console.warn('[tls] 读取已有证书失败，将重新生成：', e.message); }
   }
 
-  const ip = lanIp();
   const ips = [...new Set(['127.0.0.1', ...(ip && /^\d+\.\d+\.\d+\.\d+$/.test(ip) ? [ip] : [])])];
   const altNames = [
     { type: 2, value: 'localhost' },

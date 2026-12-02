@@ -88,11 +88,15 @@ export default async function isolatesRoutes(fastify) {
       if (!norm) return reply.status(400).send({ error: '最近活化日期格式须为 YYYY-MM-DD' });
       lastAct = norm;
     }
-    const srcSampleId = d.source_sample_id ? String(d.source_sample_id).trim() : null;
-    if (srcSampleId && !get('SELECT id FROM fta_sample WHERE id=?', [srcSampleId])) {
-      return reply.status(400).send({ error: '关联的来源 FTA 样品不存在' });
+    const srcSampleRaw = d.source_sample_id ? String(d.source_sample_id).trim() : null;
+    let srcSampleId = null;
+    if (srcSampleRaw) {
+      const smp = get('SELECT id FROM fta_sample WHERE id=? OR sample_no=? LIMIT 1', [srcSampleRaw, srcSampleRaw]);
+      if (!smp) return reply.status(400).send({ error: '关联的来源 FTA 样品不存在' });
+      srcSampleId = smp.id;
     }
     tx((h) => {
+      if (srcSampleId) h.run('UPDATE isolate SET source_sample_id=NULL WHERE source_sample_id=?', [srcSampleId]);
       h.run('INSERT INTO isolate (id,isolate_no,isolation_year,country,region,host,source_sample_id,source_org,note,last_activation_date,status,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
         [id, d.isolate_no, d.isolation_year || null, d.country || null, d.region || null, d.host || null, srcSampleId, d.source_org || null, d.note || null, lastAct, status, req.user.id]);
       if (srcSampleId) h.run("UPDATE fta_sample SET isolate_id=?, updated_at=datetime('now') WHERE id=?", [id, srcSampleId]);
@@ -113,21 +117,27 @@ export default async function isolatesRoutes(fastify) {
       body.last_activation_date = norm;
     }
     if ('source_sample_id' in body) {
-      const sid = body.source_sample_id ? String(body.source_sample_id).trim() : null;
-      if (sid && !get('SELECT id FROM fta_sample WHERE id=?', [sid])) {
-        return reply.status(400).send({ error: '关联的来源 FTA 样品不存在' });
+      const raw = body.source_sample_id ? String(body.source_sample_id).trim() : null;
+      if (raw) {
+        const smp = get('SELECT id FROM fta_sample WHERE id=? OR sample_no=? LIMIT 1', [raw, raw]);
+        if (!smp) return reply.status(400).send({ error: '关联的来源 FTA 样品不存在' });
+        body.source_sample_id = smp.id;
+      } else {
+        body.source_sample_id = null;
       }
-      body.source_sample_id = sid;
     }
     const cols = Object.keys(body).filter(k => ['isolation_year','country','region','host','source_sample_id','source_org','note','last_activation_date','status'].includes(k));
     if (cols.length) {
       tx((h) => {
-        h.run(`UPDATE isolate SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
-        // 双向同步 isolate.source_sample_id ↔ fta_sample.isolate_id
+        // 双向同步 isolate.source_sample_id ↔ fta_sample.isolate_id（含清掉被抢绑菌株的旧反向指针）
         if ('source_sample_id' in body && body.source_sample_id !== cur.source_sample_id) {
           if (cur.source_sample_id) h.run("UPDATE fta_sample SET isolate_id=NULL, updated_at=datetime('now') WHERE id=? AND isolate_id=?", [cur.source_sample_id, cur.id]);
-          if (body.source_sample_id) h.run("UPDATE fta_sample SET isolate_id=?, updated_at=datetime('now') WHERE id=?", [cur.id, body.source_sample_id]);
+          if (body.source_sample_id) {
+            h.run('UPDATE isolate SET source_sample_id=NULL WHERE source_sample_id=? AND id!=?', [body.source_sample_id, cur.id]);
+            h.run("UPDATE fta_sample SET isolate_id=?, updated_at=datetime('now') WHERE id=?", [cur.id, body.source_sample_id]);
+          }
         }
+        h.run(`UPDATE isolate SET ${cols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
       });
       writeAudit({ table: 'isolate', recordId: cur.id, action: 'UPDATE', req, after: Object.fromEntries(cols.map(c => [c, body[c]])) });
     }

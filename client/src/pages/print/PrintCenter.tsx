@@ -10,7 +10,8 @@ type Template = { id: string; name: string; type?: string; width?: number; heigh
 type Iso = { id: string; isolate_no: string; country?: string; host?: string; isolation_year?: string };
 type Job = {
   id: string; status: string; template_id?: string; printer_name?: string; agent_id?: string;
-  transport?: string; dispatched?: number; items_json?: string; created_at?: string; completed_at?: string; error?: string | null;
+  transport?: string; dispatched?: number; dispatched_at?: string | null; stale_queued?: boolean;
+  items_json?: string; created_at?: string; completed_at?: string; error?: string | null;
 };
 
 const jobCount = (j: Job): number => {
@@ -31,7 +32,10 @@ const AGENT_HINT = '运行在“接着打印机的电脑”上的小工具；决
 type Transport = 'driver' | 'zpl' | 'bartender';
 const TRANSPORT_LABEL: Record<string, string> = { driver: '系统驱动', zpl: 'ZPL', bartender: 'BarTender' };
 
-function StatusPill({ status, error }: { status: string; error?: string | null }) {
+function StatusPill({ status, error, stale }: { status: string; error?: string | null; stale?: boolean }) {
+  if (stale && status === 'queued') {
+    return <span className="pill warn" title="已派发超过 2 分钟未收到代理回执（可能代理掉线）：请核对打印机实物后点「已出纸」或「补打」">待核对</span>;
+  }
   const m = STATUS_META[status] || { label: status };
   const cls = m.tone && m.tone !== 'info' ? m.tone : '';
   return <span className={`pill ${cls}`} style={m.tone === 'info' ? INFO_PILL_STYLE : undefined} title={error || undefined}>{m.label}</span>;
@@ -213,6 +217,26 @@ export default function PrintCenter() {
     await loadJobs();
   }
 
+  async function reprintJob(id: string) {
+    setCancelling(id);
+    try {
+      const r = await api(`/api/print/${id}/reprint`, { method: 'POST' });
+      toast(r.delivered ? '已重新派发至打印代理' : '已重新入队，等待打印代理上线', r.delivered ? 'ok' : 'warn');
+    } catch (e: any) { toast(e?.message || '补打失败', 'danger'); }
+    finally { setCancelling(''); }
+    await loadJobs();
+  }
+
+  async function confirmJob(id: string) {
+    setCancelling(id);
+    try {
+      await api(`/api/print/${id}/confirm-completed`, { method: 'POST' });
+      toast('已人工确认出纸完成', 'ok');
+    } catch (e: any) { toast(e?.message || '操作失败', 'danger'); }
+    finally { setCancelling(''); }
+    await loadJobs();
+  }
+
   const tplName = (id?: string) => templates.find(t => t.id === id)?.name || id || '—';
   const agentName = (id?: string) => (id ? agents.find(a => a.agentId === id)?.name || '' : '');
 
@@ -380,11 +404,19 @@ export default function PrintCenter() {
                       <td className="num">{jobCount(j)}</td>
                       <td className="muted">{j.printer_name || '默认'}{agentName(j.agent_id) ? ` · ${agentName(j.agent_id)}` : ''}</td>
                       <td className="muted">{TRANSPORT_LABEL[j.transport || 'driver'] || j.transport}</td>
-                      <td><StatusPill status={j.status} error={j.error} /></td>
+                      <td><StatusPill status={j.status} error={j.error} stale={j.stale_queued} /></td>
                       <td>
-                        {CANCELABLE.has(j.status)
-                          ? <button className="btn btn-ghost btn-sm" disabled={cancelling === j.id} onClick={() => cancelJob(j.id)}>{cancelling === j.id ? '取消中…' : '取消'}</button>
-                          : <span className="muted">—</span>}
+                        {CANCELABLE.has(j.status) ? (
+                          <div style={{ display: 'flex', gap: 4, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                            {(j.stale_queued || j.status === 'error') && (
+                              <button className="btn btn-ghost btn-sm" disabled={cancelling === j.id} onClick={() => reprintJob(j.id)} title="确认打印机未出纸后重新派发">补打</button>
+                            )}
+                            {j.stale_queued && (
+                              <button className="btn btn-ghost btn-sm" disabled={cancelling === j.id} onClick={() => confirmJob(j.id)} title="确认标签已出纸，手动标记为完成">已出纸</button>
+                            )}
+                            <button className="btn btn-ghost btn-sm" disabled={cancelling === j.id} onClick={() => cancelJob(j.id)}>{cancelling === j.id ? '处理中…' : '取消'}</button>
+                          </div>
+                        ) : <span className="muted">—</span>}
                       </td>
                     </tr>
                   ))}

@@ -157,6 +157,10 @@ export function runMigrations() {
   `);
   // 巡检批次（v1.20.9）：inspection 关联批次 —— 批内异常上报与自动补的「正常」记录同批挂账
   try { db.exec('ALTER TABLE inspection ADD COLUMN batch_id TEXT'); } catch (e) { /* 已存在 */ }
+  // 稳定性加固（v1.21.2）：巡检建批时冻结应检菌株名单，并单独记范围外异常数，避免提交前挪管导致计数矛盾
+  for (const [col, ddl] of [['scope_isolate_ids_json', 'TEXT'], ['out_of_scope_abnormal_count', 'INTEGER DEFAULT 0']]) {
+    try { db.exec(`ALTER TABLE inspection_batch ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ }
+  }
   // 批次索引必须在补列之后建（旧库此列刚补上，新库建表已含）
   db.exec('CREATE INDEX IF NOT EXISTS idx_inspection_batch ON inspection(batch_id)');
   // subculture_event 扩展列（幂等）：kind = 操作类型 'plate'(转平板/活化) | 'tube'(转冻存管保存)
@@ -170,12 +174,12 @@ export function runMigrations() {
     ['shape', "TEXT DEFAULT 'rect'"], ['dpi', 'INTEGER DEFAULT 203'], ['output_kind', "TEXT DEFAULT 'html'"],
     ['is_preset', 'INTEGER DEFAULT 0'], ['created_by', 'TEXT'], ['updated_by', 'TEXT'], ['version', 'INTEGER DEFAULT 1'], ['updated_at', 'TEXT'],
   ]) { try { db.exec(`ALTER TABLE label_template ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ } }
-  // print_job 队列管理扩展列（幂等）：agent_id/transport/render_kind/dispatched + kind/data_json/bt_name
+  // print_job 队列管理扩展列（幂等）：agent_id/transport/render_kind/dispatched + kind/data_json/bt_name/dispatched_at
   // 状态机：pending(未派发/代理离线) → queued(已派发待回执) → completed|error|cancelled
   // kind/data_json/bt_name：BarTender 渠道需代理拿到原始记录数据（CSV 喂模板）+ 选定的模板显示名，随任务快照存储以便补发。
   for (const [col, ddl] of [
     ['agent_id', 'TEXT'], ['transport', "TEXT DEFAULT 'driver'"], ['render_kind', "TEXT DEFAULT 'html'"], ['dispatched', 'INTEGER DEFAULT 0'],
-    ['kind', "TEXT DEFAULT 'culture'"], ['data_json', "TEXT DEFAULT '[]'"], ['bt_name', 'TEXT'],
+    ['kind', "TEXT DEFAULT 'culture'"], ['data_json', "TEXT DEFAULT '[]'"], ['bt_name', 'TEXT'], ['dispatched_at', 'TEXT'],
   ]) { try { db.exec(`ALTER TABLE print_job ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ } }
   // F1 编号引擎：计数器表 + 导入档案表（fta_import 本步只建表，F2/F4 使用）
   db.exec(`

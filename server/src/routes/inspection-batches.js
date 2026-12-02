@@ -33,12 +33,33 @@ function scopeIsolates(b) {
     JOIN tube t ON t.isolate_id = i.id AND t.status='在存' ORDER BY i.isolate_no`);
 }
 
+function parseFrozenScope(b) {
+  if (!b?.scope_isolate_ids_json) return null;
+  try {
+    const arr = JSON.parse(b.scope_isolate_ids_json);
+    if (Array.isArray(arr)) return arr.filter(x => x && typeof x.id === 'string');
+  } catch { /* 旧数据回落动态查询 */ }
+  return null;
+}
+
 function batchView(b) {
-  return { ...b, summary: b.status === 'submitted' ? { checked: b.checked_count, abnormal: b.abnormal_count, normal: b.normal_count } : null };
+  const frozen = parseFrozenScope(b);
+  return {
+    ...b,
+    scoped_count: frozen ? frozen.length : (b.checked_count ?? null),
+    summary: b.status === 'submitted'
+      ? {
+          checked: b.checked_count,
+          abnormal: b.abnormal_count,
+          normal: b.normal_count,
+          out_of_scope_abnormal: b.out_of_scope_abnormal_count || 0,
+        }
+      : null,
+  };
 }
 
 export default async function inspectionBatchRoutes(fastify) {
-  // 创建批次（开始巡检）
+  // 创建批次（开始巡检）：建批当下即冻结应检菌株名单，避免中途挪管/入管导致提交时范围漂移
   fastify.post('/api/inspection-batches', { preHandler: [authMiddleware, canOperate] }, async (req, reply) => {
     const d = req.body || {};
     const scopeType = d.scope_type === 'location' ? 'location' : 'all';
@@ -54,10 +75,12 @@ export default async function inspectionBatchRoutes(fastify) {
     }
     const id = uuid();
     const operator = req.user.display_name || req.user.username;
-    run('INSERT INTO inspection_batch (id,user_id,operator,inspect_date,scope_type,scope_node_id,scope_path,category,status) VALUES (?,?,?,?,?,?,?,?,?)',
-      [id, req.user.id, operator, d.inspect_date || todayISO(), scopeType, scopeType === 'location' ? node.id : null,
-        scopeType === 'location' ? (nodePath(node.id).path || node.name) : null, category, 'open']);
-    writeAudit({ table: 'inspection_batch', recordId: id, action: 'CREATE', req, after: { scope_type: scopeType, scope_node_id: d.scope_node_id } });
+    const scopeNodeId = scopeType === 'location' ? node.id : null;
+    const scoped = scopeIsolates({ scope_type: scopeType, scope_node_id: scopeNodeId });
+    run('INSERT INTO inspection_batch (id,user_id,operator,inspect_date,scope_type,scope_node_id,scope_path,category,status,scope_isolate_ids_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      [id, req.user.id, operator, d.inspect_date || todayISO(), scopeType, scopeNodeId,
+        scopeType === 'location' ? (nodePath(node.id).path || node.name) : null, category, 'open', JSON.stringify(scoped)]);
+    writeAudit({ table: 'inspection_batch', recordId: id, action: 'CREATE', req, after: { scope_type: scopeType, scope_node_id: d.scope_node_id, scoped_count: scoped.length } });
     return batchView(get('SELECT * FROM inspection_batch WHERE id=?', [id]));
   });
 
@@ -79,7 +102,8 @@ export default async function inspectionBatchRoutes(fastify) {
     return { ...batchView(b), reported_count: reported };
   });
 
-  // 提交批次：范围内未上报异常的菌株自动补「正常」记录（幂等拒绝重复提交）
+  // 提交批次：优先按建批冻结名单（兼容旧进行中批次则回落动态范围）补「正常」记录；
+  // 范围外上报的异常仍完整留档，但单独计入 out_of_scope_abnormal，保证 checked === abnormal + normal。
   fastify.post('/api/inspection-batches/:id/submit', { preHandler: [authMiddleware, canOperate] }, async (req, reply) => {
     const b = get('SELECT * FROM inspection_batch WHERE id=?', [req.params.id]);
     if (!b) return reply.status(404).send({ error: '未找到' });
@@ -88,10 +112,13 @@ export default async function inspectionBatchRoutes(fastify) {
     }
     if (b.status !== 'open') return reply.status(400).send({ error: '该批次已提交或已放弃' });
 
-    const scoped = scopeIsolates(b);
+    const scoped = parseFrozenScope(b) ?? scopeIsolates(b);
+    const scopedIds = new Set(scoped.map(s => s.id));
     const reported = all('SELECT DISTINCT isolate_id, isolate_no FROM inspection WHERE batch_id=? AND issue IS NOT NULL', [b.id]);
-    const reportedIds = new Set(reported.map(r => r.isolate_id));
-    const normals = scoped.filter(s => !reportedIds.has(s.id));
+    const inScopeAbnormal = reported.filter(r => scopedIds.has(r.isolate_id));
+    const outOfScopeAbnormal = reported.filter(r => !scopedIds.has(r.isolate_id));
+    const inScopeAbnormalIds = new Set(inScopeAbnormal.map(r => r.isolate_id));
+    const normals = scoped.filter(s => !inScopeAbnormalIds.has(s.id));
     const operator = req.user.display_name || req.user.username;
 
     tx(() => {
@@ -99,13 +126,18 @@ export default async function inspectionBatchRoutes(fastify) {
         run('INSERT INTO inspection (id,user_id,operator,inspect_date,category,isolate_id,isolate_no,issue,note,status,batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
           [uuid(), req.user.id, operator, b.inspect_date, b.category, s.id, s.isolate_no, null, null, 'normal', b.id]);
       }
-      run("UPDATE inspection_batch SET status='submitted', submitted_at=datetime('now'), checked_count=?, abnormal_count=?, normal_count=? WHERE id=?",
-        [scoped.length, reported.length, normals.length, b.id]);
+      run("UPDATE inspection_batch SET status='submitted', submitted_at=datetime('now'), checked_count=?, abnormal_count=?, normal_count=?, out_of_scope_abnormal_count=? WHERE id=?",
+        [scoped.length, inScopeAbnormal.length, normals.length, outOfScopeAbnormal.length, b.id]);
     });
     writeAudit({ table: 'inspection_batch', recordId: b.id, action: 'SUBMIT', req,
-      after: { checked: scoped.length, abnormal: reported.length, normal: normals.length } });
-    return { checked: scoped.length, abnormal: reported.length, normal: normals.length,
-      batch: batchView(get('SELECT * FROM inspection_batch WHERE id=?', [b.id])) };
+      after: { checked: scoped.length, abnormal: inScopeAbnormal.length, normal: normals.length, out_of_scope_abnormal: outOfScopeAbnormal.length } });
+    return {
+      checked: scoped.length,
+      abnormal: inScopeAbnormal.length,
+      normal: normals.length,
+      out_of_scope_abnormal: outOfScopeAbnormal.length,
+      batch: batchView(get('SELECT * FROM inspection_batch WHERE id=?', [b.id])),
+    };
   });
 
   // 放弃批次：直接关掉，不补任何「正常」记录（写错范围/临时中断的安全阀）

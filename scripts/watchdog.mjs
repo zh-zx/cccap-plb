@@ -108,6 +108,9 @@ async function run() {
         issues.push(`最新备份已超期：${data.last_backup_age_hours} 小时前（阈值 ${MAX_BACKUP_AGE}h）`);
       }
     }
+    if (data && data.mirror_configured && data.mirror_ok === false) {
+      issues.push(`异地镜像备份失败：${data.mirror_error || '请检查目标磁盘/NAS 是否在线'}`);
+    }
     if (DEEP && data && typeof data.disk_free_mb === 'number' && Number.isFinite(MIN_DISK_MB) && data.disk_free_mb < MIN_DISK_MB) {
       issues.push(`磁盘剩余空间不足：${data.disk_free_mb} MB（阈值 ${MIN_DISK_MB} MB）`);
     }

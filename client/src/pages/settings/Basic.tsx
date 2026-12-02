@@ -297,16 +297,17 @@ function SystemParamsBlock() {
 
       <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
         <div className="field" style={{ flex: '1 1 200px' }}>
-          <span className="label">备份间隔（小时）</span>
-          <input className="input" type="number" min={1} value={backupInterval}
-            onChange={e => setBackupInterval(Math.max(1, Math.floor(Number(e.target.value) || 1)))} />
+          <span className="label">自动备份频率</span>
+          <div className="input" style={{ display: 'flex', alignItems: 'center', background: 'var(--surface-2)', color: 'var(--text-dim)', fontSize: 'var(--fs-sm)' }}>
+            每日自动备份 1 次（开机若当日未备立即补备）
+          </div>
         </div>
-        <div className="field" style={{ flex: '1 1 200px' }}>
+        <div className="field" style={{ flex: '1 1 160px' }}>
           <span className="label">备份保留（天）</span>
           <input className="input" type="number" min={1} value={backupRetention}
             onChange={e => setBackupRetention(Math.max(1, Math.floor(Number(e.target.value) || 1)))} />
         </div>
-        <div className="field" style={{ flex: '1 1 200px' }}>
+        <div className="field" style={{ flex: '1 1 160px' }}>
           <span className="label">上传上限（MB）</span>
           <input className="input" type="number" min={1} value={uploadMaxMb}
             onChange={e => setUploadMaxMb(Math.max(1, Math.floor(Number(e.target.value) || 1)))} />
@@ -318,7 +319,7 @@ function SystemParamsBlock() {
         <input className="input mono" value={backupSecondaryDir} onChange={e => setBackupSecondaryDir(e.target.value)}
           placeholder="如 D:\OneDrive\CCCAP-Backups 或 \\NAS\lab-backup（留空则仅本地备份）" maxLength={300} autoComplete="off" />
         <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
-          每次自动或手动备份校验完整性后，会额外镜像一份到该目录并按相同天数清理；目录临时离线时不影响本地主备份。
+          每次自动或手动备份校验完整性后，会额外同步数据库快照及 <span className="mono">uploads</span> 系统上传附件到该目录；目录离线时不影响本地主备份，并会在健康探针与备份面板中标红提醒。
         </span>
       </div>
 
@@ -477,13 +478,18 @@ export default function Basic() {
   const origin = location.origin;
 
   const [backups, setBackups] = useState<BackupRow[]>([]);
+  const [mirrorStatus, setMirrorStatus] = useState<any>(null);
   const [loadingBackups, setLoadingBackups] = useState(true);
   const [backingUp, setBackingUp] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   const loadBackups = useCallback(async () => {
     setLoadingBackups(true);
-    try { const r = await api('/api/dbadmin/backups'); setBackups(r.items || []); }
+    try {
+      const r = await api('/api/dbadmin/backups');
+      setBackups(r.items || []);
+      setMirrorStatus(r.mirror_status || null);
+    }
     catch (e) { toast((e as Error).message || '加载备份列表失败', 'danger'); }
     finally { setLoadingBackups(false); }
   }, []);
@@ -492,7 +498,12 @@ export default function Basic() {
 
   async function doBackup() {
     setBackingUp(true);
-    try { const r = await api('/api/dbadmin/backup', { method: 'POST' }); await loadBackups(); toast(`已备份：${r.file || ''}`, 'ok'); }
+    try {
+      const r = await api('/api/dbadmin/backup', { method: 'POST' });
+      await loadBackups();
+      const extra = r.mirror_error ? `（异地同步失败：${r.mirror_error}）` : r.mirrored ? `（已同步异地，附件新增 ${r.uploads_synced ?? 0} 个）` : '';
+      toast(`已备份：${r.file || ''}${extra}`, r.mirror_error ? 'warn' : 'ok');
+    }
     catch (e) { toast((e as Error).message || '备份失败', 'danger'); }
     finally { setBackingUp(false); }
   }
@@ -538,6 +549,18 @@ export default function Basic() {
         <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 'var(--sp-4)' }}>
           点「立即备份」把当前数据库完整快照存到服务器 <span className="mono">server/data/backups/</span>；「导出当前数据库」直接下载一份最新快照。列表按时间倒序，可逐份下载。
         </div>
+        {mirrorStatus?.mirror_configured && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 'var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
+            <span className={`pill ${mirrorStatus.mirrored ? 'ok' : 'danger'}`}>
+              {mirrorStatus.mirrored ? '异地镜像正常' : '异地镜像失败'}
+            </span>
+            <span className="muted">
+              {mirrorStatus.mirrored
+                ? `最近同步 ${fmtTime(Date.parse(mirrorStatus.at))}（附件同步 ${mirrorStatus.uploads_synced ?? 0} 个，跳过未变 ${mirrorStatus.uploads_skipped ?? 0} 个）`
+                : (mirrorStatus.mirror_error || '请检查异地备份目录或 NAS 连接')}
+            </span>
+          </div>
+        )}
         {loadingBackups ? (
           <SkeletonLines rows={3} />
         ) : backups.length === 0 ? (

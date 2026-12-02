@@ -16,6 +16,52 @@
 
 ---
 
+## [1.21.2] - 2026-12-02
+### 稳定性加固：冻存部分放入/巡检冻结名单/FTA 同孔唯一/附件异地镜像/TLS IP 续签/打印与 SQLite 韧性（patch `cccap-plb-v1.21.2-stability.patch`）
+用户提供的 `cccap-plb-v1.21.2-stability.patch`（Antigravity 生成，纯代码补丁，21 文件 +937/−211）已应用入库；版本号与 CHANGELOG 按 patch 命名补记为 1.21.2。对应生产整改清单（`docs/plans/2026-12-02-production-remediation.md`）的 P1-02/03/04/05/06/07/08 与 P2-01/02 既有缺陷修复。
+
+#### 冻存作业只按实际结果推进状态（P1-04）
+- **满盒整单拒绝**：转管指定已满冻存盒 → `409`，不写任何记录、不推进日期、不误改状态。
+- **允许部分放入**：空位不足时只为实际落槽的菌株写冻存管/传代事件/推进活化日期/恢复在保；未放入的菌株原样保留（不写事件、不动状态与日期），接口返回 `placed / unplaced / requested` 明细。
+- **节点合法性守卫**：指定盒必须真实存在、`kind='box'`、属菌株域（FTA DNA 域盒仍拒绝）。
+- **批量录入 UI**：部分放入后剩余菌株自动保留在选中列表并提示「换个空盒直接再提交」。
+
+#### 巡检名单、日期与统计一致（P1-05）
+- **建批冻结名单**：创建巡检批次时把应检菌株名单冻结进 `inspection_batch.scope_isolate_ids_json`，提交按冻结名单补「正常」，中途入管/挪管不再引起范围漂移（旧进行中批次回落动态查询兼容）。
+- **批内异常日期对齐批次日期**：带 `batch_id` 上报的异常 `inspect_date` 取批次日期，不再取系统当天。
+- **范围外异常单独计数**：`out_of_scope_abnormal` 新列；提交结果保证 `checked === abnormal + normal`，范围外异常完整留档另行显示（提交 toast 同步提示）。
+
+#### FTA 同卡同孔唯一 + 样品↔菌株对称改绑（P1-06 / P1-07）
+- **同卡同孔唯一守卫**：样品创建/编辑（`well_no` 变更）时同卡同孔冲突返回 `409`（提示占用样品号）；另校验孔号 1–96。
+- **改绑双向清理**：样品改绑菌株时清掉旧菌株的反向指针、清掉目标菌株此前对其他样品的单向残留；菌株改绑样品同理（事务内先清后写）。
+- **来源样品号反查**：菌株新建/编辑的 `source_sample_id` 支持直接填 `sample_no`（后端按内部 ID 或样品号解析）。
+
+#### 完整备份：uploads 异地镜像 + 失败可见（P1-03）
+- **附件异地镜像**：每次自动/手动备份校验后，异地目录除数据库快照外增量同步 `uploads/` 附件（不跟随符号链接；大小+修改时间相同则跳过；临时文件+rename 原子替换）。
+- **备份状态落盘**：`last-backup-status.json` 记录最近一次备份的镜像结果；`GET /api/health` 新增 `mirror_configured / mirror_ok / mirror_error / mirror_checked_at`；`scripts/watchdog.mjs` 对异地镜像失败告警。
+- **UI**：设置页备份面板新增「异地镜像正常/失败」状态 pill（含附件同步/跳过计数与错误原因）；手动备份 toast 显示镜像与附件同步结果。
+
+#### 数据体检真实总数 + 新检查（P2-01）
+- `/api/dbadmin/data-audit` 的 `count` 改为 SQL 真实总数、`items` 最多 50 条样例（修复超过 50 条时总数低报）。
+- 新增「FTA 同卡同孔重复样品」检查；「样品↔菌株关联不一致」改为双向扫描（sample→isolate 与 isolate→sample 各 25 条样例）。
+- 「在保/长势不良菌株无在存管」口径与生命周期状态集对齐（含 `长势不良`）。
+
+#### 打印凭证与掉线可核对（P1-02 / P1-08 / P2-03 基础）
+- **令牌不再进 URL**：打印代理改走 WebSocket 握手 `Authorization: Bearer` 头 + `X-Agent-Id` 头（旧版 query 参数仍兼容）；服务端请求日志统一 `token=***` 脱敏。
+- **回执归属与终态保护**：`/api/print/update` 校验回执 `agentId` 与任务归属（不匹配 403）；已 completed/cancelled 的任务拒收重复/过期回执（409）。
+- **WS 心跳**：服务端 30s ping/pong 清理休眠/断网残留的半开连接，防止任务发进黑洞。
+- **待核对与人工收口**：`/api/print/jobs` 对派发超 2 分钟未回执的 queued 任务标 `stale_queued`，界面显示「待核对」；新增「补打」（`POST /api/print/:id/reprint`，重置 pending 并尝试重新派发）与「已出纸」（`POST /api/print/:id/confirm-completed`）操作，均写审计。
+- 派发统一 `dispatchJobToAgent`，`dispatched_at` 落库；取消任务记录 `completed_at`。
+
+#### SQLite / 进程 / TLS 韧性（P2-02）
+- **tx() 嵌套 SAVEPOINT**：顶层 `BEGIN IMMEDIATE` 提前拿写锁（配合 busy_timeout 避免中途 SQLITE_BUSY），嵌套事务自动降级 SAVEPOINT，杜绝 "cannot start a transaction within a transaction"。
+- **优雅退出兜底**：SIGINT/SIGTERM/SIGBREAK + 5 秒超时强制落盘退出；`uncaughtException` 安全落盘退出、`unhandledRejection` 记日志不崩。
+- **TLS 证书随 IP 续签**：局域网 DHCP 换 IP 后（证书 SAN 不含当前 IP）自动重签，修复手机扫码严格校验失败。
+- **备份间隔设置对齐实际行为**：设置页「备份间隔（小时）」改为只读说明「每日自动备份 1 次（开机若当日未备立即补备）」，消除设置与实际策略不符。
+
+#### 测试
+- 新增 `server/test/stability-v1-21-2.test.js`（6 例：tx 嵌套回滚、冻存部分放入/满盒 409、巡检冻结名单与范围外计数、FTA 同孔 409 与对称改绑、备份镜像与 TLS 续签、打印回执归属与补打/确认出纸）；`inspection-batch.test.js` 断言更新为范围外单独计数。全量 **225 例全绿**，`tsc --noEmit` 通过。
+
 ## [1.21.1] - 2026-12-02
 ### 新增 Added: 菌株全周期非破坏性生命周期 + 状态差/待补引统计导出 + 统一待办（commit c12a18e）
 用户提供的 `cccap-plb-v1.21.1-lifecycle-resourcing.patch`（Antigravity 生成，纯代码补丁，16 文件 +801/−245）已由 `git am` 完整入库（`c12a18e`）；版本号与 CHANGELOG 按 patch 命名补记为 1.21.1。

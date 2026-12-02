@@ -173,8 +173,9 @@ export default function Inspection() {
     if (!batch) return;
     setBatchBusy(true);
     try {
-      const r = await api<{ checked: number; abnormal: number; normal: number }>(`/api/inspection-batches/${batch.id}/submit`, { method: 'POST' });
-      toast(`巡检完成：共检查 ${r.checked} 支 · 异常 ${r.abnormal} · 正常 ${r.normal}`, 'ok');
+      const r = await api<{ checked: number; abnormal: number; normal: number; out_of_scope_abnormal?: number }>(`/api/inspection-batches/${batch.id}/submit`, { method: 'POST' });
+      const extra = r.out_of_scope_abnormal ? `（另留档范围外异常 ${r.out_of_scope_abnormal} 条）` : '';
+      toast(`巡检完成：共检查 ${r.checked} 支 · 异常 ${r.abnormal} · 正常 ${r.normal}${extra}`, 'ok');
       setBatch(null); void loadHist(); void load();
     } catch (e: any) {
       toast(e.message || '提交失败', 'danger');

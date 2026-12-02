@@ -17,14 +17,14 @@ const CATEGORIES = ['activate', 'plate', 'tube'];
 // 返回 { id: batchId|null } 或 { error, status }。
 function batchGuard(d, user) {
   const batchId = String(d.batch_id || '').trim();
-  if (!batchId) return { id: null }; // 不带批次 = 老用法（游离异常上报），照旧
-  const b = get('SELECT id, user_id, status FROM inspection_batch WHERE id=?', [batchId]);
+  if (!batchId) return { id: null, batch: null }; // 不带批次 = 老用法（游离异常上报），照旧
+  const b = get('SELECT id, user_id, status, inspect_date, category FROM inspection_batch WHERE id=?', [batchId]);
   if (!b) return { error: '未找到巡检批次', status: 400 };
   if (user?.role === 'operator' && b.user_id !== user.id) {
     return { error: '无权向他人创建的巡检批次上报', status: 403 };
   }
   if (b.status !== 'open') return { error: '该巡检批次已提交或已放弃，不能再上报', status: 400 };
-  return { id: batchId };
+  return { id: batchId, batch: b };
 }
 
 export default async function inspectionsRoutes(fastify) {
@@ -45,13 +45,14 @@ export default async function inspectionsRoutes(fastify) {
     const bg = batchGuard(d, req.user);
     if (bg.error) return reply.status(bg.status || 400).send({ error: bg.error });
     const batchId = bg.id;
+    const inspectDate = bg.batch?.inspect_date || todayISO();
 
     const id = uuid();
     const operator = req.user.display_name || req.user.username;
     run('INSERT INTO inspection (id,user_id,operator,inspect_date,category,isolate_id,isolate_no,issue,note,status,batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-      [id, req.user.id, operator, todayISO(), category, iso.id, iso.isolate_no, issue, d.note || null, 'open', batchId]);
+      [id, req.user.id, operator, inspectDate, category, iso.id, iso.isolate_no, issue, d.note || null, 'open', batchId]);
     writeAudit({ table: 'inspection', recordId: id, action: 'CREATE', req,
-      after: { category, isolate_no: iso.isolate_no, issue, batch_id: batchId || null } });
+      after: { category, isolate_no: iso.isolate_no, issue, batch_id: batchId || null, inspect_date: inspectDate } });
     return { id };
   });
 
@@ -74,7 +75,7 @@ export default async function inspectionsRoutes(fastify) {
     const codes = [...new Set(items)]; // 同批去重
     const note = d.note || null;
     const operator = req.user.display_name || req.user.username;
-    const today = todayISO();
+    const inspectDate = bg.batch?.inspect_date || todayISO();
 
     const results = [];
     tx(() => {
@@ -83,9 +84,9 @@ export default async function inspectionsRoutes(fastify) {
         if (!iso) { results.push({ code, ok: false, error: '未找到菌株' }); continue; }
         const id = uuid();
         run('INSERT INTO inspection (id,user_id,operator,inspect_date,category,isolate_id,isolate_no,issue,note,status,batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-          [id, req.user.id, operator, today, category, iso.id, iso.isolate_no, issue, note, 'open', batchId]);
+          [id, req.user.id, operator, inspectDate, category, iso.id, iso.isolate_no, issue, note, 'open', batchId]);
         writeAudit({ table: 'inspection', recordId: id, action: 'CREATE', req,
-          after: { category, isolate_no: iso.isolate_no, issue, batch: true } });
+          after: { category, isolate_no: iso.isolate_no, issue, batch: true, inspect_date: inspectDate } });
         results.push({ code, ok: true, id, isolate_no: iso.isolate_no });
       }
     });

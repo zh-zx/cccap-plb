@@ -90,15 +90,31 @@ function startDueReminders() {
   return t;
 }
 
+function redactUrl(url) {
+  return String(url || '').replace(/([?&]token)=[^&]*/gi, '$1=***');
+}
+
 export async function buildApp() {
   const httpsOpts = USE_HTTPS ? await ensureCerts() : undefined;
   const fastify = Fastify({
-    logger: { level: process.env.PLB_LOG_LEVEL || 'info' },
+    logger: {
+      level: process.env.PLB_LOG_LEVEL || 'info',
+      serializers: {
+        req(request) {
+          return {
+            method: request.method,
+            url: redactUrl(request.url),
+            hostname: request.hostname,
+            remoteAddress: request.ip,
+          };
+        },
+      },
+    },
     ...(httpsOpts ? { https: httpsOpts } : {}),
   });
   fastify.setErrorHandler((err, request, reply) => {
     const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
-    if (status === 500) request.log.error({ err, url: request.url }, 'unhandled error');
+    if (status === 500) request.log.error({ err, url: redactUrl(request.url) }, 'unhandled error');
     return reply.status(status).send({ error: status >= 500 ? '服务器内部错误，请稍后重试' : (err.message || '请求错误') });
   });
   await fastify.register(cors, { origin: true, credentials: true });
@@ -186,19 +202,35 @@ async function main() {
   const proto = USE_HTTPS ? 'https' : 'http';
   console.log(`CCCAP-PLB server: ${proto}://localhost:${PORT}  (LAN: ${proto}://${lanIp()}:${PORT})`);
 
-  // 优雅退出：先停 HTTP/WS 与定时任务，再执行 WAL checkpoint 并关闭 SQLite，避免数据滞留 -wal。
+  // 优雅退出：先停 HTTP/WS 与定时任务，再执行 WAL checkpoint 并关闭 SQLite，避免数据滞留 -wal；
+  // 附 5 秒超时兜底，防止异常长连接阻断 Windows 重启或看门狗拉起。
   let shuttingDown = false;
-  const shutdown = async (signal) => {
+  const shutdown = async (signal, exitCode = 0) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[shutdown] 收到 ${signal}，正在安全关闭服务与数据库...`);
+    const forceTimer = setTimeout(() => {
+      console.warn('[shutdown] 优雅关闭超时（5s），强制落盘并退出');
+      try { closeDb(); } catch {}
+      process.exit(exitCode || 1);
+    }, 5000);
+    forceTimer.unref?.();
     clearInterval(backupTimer);
     clearInterval(reminderTimer);
     try { await app.close(); } catch (e) { console.error('[shutdown] app.close 失败：', e.message); }
     try { closeDb(); } catch (e) { console.error('[shutdown] closeDb 失败：', e.message); }
-    process.exit(0);
+    clearTimeout(forceTimer);
+    process.exit(exitCode);
   };
-  process.once('SIGINT', () => { void shutdown('SIGINT'); });
-  process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
+  process.once('SIGINT', () => { void shutdown('SIGINT', 0); });
+  process.once('SIGTERM', () => { void shutdown('SIGTERM', 0); });
+  process.once('SIGBREAK', () => { void shutdown('SIGBREAK', 0); });
+  process.on('unhandledRejection', (reason) => {
+    console.error('[fatal] 未捕获的 Promise 拒绝：', reason);
+  });
+  process.once('uncaughtException', (err) => {
+    console.error('[fatal] 未捕获异常，正在安全落盘退出：', err);
+    void shutdown('uncaughtException', 1);
+  });
 }
 if (process.argv[1] && process.argv[1].endsWith('index.js')) main();

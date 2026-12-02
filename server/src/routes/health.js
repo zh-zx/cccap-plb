@@ -1,8 +1,9 @@
 import fs from 'fs';
 import path from 'path';
 import { get } from '../db/connection.js';
+import { getSetting } from '../db/settings.js';
 import { verifyToken } from '../middleware/auth.js';
-import { latestBackupInfo } from '../services/backup.js';
+import { latestBackupInfo, readBackupStatus } from '../services/backup.js';
 import { backupDir, restoreStatus } from '../services/restore.js';
 
 function isLoopbackIp(ip) {
@@ -42,6 +43,10 @@ export default async function healthRoutes(fastify) {
 
     const bdir = backupDir();
     const lastBackup = latestBackupInfo(bdir);
+    const bStatus = readBackupStatus(bdir);
+    let mirrorConfigured = false;
+    try { mirrorConfigured = Boolean(String(getSetting('backup.secondary_dir', '') || '').trim()); } catch { /* ignore */ }
+    const mirrorOk = mirrorConfigured ? (bStatus?.mirror_configured ? Boolean(bStatus.mirrored) : null) : null;
     const print_agents_online = fastify.printAgents
       ? [...fastify.printAgents.values()].filter(a => a.socket && a.socket.readyState === 1).length
       : 0;
@@ -55,6 +60,10 @@ export default async function healthRoutes(fastify) {
       db_ok,
       last_backup_file: lastBackup?.file || null,
       last_backup_age_hours: lastBackup ? lastBackup.ageHours : null,
+      mirror_configured: mirrorConfigured,
+      mirror_ok: mirrorOk,
+      mirror_error: mirrorConfigured && bStatus?.mirror_error ? bStatus.mirror_error : null,
+      mirror_checked_at: bStatus?.at || null,
       print_agents_online,
       pending_restore: Boolean(restoreStatus()),
     };

@@ -288,11 +288,16 @@ export default async function ftaRoutes(fastify) {
       if (!n) return reply.status(400).send({ error: 'DNA 存储位置不存在' });
       if ((n.domain || 'isolate') !== 'fta_dna') return reply.status(400).send({ error: 'DNA 只能存放在 FTA DNA 域的存储位置中' });
     }
+    if (s.card_id && s.well_no != null) {
+      const dup = get('SELECT id, sample_no FROM fta_sample WHERE card_id=? AND well_no=? LIMIT 1', [s.card_id, s.well_no]);
+      if (dup) return reply.status(409).send({ error: `该 FTA 卡的 ${s.well_no} 号孔已有样品 ${dup.sample_no}，请更换孔位` });
+    }
     const isoId = s.isolate_id ? String(s.isolate_id).trim() : null;
     if (isoId && !get('SELECT id FROM isolate WHERE id=?', [isoId])) {
       return reply.status(400).send({ error: '关联的菌株不存在' });
     }
     tx((h) => {
+      if (isoId) h.run("UPDATE fta_sample SET isolate_id=NULL, updated_at=datetime('now') WHERE isolate_id=?", [isoId]);
       h.run(`INSERT INTO fta_sample (id,sample_no,card_id,well_no,host,variety,sampler,collect_year,collect_month,collect_day,nearby_town,longitude,latitude,country,province,old_card_no,note,extract_status,extract_date,extract_operator,dna_location_node_id,pcr_status,pcr_date,seq_status,seq_date,result_status,genotype_json,isolate_id,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [id, s.sample_no, s.card_id || null, s.well_no, s.host || null, s.variety || null, s.sampler || null, s.collect_year || null, s.collect_month || null, s.collect_day || null, s.nearby_town || null, s.longitude, s.latitude, s.country || null, s.province || null, s.old_card_no || null, s.note || null, s.extract_status || '未开始', s.extract_date || null, s.extract_operator || null, s.dna_location_node_id || null, s.pcr_status || '未开始', s.pcr_date || null, s.seq_status || '未开始', s.seq_date || null, s.result_status, s.genotype_json, isoId, req.user.id]);
       if (isoId) h.run('UPDATE isolate SET source_sample_id=? WHERE id=?', [id, isoId]);
@@ -333,6 +338,20 @@ export default async function ftaRoutes(fastify) {
       if (!Number.isFinite(lng) || lng < -180 || lng > 180) return reply.status(400).send({ error: '经度必须在 -180 到 180 之间' });
       body.longitude = lng;
     } else if (body.longitude === '') body.longitude = null;
+    // FTA 同卡同孔唯一守卫
+    if ('well_no' in body) {
+      if (body.well_no === null || body.well_no === '') {
+        body.well_no = null;
+      } else {
+        const w = Number(body.well_no);
+        if (!Number.isInteger(w) || w < 1 || w > 96) return reply.status(400).send({ error: 'FTA 卡孔号须为 1–96 的正整数' });
+        body.well_no = w;
+        if (cur.card_id) {
+          const dup = get('SELECT id, sample_no FROM fta_sample WHERE card_id=? AND well_no=? AND id!=? LIMIT 1', [cur.card_id, w, cur.id]);
+          if (dup) return reply.status(409).send({ error: `该 FTA 卡的 ${w} 号孔已有样品 ${dup.sample_no}，请更换孔位` });
+        }
+      }
+    }
     // DNA 存储分域守卫：单样编辑同样只能绑定 fta_dna 域节点（空/null = 清空位置）
     if ('dna_location_node_id' in body) {
       const nid = body.dna_location_node_id ? String(body.dna_location_node_id).trim() : null;
@@ -365,11 +384,14 @@ export default async function ftaRoutes(fastify) {
     const cols = Object.keys(body).filter(k => allowed.includes(k));
     if (cols.length) {
       tx((h) => {
-        h.run(`UPDATE fta_sample SET ${cols.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
         if ('isolate_id' in body && body.isolate_id !== cur.isolate_id) {
           if (cur.isolate_id) h.run('UPDATE isolate SET source_sample_id=NULL WHERE id=? AND source_sample_id=?', [cur.isolate_id, cur.id]);
-          if (body.isolate_id) h.run('UPDATE isolate SET source_sample_id=? WHERE id=?', [cur.id, body.isolate_id]);
+          if (body.isolate_id) {
+            h.run("UPDATE fta_sample SET isolate_id=NULL, updated_at=datetime('now') WHERE isolate_id=? AND id!=?", [body.isolate_id, cur.id]);
+            h.run('UPDATE isolate SET source_sample_id=? WHERE id=?', [cur.id, body.isolate_id]);
+          }
         }
+        h.run(`UPDATE fta_sample SET ${cols.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`, [...cols.map(c => body[c]), req.params.id]);
       });
     }
     writeAudit({ table: 'fta_sample', recordId: req.params.id, action: 'UPDATE', req, after: body });

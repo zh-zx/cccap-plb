@@ -17,9 +17,11 @@ function resolveDbPath() {
 }
 
 let db = null;
+let txDepth = 0;
 
 export function initDb() {
   if (db) { try { db.close(); } catch (e) { /* ignore */ } db = null; } // 允许重复初始化切换库（测试隔离）
+  txDepth = 0;
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
@@ -63,17 +65,32 @@ export function exec(sql) {
   d.exec(sql);
 }
 
-// 事务包装：fn 收到一个 {run,get,all} 句柄，抛错自动回滚。node:sqlite 为单连接串行，直接 BEGIN/COMMIT 安全。
+// 事务包装：顶层使用 BEGIN IMMEDIATE 提前拿到写锁（配合 busy_timeout 避免并发中途 SQLITE_BUSY 死锁）；
+// 嵌套调用自动降级为 SAVEPOINT，防止 "cannot start a transaction within a transaction"。
 export function tx(fn) {
   const d = getDb();
-  d.exec('BEGIN');
+  const nested = txDepth > 0;
+  const sp = nested ? `sp_${txDepth}` : null;
+  if (nested) d.exec(`SAVEPOINT ${sp}`);
+  else d.exec('BEGIN IMMEDIATE');
+  txDepth++;
   try {
     const r = fn({ run: (sql, params = []) => d.prepare(sql).run(...bindParams(params)), get: (sql, params = []) => d.prepare(sql).get(...bindParams(params)), all: (sql, params = []) => d.prepare(sql).all(...bindParams(params)) });
-    d.exec('COMMIT');
+    if (nested) d.exec(`RELEASE SAVEPOINT ${sp}`);
+    else d.exec('COMMIT');
     return r;
   } catch (e) {
-    try { d.exec('ROLLBACK'); } catch (_) { /* ignore */ }
+    try {
+      if (nested) {
+        d.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+        d.exec(`RELEASE SAVEPOINT ${sp}`);
+      } else {
+        d.exec('ROLLBACK');
+      }
+    } catch (_) { /* ignore */ }
     throw e;
+  } finally {
+    txDepth = Math.max(0, txDepth - 1);
   }
 }
 
@@ -94,6 +111,7 @@ export function backupDb(targetPath) {
 }
 
 export function closeDb() {
+  txDepth = 0;
   if (db) {
     saveDb();
     db.close();

@@ -38,10 +38,10 @@ test('巡检批次：全库在存范围 + 提交自动补正常 + 重复提交�
   assert.equal(r1.statusCode, 200);
   await report(app, H, c.isolate_no, { batch_id: bt.id });
 
-  // 提交：范围 = {A,B}，已报异常 = {A} → 只补 B 正常（无 body 的 POST 不能带 content-type: json，否则 Fastify 拒空体）
+  // 提交：范围 = {A,B}，范围内已报异常 = {A}，范围外异常 = {C} → checked=2, abnormal=1, normal=1, out_of_scope_abnormal=1
   const A = { authorization: `Bearer ${tok}` };
   const sub = (await app.inject({ method: 'POST', url: `/api/inspection-batches/${bt.id}/submit`, headers: A })).json();
-  assert.equal(sub.checked, 2); assert.equal(sub.abnormal, 2); assert.equal(sub.normal, 1);
+  assert.equal(sub.checked, 2); assert.equal(sub.abnormal, 1); assert.equal(sub.normal, 1); assert.equal(sub.out_of_scope_abnormal, 1);
 
   // B 拿到「正常」记录：issue 空、status='normal'、挂在批次下
   const det = (await app.inject({ url: `/api/isolates/${b.id}`, headers: H })).json();

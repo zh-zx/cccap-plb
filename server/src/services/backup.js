@@ -56,8 +56,82 @@ export function mirrorBackupToSecondary(srcPath, secondaryDir, { retentionDays =
   }
 }
 
-// 创建经过完整性校验的备份快照，并按需镜像到 secondaryDir。
-export function createVerifiedBackup(dir, { retentionDays = 30, secondaryDir = '' } = {}) {
+const STATUS_FILE = 'last-backup-status.json';
+
+// 增量镜像系统上传附件目录（server/data/uploads → <secondaryDir>/uploads）：
+// 仅复制新增或大小/修改时间变化的文件，不跟随符号链接，确保换机灾备不丢文件中心上传副本与导入原表。
+export function syncUploadsToSecondary(uploadsDir, secondaryDir) {
+  const targetDir = String(secondaryDir || '').trim();
+  if (!targetDir || !uploadsDir || !fs.existsSync(uploadsDir)) {
+    return { synced: 0, skipped: 0, error: null };
+  }
+  const destRoot = path.join(targetDir, 'uploads');
+  let synced = 0;
+  let skipped = 0;
+  try {
+    const walk = (srcCur, dstCur) => {
+      fs.mkdirSync(dstCur, { recursive: true });
+      for (const de of fs.readdirSync(srcCur, { withFileTypes: true })) {
+        if (de.isSymbolicLink()) continue;
+        const s = path.join(srcCur, de.name);
+        const d = path.join(dstCur, de.name);
+        if (de.isDirectory()) {
+          walk(s, d);
+        } else if (de.isFile()) {
+          const sst = fs.statSync(s);
+          let same = false;
+          try {
+            const dst = fs.statSync(d);
+            same = dst.size === sst.size && Math.abs(dst.mtimeMs - sst.mtimeMs) < 2000;
+          } catch { /* 目标尚不存在 */ }
+          if (same) {
+            skipped++;
+            continue;
+          }
+          const tmp = `${d}.tmp-${process.pid}-${Date.now()}`;
+          try {
+            fs.copyFileSync(s, tmp);
+            fs.renameSync(tmp, d);
+          } catch {
+            try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ }
+            fs.copyFileSync(s, d);
+          }
+          try { fs.utimesSync(d, sst.atime, sst.mtime); } catch { /* ignore */ }
+          synced++;
+        }
+      }
+    };
+    walk(uploadsDir, destRoot);
+    return { synced, skipped, error: null };
+  } catch (e) {
+    console.warn('[backup] 上传附件异地镜像失败（不影响本地主备份）：', e.message);
+    return { synced, skipped, error: e.message };
+  }
+}
+
+export function readBackupStatus(dir) {
+  if (!dir) return null;
+  const p = path.join(dir, STATUS_FILE);
+  try {
+    if (!fs.existsSync(p)) return null;
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return raw && typeof raw === 'object' ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeBackupStatus(dir, status) {
+  try {
+    const p = path.join(dir, STATUS_FILE);
+    const tmp = `${p}.tmp-${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(status, null, 2));
+    fs.renameSync(tmp, p);
+  } catch { /* 状态文件写失败不阻断备份主流程 */ }
+}
+
+// 创建经过完整性校验的备份快照，按需镜像数据库与 uploads 上传副本到 secondaryDir，并落盘状态供健康探针读取。
+export function createVerifiedBackup(dir, { retentionDays = 30, secondaryDir = '', uploadsDir = path.join(path.dirname(dir), 'uploads') } = {}) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const file = `plb-backup-${Date.now()}.db`;
   const dest = path.join(dir, file);
@@ -67,8 +141,22 @@ export function createVerifiedBackup(dir, { retentionDays = 30, secondaryDir = '
     try { fs.rmSync(dest, { force: true }); } catch { /* ignore */ }
     throw new Error(`备份完整性校验失败：${check.reason}`);
   }
+  const hasSecondary = Boolean(String(secondaryDir || '').trim());
   const m = mirrorBackupToSecondary(dest, secondaryDir, { retentionDays });
-  return { file, verified: true, mirrored: !!m.mirrored, mirrorError: m.error || null };
+  const u = hasSecondary && m.mirrored ? syncUploadsToSecondary(uploadsDir, secondaryDir) : { synced: 0, skipped: 0, error: null };
+  const mirrorError = m.error || u.error || null;
+  const mirrored = hasSecondary && !!m.mirrored && !u.error;
+  writeBackupStatus(dir, {
+    at: new Date().toISOString(),
+    file,
+    verified: true,
+    mirror_configured: hasSecondary,
+    mirrored,
+    mirror_error: mirrorError,
+    uploads_synced: u.synced || 0,
+    uploads_skipped: u.skipped || 0,
+  });
+  return { file, verified: true, mirrored, mirrorError, uploadsSynced: u.synced || 0, uploadsSkipped: u.skipped || 0 };
 }
 
 export function latestBackupInfo(dir) {
@@ -92,11 +180,11 @@ export function latestBackupInfo(dir) {
 // 今天（本地 0 点起）还没备份过就备份一次，否则不动；过期清理每次检查都执行。
 // 必须看文件而非内存计时：笔记本每天关机，进程往往活不满 24 小时，
 // 内存计时 + 「至少间隔 N 小时」门槛会导致一次都触发不了（曾断档 24 天）。
-export function ensureDailyBackup(dir, { retentionDays = 30, secondaryDir = '' } = {}) {
+export function ensureDailyBackup(dir, { retentionDays = 30, secondaryDir = '', uploadsDir = path.join(path.dirname(dir), 'uploads') } = {}) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   pruneOldBackups(dir, retentionDays);
   const todayStart = new Date().setHours(0, 0, 0, 0);
   const latest = latestBackupInfo(dir);
   if (latest && latest.mtimeMs >= todayStart) return null; // 今天已备份过
-  return createVerifiedBackup(dir, { retentionDays, secondaryDir });
+  return createVerifiedBackup(dir, { retentionDays, secondaryDir, uploadsDir });
 }
