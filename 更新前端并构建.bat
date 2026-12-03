@@ -1,9 +1,9 @@
 @echo off
-chcp 65001 >nul
+REM ±¾ÎÄ¼þ±ØÐë±£´æÎª ANSI£¨GBK / CP936£©±àÂë£¬²»ÒªÖ´ÐÐ chcp 65001¡£
 cd /d "%~dp0"
-echo [CCCAP-PLB] æ›´æ–°å‰ç«¯å¹¶æž„å»º...
+echo [CCCAP-PLB] ¸üÐÂÇ°¶Ë²¢¹¹½¨...
 pushd client
 call npm run build
 popd
-echo [CCCAP-PLB] æž„å»ºå®Œæˆã€‚è¯·é‡å¯ã€Œå¯åŠ¨ç³»ç»Ÿ.batã€ä½¿æ–°å‰ç«¯ç”Ÿæ•ˆã€‚
+echo [CCCAP-PLB] ¹¹½¨Íê³É¡£ÇëÖØÆô¡¸Æô¶¯ÏµÍ³.bat¡¹Ê¹ÐÂÇ°¶ËÉúÐ§¡£
 pause

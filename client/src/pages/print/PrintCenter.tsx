@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Printer } from 'lucide-react';
 import { api, qs } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
-import PrintAgentLaunch from '../../components/PrintAgentLaunch';
+import { AGENT_ONLINE_EVENT } from '../../components/PrintAgentStatus';
 import { fmtDateTime } from '../../time';
 
 type Printer = { id: string; name: string };
@@ -26,9 +26,9 @@ const STATUS_META: Record<string, { label: string; tone?: string }> = {
   error: { label: '错误', tone: 'danger' },
   cancelled: { label: '已取消' },
 };
-const INFO_PILL_STYLE: CSSProperties = { background: 'rgba(37,99,168,.12)', color: 'var(--info)', borderColor: 'transparent' };
 const CANCELABLE = new Set(['pending', 'queued', 'error']);
-const NO_AGENT_HINT = '未检测到在线打印代理：任务会排队，代理上线后自动补发。代理和本系统在同一台电脑时，点下方的按钮即可启动；打印机接在另一台电脑时，请到那台电脑上运行 print-agent\\start-agent.bat。';
+const QUEUE_PREVIEW = 8; // 队列默认只展示最近 N 条，避免历史任务把页面撑得很长
+const NO_AGENT_HINT = '未检测到在线打印代理：任务会排队，代理上线后自动补发。代理和本系统在同一台电脑时，点页头右上角「一键启动打印代理」；打印机接在另一台电脑时，请到那台电脑上运行 print-agent\\start-agent.bat。';
 const AGENT_HINT = '运行在“接着打印机的电脑”上的小工具；决定能不能真的出纸。';
 type Transport = 'driver' | 'zpl' | 'tspl' | 'bartender';
 const TRANSPORT_LABEL: Record<string, string> = { driver: '系统驱动', zpl: 'ZPL', tspl: 'TSPL', bartender: 'BarTender' };
@@ -38,8 +38,7 @@ function StatusPill({ status, error, stale }: { status: string; error?: string |
     return <span className="pill warn" title="已派发超过 2 分钟未收到代理回执（可能代理掉线）：请核对打印机实物后点「已出纸」或「补打」">待核对</span>;
   }
   const m = STATUS_META[status] || { label: status };
-  const cls = m.tone && m.tone !== 'info' ? m.tone : '';
-  return <span className={`pill ${cls}`} style={m.tone === 'info' ? INFO_PILL_STYLE : undefined} title={error || undefined}>{m.label}</span>;
+  return <span className={`pill ${m.tone || ''}`} title={error || undefined}>{m.label}</span>;
 }
 
 export default function PrintCenter() {
@@ -58,6 +57,7 @@ export default function PrintCenter() {
   const [copies, setCopies] = useState(1);
   const [preview, setPreview] = useState('');
   const [queue, setQueue] = useState<Job[]>([]);
+  const [queueAll, setQueueAll] = useState(false);
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState('');
@@ -84,7 +84,10 @@ export default function PrintCenter() {
     })();
     const iv = setInterval(loadPrinters, 15000);
     const ivJobs = setInterval(loadJobs, 5000);
-    return () => { clearInterval(iv); clearInterval(ivJobs); };
+    // 页头状态条一键启动成功后，立即刷新代理与打印机清单
+    const onOnline = () => { loadPrinters(); loadJobs(); };
+    window.addEventListener(AGENT_ONLINE_EVENT, onOnline);
+    return () => { clearInterval(iv); clearInterval(ivJobs); window.removeEventListener(AGENT_ONLINE_EVENT, onOnline); };
   }, []);
 
   // 服务端防抖检索：全库（466+ 菌株 / 1545+ 样品）均可搜到并勾选打印，不再截断在前 200 条
@@ -136,35 +139,43 @@ export default function PrintCenter() {
   // 已选 BarTender 模板若不再属于当前代理清单则清空（须重新必选）
   useEffect(() => { if (btTemplate && !btTemplates.includes(btTemplate)) setBtTemplate(''); }, [btTemplates, btTemplate]);
 
-  // 三个渠道卡片：可用性与“灰色原因”来自所选代理上报的 transports
-  const methodCards: { id: Transport; name: string; desc: string; enabled: boolean; reason: string }[] = [
+  // 四个渠道：可用性与灰色原因来自所选代理上报的 transports；note 为格内一行短说明，完整说明在 title
+  const methodCards: { id: Transport; name: string; note: string; desc: string; enabled: boolean; reason: string; short: string }[] = [
     {
       id: 'driver',
-      name: '系统驱动 / HTML',
+      name: '系统驱动',
+      note: '最通用，任何品牌都安全',
       desc: '用打印机驱动静默打印渲染好的标签，激光/喷墨/热敏带驱动的都行，最通用。',
       enabled: !hasAgent || transports.includes('driver'),
       reason: '所选代理不支持驱动打印',
+      short: '代理不支持',
     },
     {
       id: 'bartender',
       name: 'BarTender',
+      note: '用代理电脑上的 .btw 模板',
       desc: '调用该电脑安装的 BarTender，按你选的 .btw 模板打印（数据以 CSV 全量传入，模板各取所需字段）。',
       enabled: transports.includes('bartender'),
       reason: hasAgent ? '该代理未启用 BarTender（在代理 agent.json 配置）' : '无在线代理，无法调用其 BarTender；可先提交，任务排队等代理上线补发',
+      short: hasAgent ? '代理未启用' : '无在线代理',
     },
     {
       id: 'zpl',
-      name: 'ZPL（斑马/网络）',
+      name: 'ZPL 直发',
+      note: '斑马系网络标签机',
       desc: '把标签指令直接发到网络标签机（仅限斑马系 ZPL）。需先在代理里配置打印机 IP:端口，并在「打印设备」确认该机协议、打出校准测试签；未确认会被服务端拒绝，避免指令不匹配卡死打印机。',
       enabled: transports.includes('zpl'),
       reason: hasAgent ? '代理未配置网络 ZPL 打印机，或尚未在「打印设备」确认协议' : '无在线代理，无法直连网络打印机；可先提交，任务排队等代理上线补发',
+      short: hasAgent ? '代理未配置' : '无在线代理',
     },
     {
       id: 'tspl',
-      name: 'TSPL（TSC 系/网络）',
+      name: 'TSPL 直发',
+      note: 'TSC 系网络标签机',
       desc: '把 TSPL2 指令直接发到网络标签机（仅限 TSC 系：TSC / 佳博 / 芯烨 / 博思得等）。同样需先在代理里配置打印机 IP:端口，并在「打印设备」确认该机为 TSPL 协议、打出校准测试签；未确认会被服务端拒绝，避免指令不匹配卡死打印机。',
       enabled: transports.includes('tspl'),
       reason: hasAgent ? '代理未配置网络直发打印机，或尚未在「打印设备」确认 TSPL 协议' : '无在线代理，无法直连网络打印机；可先提交，任务排队等代理上线补发',
+      short: hasAgent ? '代理未配置' : '无在线代理',
     },
   ];
 
@@ -249,171 +260,57 @@ export default function PrintCenter() {
   const agentName = (id?: string) => (id ? agents.find(a => a.agentId === id)?.name || '' : '');
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px,1fr) minmax(360px,1.15fr)', gap: 'var(--sp-5)', alignItems: 'start' }}>
-      {/* 左：记录选择 */}
-      <div className="card" style={{ display: 'flex', flexDirection: 'column', maxHeight: '72vh' }}>
-        <div style={{ padding: 'var(--sp-4) var(--sp-4) var(--sp-2)', display: 'flex', gap: 8, alignItems: 'center', borderBottom: '1px solid var(--border)' }}>
-          <input className="input" placeholder="搜索 编号/地区/寄主" value={q} onChange={e => setQ(e.target.value)} />
-          <button className="btn btn-ghost btn-sm" onClick={toggleAll}>{allVisibleSelected ? '取消全选' : '全选'}</button>
-        </div>
-        <div style={{ overflow: 'auto', flex: 1 }}>
-          {filtered.map((rec: any) => (
-            <label key={rec.id} className="row" style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '9px 16px', borderBottom: '1px solid var(--border)', cursor: 'pointer' }}>
-              <input type="checkbox" checked={sel.has(rec.id)} onChange={() => toggle(rec.id)} />
-              <span className="mono" style={{ fontWeight: 600 }}>{kind === 'fta_sample' ? rec.sample_no : rec.isolate_no}</span>
-              <span className="muted" style={{ fontSize: 'var(--fs-sm)', marginLeft: 'auto' }}>
-                {kind === 'fta_sample'
-                  ? `${rec.country || '—'} · ${genoText(rec.genotype_json)} · ${rec.result_status || '—'}`
-                  : `${rec.country || '—'}${rec.isolation_year ? ` · ${rec.isolation_year}` : ''}`}
-              </span>
-            </label>
-          ))}
-          {filtered.length === 0 && <EmptyState icon={<Printer size={20} />} title="没有匹配记录" hint={kind === 'fta_sample' ? '调整搜索词或先在样品库录入/回收样品' : '调整搜索词或先录入菌株'} />}
-        </div>
-        <div className="muted" style={{ padding: '10px 16px', fontSize: 'var(--fs-sm)', borderTop: '1px solid var(--border)' }}>
-          已选 {ids.length} / 当前显示 {filtered.length} 条{totalCount > filtered.length ? `（共匹配 ${totalCount} 条，请细化搜索词）` : ''}
-        </div>
-      </div>
-
-      {/* 右：配置 + 预览 + 队列 */}
-      <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
-        <div className="card card-pad" style={{ display: 'grid', gap: 'var(--sp-4)' }}>
-          <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
-            <div className="field" style={{ flex: '1 1 180px' }}>
-              <span className="label">数据源</span>
-              <select className="select" value={kind} onChange={e => setKind(e.target.value as 'culture' | 'host' | 'fta_sample')}>
-                <option value="culture">菌株·培养物 (culture)</option>
-                <option value="host">菌株·寄主接种 (host)</option>
-                <option value="fta_sample">FTA 样品 (fta_sample)</option>
-              </select>
+    <div className="print-layout">
+      {/* 主区：选择记录 + 打印队列 */}
+      <div style={{ display: 'grid', gap: 'var(--sp-4)', minWidth: 0 }}>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <div style={{ padding: 'var(--sp-3) var(--sp-4)', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderBottom: '1px solid var(--border)' }}>
+            <div className="seg" role="tablist" aria-label="数据源">
+              <button className={kind === 'culture' ? 'on' : ''} onClick={() => setKind('culture')}>菌株·培养物</button>
+              <button className={kind === 'host' ? 'on' : ''} onClick={() => setKind('host')}>菌株·寄主接种</button>
+              <button className={kind === 'fta_sample' ? 'on' : ''} onClick={() => setKind('fta_sample')}>FTA 样品</button>
             </div>
-            <div className="field" style={{ flex: '2 1 240px' }}>
-              <span className="label">模板</span>
-              <select className="select" value={templateId} onChange={e => setTemplateId(e.target.value)}>
-                <option value="">选择模板…</option>
-                {templates.map(t => <option key={t.id} value={t.id}>{t.name}（{t.width || 50}×{t.height || 30}mm）</option>)}
-              </select>
-            </div>
+            <input className="input input-sm" style={{ flex: '1 1 160px', width: 'auto' }} placeholder="搜索 编号/地区/寄主" value={q} onChange={e => setQ(e.target.value)} />
+            <button className="btn btn-ghost btn-sm" onClick={toggleAll}>{allVisibleSelected ? '取消全选' : '全选'}</button>
           </div>
-
-          <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
-            <div className="field" style={{ flex: '1 1 180px' }}>
-              <span className="label">打印代理</span>
-              <select className="select" value={agentId} onChange={e => setAgentId(e.target.value)}>
-                <option value="">自动（首个在线代理）</option>
-                {agents.map(a => <option key={a.agentId} value={a.agentId}>{a.name || a.agentId}</option>)}
-              </select>
-              <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>{AGENT_HINT}</span>
-            </div>
-            <div className="field" style={{ flex: '1 1 180px' }}>
-              <span className="label">打印机</span>
-              <select className="select" value={printerId} onChange={e => setPrinterId(e.target.value)}>
-                <option value="">默认打印机</option>
-                {printers.map(p => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
-              </select>
-              {transport === 'bartender' && (
-                <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>BarTender 渠道：打印机一般由 .btw 模板决定，此项可留空。</span>
-              )}
-              {(transport === 'zpl' || transport === 'tspl') && (
-                <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>{TRANSPORT_LABEL[transport]} 直发必须明确选择打印机（不能留空），且该机需已在「打印设备」按同一协议确认并通过校准测试签。</span>
-              )}
-            </div>
-            <div className="field" style={{ flex: '0 1 96px' }}>
-              <span className="label">份数</span>
-              <input className="input num" type="number" min={1} max={999} value={copies} onChange={e => setCopies(Math.max(1, Number(e.target.value) || 1))} />
-            </div>
-          </div>
-
-          <div className="field">
-            <span className="label">打印方式（渠道）</span>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(190px,1fr))', gap: 'var(--sp-3)' }}>
-              {methodCards.map(m => {
-                const active = transport === m.id;
-                return (
-                  <button
-                    key={m.id} type="button" disabled={!m.enabled}
-                    title={m.enabled ? m.desc : m.reason}
-                    onClick={() => setTransport(m.id)}
-                    style={{
-                      textAlign: 'left', padding: '10px 12px', font: 'inherit', color: 'var(--text)',
-                      cursor: m.enabled ? 'pointer' : 'not-allowed', opacity: m.enabled ? 1 : 0.55,
-                      border: active ? '2px solid var(--accent)' : '1px solid var(--border-strong)',
-                      background: active ? 'var(--accent-soft)' : 'var(--surface)',
-                      borderRadius: 'var(--radius-sm)', display: 'flex', flexDirection: 'column', gap: 4,
-                    }}
-                  >
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                      <span aria-hidden style={{
-                        width: 13, height: 13, borderRadius: '50%', flex: '0 0 auto', background: 'var(--surface)',
-                        border: active ? '4px solid var(--accent)' : '1.5px solid var(--border-strong)',
-                      }} />
-                      {m.name}
-                    </span>
-                    <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5, paddingLeft: 21 }}>{m.desc}</span>
-                    {!m.enabled && <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--warn)', lineHeight: 1.5, paddingLeft: 21 }}>{m.reason}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {transport === 'bartender' && (
-            <div className="field" style={{ border: '1px solid var(--accent)', borderRadius: 'var(--radius-sm)', padding: 'var(--sp-3)', background: 'var(--accent-soft)' }}>
-              <span className="label">BarTender 模板（必选）</span>
-              <select className="select" value={btTemplate} onChange={e => setBtTemplate(e.target.value)}>
-                <option value="">选择该代理电脑上的 .btw 模板…</option>
-                {btTemplates.map(name => <option key={name} value={name}>{name}</option>)}
-              </select>
-              {!btTemplates.length && (
-                <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--warn)' }}>
-                  该代理未上报任何 BarTender 模板：请在其 agent.json 的 bartender.templates 里添加（可任意多个），重启代理。
+          <div className="pick-list">
+            {filtered.map((rec: any) => (
+              <label key={rec.id} className="pick-row" data-sel={sel.has(rec.id) ? '1' : '0'}>
+                <input type="checkbox" checked={sel.has(rec.id)} onChange={() => toggle(rec.id)} />
+                <span className="mono" style={{ fontWeight: 600 }}>{kind === 'fta_sample' ? rec.sample_no : rec.isolate_no}</span>
+                <span className="pick-meta">
+                  {kind === 'fta_sample'
+                    ? `${rec.country || '—'} · ${genoText(rec.genotype_json)} · ${rec.result_status || '—'}`
+                    : `${rec.country || '—'}${rec.isolation_year ? ` · ${rec.isolation_year}` : ''}`}
                 </span>
-              )}
-              <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>
-                列表来自代理机 BarTender 的 .btw 模板（尺寸/形状/内容各自定义）；系统会把记录全部字段以 CSV 下发，模板各取所需。
-              </span>
-            </div>
-          )}
-
-          {!hasAgent && (
-            <div style={{ display: 'grid', gap: 8 }}>
-              <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{NO_AGENT_HINT}</div>
-              <PrintAgentLaunch compact />
-            </div>
-          )}
-
-          <details style={{ borderTop: '1px solid var(--border)', paddingTop: 'var(--sp-3)' }}>
-            <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 'var(--fs-sm)' }}>打印是怎么工作的？</summary>
-            <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7, marginTop: 'var(--sp-2)' }}>
-              「打印代理」是运行在连接打印机那台电脑上的小工具：网页把任务发给它，由它负责真正出纸；没有代理在线时任务只会排队，不会出纸。
-              <br />「打印方式（渠道）」是代理出纸的手段：系统驱动＝用电脑上的打印机驱动打印渲染好的标签；BarTender＝调用那台电脑安装的 BarTender、按它的 .btw 模板打印；ZPL＝把标签指令直接发给斑马网络打印机。
-              <br />哪些方式可以选，取决于上面这台代理电脑配置了什么；灰色不可选＝该代理没配这种渠道，原因就写在卡片上。
-            </div>
-          </details>
-
-          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-            <button className="btn btn-ghost" onClick={doPreview} disabled={!ready || busy}>预览</button>
-            <button className="btn btn-primary" onClick={doPrint} disabled={!ready || busy}>{busy ? '处理中…' : '打印'}</button>
+              </label>
+            ))}
+            {filtered.length === 0 && <EmptyState icon={<Printer size={20} />} title="没有匹配记录" hint={kind === 'fta_sample' ? '调整搜索词或先在样品库录入/回收样品' : '调整搜索词或先录入菌株'} />}
           </div>
-        </div>
-
-        <div className="card card-pad">
-          <div className="label" style={{ marginBottom: 8 }}>预览</div>
-          <iframe title="预览" sandbox="" srcDoc={preview} style={{ width: '100%', height: 320, border: '1px solid var(--border)', borderRadius: 8, background: '#fff' }} />
+          <div className="muted" style={{ padding: '10px var(--sp-4)', fontSize: 'var(--fs-sm)', borderTop: '1px solid var(--border)' }}>
+            已选 {ids.length} / 当前显示 {filtered.length} 条{totalCount > filtered.length ? `（共匹配 ${totalCount} 条，请细化搜索词）` : ''}
+          </div>
         </div>
 
         <div className="card" style={{ overflow: 'hidden' }}>
-          <div style={{ padding: 'var(--sp-4) var(--sp-5) var(--sp-2)' }} className="label">打印队列 / 状态（{queue.length}）</div>
+          <div style={{ padding: 'var(--sp-4) var(--sp-5) var(--sp-2)', display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="label">打印队列 / 状态（{queue.length}）</span>
+            {queue.length > QUEUE_PREVIEW && (
+              <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setQueueAll(v => !v)}>
+                {queueAll ? `只看最近 ${QUEUE_PREVIEW} 条` : `查看全部 ${queue.length} 条`}
+              </button>
+            )}
+          </div>
           {queue.length === 0 ? (
             <div className="muted" style={{ padding: '0 var(--sp-5) var(--sp-5)', fontSize: 'var(--fs-sm)' }}>
               {hasAgent ? '暂无打印任务 — 提交打印后会在此显示状态。' : NO_AGENT_HINT}
             </div>
           ) : (
-            <div style={{ overflowX: 'auto' }}>
+            <div style={{ overflowX: 'auto', ...(queueAll ? { maxHeight: '48vh', overflowY: 'auto' as const } : {}) }}>
               <table className="table">
                 <thead><tr><th className="num">时间</th><th>模板</th><th className="num">数量</th><th>目标</th><th>方式</th><th>状态</th><th className="ta-r">操作</th></tr></thead>
                 <tbody>
-                  {queue.map(j => (
+                  {(queueAll ? queue : queue.slice(0, QUEUE_PREVIEW)).map(j => (
                     <tr key={j.id}>
                       <td className="num" style={{ fontSize: 'var(--fs-sm)' }}>{fmtDateTime(j.created_at)}</td>
                       <td className="muted">{tplName(j.template_id)}</td>
@@ -440,6 +337,112 @@ export default function PrintCenter() {
               </table>
             </div>
           )}
+        </div>
+      </div>
+
+      {/* 侧栏：打印设置 + 预览 + 提交 */}
+      <div className="print-side">
+        {!hasAgent && (
+          <div className="card card-pad" style={{ display: 'grid', gap: 6 }}>
+            <span style={{ fontSize: 'var(--fs-sm)', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span className="agent-dot off" aria-hidden /> 打印代理离线：任务会先排队，代理上线后自动补发。
+            </span>
+            <details>
+              <summary style={{ cursor: 'pointer', fontSize: 'var(--fs-xs)', color: 'var(--text-dim)' }}>怎么让代理上线？</summary>
+              <div className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.7, marginTop: 4 }}>{NO_AGENT_HINT}</div>
+            </details>
+          </div>
+        )}
+
+        <div className="card card-pad" style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="field">
+            <span className="label">模板</span>
+            <select className="select" value={templateId} onChange={e => setTemplateId(e.target.value)}>
+              <option value="">选择模板…</option>
+              {templates.map(t => <option key={t.id} value={t.id}>{t.name}（{t.width || 50}×{t.height || 30}mm）</option>)}
+            </select>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+            <div className="field">
+              <span className="label">打印代理</span>
+              <select className="select" value={agentId} onChange={e => setAgentId(e.target.value)} title={AGENT_HINT}>
+                <option value="">自动（首个在线代理）</option>
+                {agents.map(a => <option key={a.agentId} value={a.agentId}>{a.name || a.agentId}</option>)}
+              </select>
+            </div>
+            <div className="field">
+              <span className="label">打印机</span>
+              <select className="select" value={printerId} onChange={e => setPrinterId(e.target.value)}>
+                <option value="">默认打印机</option>
+                {printers.map(p => <option key={p.id} value={p.id}>{p.name || p.id}</option>)}
+              </select>
+            </div>
+          </div>
+          {transport === 'bartender' && (
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: -8 }}>BarTender 渠道：打印机一般由 .btw 模板决定，此项可留空。</span>
+          )}
+          {(transport === 'zpl' || transport === 'tspl') && (
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: -8 }}>{TRANSPORT_LABEL[transport]} 直发必须明确选择打印机（不能留空），且该机需已在「打印设备」按同一协议确认并通过校准测试签。</span>
+          )}
+
+          <div className="field" style={{ maxWidth: 96 }}>
+            <span className="label">份数</span>
+            <input className="input num" type="number" min={1} max={999} value={copies} onChange={e => setCopies(Math.max(1, Number(e.target.value) || 1))} />
+          </div>
+
+          <div className="field">
+            <span className="label">打印方式（渠道）</span>
+            <div className="tile-grid">
+              {methodCards.map(m => (
+                <button
+                  key={m.id} type="button" className="tile" aria-pressed={transport === m.id} disabled={!m.enabled}
+                  title={m.enabled ? m.desc : m.reason}
+                  onClick={() => setTransport(m.id)}
+                >
+                  <span className="tile-name">{m.name}</span>
+                  <span className={`tile-note${!m.enabled ? ' warn' : ''}`}>{m.enabled ? m.note : m.short}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {transport === 'bartender' && (
+            <div className="field" style={{ border: '1px solid var(--accent)', borderRadius: 'var(--radius-sm)', padding: 'var(--sp-3)', background: 'var(--accent-soft)' }}>
+              <span className="label">BarTender 模板（必选）</span>
+              <select className="select" value={btTemplate} onChange={e => setBtTemplate(e.target.value)}>
+                <option value="">选择该代理电脑上的 .btw 模板…</option>
+                {btTemplates.map(name => <option key={name} value={name}>{name}</option>)}
+              </select>
+              {!btTemplates.length && (
+                <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--warn)' }}>
+                  该代理未上报任何 BarTender 模板：请在其 agent.json 的 bartender.templates 里添加（可任意多个），重启代理。
+                </span>
+              )}
+              <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>
+                列表来自代理机 BarTender 的 .btw 模板（尺寸/形状/内容各自定义）；系统会把记录全部字段以 CSV 下发，模板各取所需。
+              </span>
+            </div>
+          )}
+
+          <details>
+            <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 'var(--fs-sm)' }}>打印是怎么工作的？</summary>
+            <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7, marginTop: 'var(--sp-2)' }}>
+              「打印代理」是运行在连接打印机那台电脑上的小工具：网页把任务发给它，由它负责真正出纸；没有代理在线时任务只会排队，不会出纸。
+              <br />「打印方式（渠道）」是代理出纸的手段：系统驱动＝用电脑上的打印机驱动打印渲染好的标签；BarTender＝调用那台电脑安装的 BarTender、按它的 .btw 模板打印；ZPL/TSPL＝把标签指令直接发给斑马/TSC 系网络打印机。
+              <br />哪些方式可以选，取决于上面这台代理电脑配置了什么；灰色不可选＝该代理没配这种渠道，原因就写在卡片上。
+            </div>
+          </details>
+
+          <div className="label" style={{ marginBottom: -6 }}>预览</div>
+          <iframe title="预览" sandbox="" srcDoc={preview} style={{ width: '100%', height: 240, border: '1px solid var(--border)', borderRadius: 8, background: 'var(--label-paper)' }} />
+
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-ghost" onClick={doPreview} disabled={!ready || busy}>预览</button>
+            <button className="btn btn-primary" style={{ flex: 1 }} onClick={doPrint} disabled={!ready || busy}>
+              {busy ? '处理中…' : `打印${ids.length ? `（${ids.length} 条）` : ''}`}
+            </button>
+          </div>
         </div>
       </div>
     </div>

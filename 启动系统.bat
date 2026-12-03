@@ -1,37 +1,38 @@
 @echo off
-chcp 65001 >nul
+REM ±¾ÎÄ¼þ±ØÐë±£´æÎª ANSI£¨GBK / CP936£©±àÂë£¬ÇÒ²»ÒªÖ´ÐÐ chcp 65001¡£
+REM ·ñÔò cmd »á°´×Ö½ÚÆ«ÒÆ´íÎ»Ðø¶ÁÅú´¦Àí£¬³öÏÖ "'B]' ²»ÊÇÄÚ²¿»òÍâ²¿ÃüÁî" Ö®ÀàËéÆ¬±¨´í¡£
 cd /d "%~dp0"
 
-REM ===== CCCAP æ™šç–«ç—…èŒç®¡ç†å¹³å° ä¸€é”®å¯åŠ¨ï¼ˆHTTPS å•ç«¯å£ 8443ï¼‰ =====
+REM ===== CCCAP ÍíÒß²¡¾ú¹ÜÀíÆ½Ì¨ Ò»¼üÆô¶¯£¨HTTPS µ¥¶Ë¿Ú 8443£© =====
 
-REM 1) é¦–æ¬¡è¿è¡Œï¼šå‰ç«¯æœªæž„å»ºåˆ™å®‰è£…ä¾èµ–å¹¶æž„å»º
+REM 1) Ê×´ÎÔËÐÐ£ºÇ°¶ËÎ´¹¹½¨Ôò°²×°ÒÀÀµ²¢¹¹½¨
 if not exist "client\dist\index.html" (
-  echo [CCCAP-PLB] é¦–æ¬¡è¿è¡Œï¼Œæ­£åœ¨å‡†å¤‡å‰ç«¯ï¼ˆçº¦éœ€ 1-2 åˆ†é’Ÿï¼‰...
+  echo [CCCAP-PLB] Ê×´ÎÔËÐÐ£¬ÕýÔÚ×¼±¸Ç°¶Ë£¨Ô¼Ðè 1-2 ·ÖÖÓ£©...
   if not exist "client\node_modules" (
-    echo [CCCAP-PLB] å®‰è£…å‰ç«¯ä¾èµ–...
+    echo [CCCAP-PLB] °²×°Ç°¶ËÒÀÀµ...
     pushd client
     call npm install
     popd
   )
-  echo [CCCAP-PLB] æž„å»ºå‰ç«¯...
+  echo [CCCAP-PLB] ¹¹½¨Ç°¶Ë...
   pushd client
   call npm run build
   popd
 )
 
-REM 2) é¦–æ¬¡è¿è¡Œï¼šåŽç«¯ä¾èµ–ç¼ºå¤±åˆ™å®‰è£…
+REM 2) Ê×´ÎÔËÐÐ£ººó¶ËÒÀÀµÈ±Ê§Ôò°²×°
 if not exist "server\node_modules" (
-  echo [CCCAP-PLB] å®‰è£…åŽç«¯ä¾èµ–...
+  echo [CCCAP-PLB] °²×°ºó¶ËÒÀÀµ...
   pushd server
   call npm install
   popd
 )
 
-REM 3) æœ€å°åŒ–çª—å£å¯åŠ¨æœåŠ¡å™¨ï¼šHTTPS + 8443ï¼ˆåŠ å¼•å·é˜²è·¯å¾„å«ç©ºæ ¼ï¼Œenv æ— å°¾éšç©ºæ ¼ï¼Œå¼‚å¸¸é€€å‡ºæš‚åœæ˜¾ç¤ºæŠ¥é”™ï¼‰
-REM    PLB_AUTOSTART_AGENT=1ï¼šåŒä¸€å°ç”µè„‘éƒ¨ç½²æ—¶ï¼ŒæœåŠ¡ç«¯å¯åŠ¨åŽè‡ªåŠ¨æ‹‰èµ·æ‰“å°ä»£ç†ï¼ˆæ‰˜ç›˜å¸¸é©»ï¼‰ã€‚
-echo [CCCAP-PLB] å¯åŠ¨æœåŠ¡å™¨ï¼ˆhttps://localhost:8443ï¼‰...
-start "CCCAP-PLB Server" /min cmd /c "cd /d ""%~dp0server"" && set ""PLB_HTTPS=1"" && set ""PLB_PORT=8443"" && set ""PLB_AUTOSTART_AGENT=1"" && node src/index.js || pause"
+REM 3) ×îÐ¡»¯´°¿ÚÆô¶¯·þÎñÆ÷£ºHTTPS + 8443£¨¼ÓÒýºÅ·ÀÂ·¾¶º¬¿Õ¸ñ£¬env ÎÞÎ²Ëæ¿Õ¸ñ£¬Òì³£ÍË³öÔÝÍ£ÏÔÊ¾±¨´í£©
+REM    PLB_AUTOSTART_AGENT=1£ºÍ¬Ò»Ì¨µçÄÔ²¿ÊðÊ±£¬·þÎñ¶ËÆô¶¯ºó×Ô¶¯À­Æð´òÓ¡´úÀí£¨ÍÐÅÌ³£×¤£©¡£
+echo [CCCAP-PLB] Æô¶¯·þÎñÆ÷£¨https://localhost:8443£©...
+start "CCCAP-PLB Server" /min /d "%~dp0server" cmd /c "set PLB_HTTPS=1&& set PLB_PORT=8443&& set PLB_AUTOSTART_AGENT=1&& node src/index.js || pause"
 
-REM 4) ç¨å€™ç‰‡åˆ»ï¼Œè‡ªåŠ¨æ‰“å¼€æµè§ˆå™¨
+REM 4) ÉÔºòÆ¬¿Ì£¬×Ô¶¯´ò¿ªä¯ÀÀÆ÷
 timeout /t 5 >nul
 start "" "https://localhost:8443"

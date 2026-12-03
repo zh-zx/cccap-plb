@@ -1,6 +1,6 @@
 @echo off
-chcp 65001 >nul
-powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $desktop = [Environment]::GetFolderPath('Desktop'); $lnk = $ws.CreateShortcut((Join-Path $desktop 'CCCAP æ™šç–«ç—…èŒå¹³å°.lnk')); $lnk.TargetPath = '%~dp0å¯åŠ¨ç³»ç»Ÿ.bat'; $lnk.WorkingDirectory = '%~dp0'; $lnk.IconLocation = '%~dp0app.ico'; $lnk.Save(); Write-Host 'å·²åˆ›å»ºæ¡Œé¢å¿«æ·æ–¹å¼: CCCAP æ™šç–«ç—…èŒå¹³å°'"
+REM ±¾ÎÄ¼ş±ØĞë±£´æÎª ANSI£¨GBK / CP936£©±àÂë£¬²»ÒªÖ´ĞĞ chcp 65001¡£
+powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $desktop = [Environment]::GetFolderPath('Desktop'); $lnk = $ws.CreateShortcut((Join-Path $desktop 'CCCAP ÍíÒß²¡¾úÆ½Ì¨.lnk')); $lnk.TargetPath = '%~dp0Æô¶¯ÏµÍ³.bat'; $lnk.WorkingDirectory = '%~dp0'; $lnk.IconLocation = '%~dp0app.ico'; $lnk.Save(); Write-Host 'ÒÑ´´½¨×ÀÃæ¿ì½İ·½Ê½: CCCAP ÍíÒß²¡¾úÆ½Ì¨'"
 echo.
-echo å·²åœ¨æ¡Œé¢åˆ›å»ºã€ŒCCCAP æ™šç–«ç—…èŒå¹³å°ã€å¿«æ·æ–¹å¼ï¼ŒåŒå‡»å³å¯å¯åŠ¨ç³»ç»Ÿã€‚
+echo ÒÑÔÚ×ÀÃæ´´½¨¡¸CCCAP ÍíÒß²¡¾úÆ½Ì¨¡¹¿ì½İ·½Ê½£¬Ë«»÷¼´¿ÉÆô¶¯ÏµÍ³¡£
 pause

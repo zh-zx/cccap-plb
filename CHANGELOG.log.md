@@ -87,3 +87,4 @@
 - 2026-12-02 14:37 | 036543a | v1.21.1: 版本号三处补记与 CHANGELOG 条目（lifecycle/resourcing patch c12a18e）
 - 2026-12-02 14:39 | 2555d35 | docs: 生产整改清单 2026-12-02（P0/P1/P2、拍板事项 D1-D7、外部审阅复核）
 - 2026-12-02 15:38 | ce3ef77 | fix(stability): partial box placement, frozen inspection batch, FTA well uniqueness, uploads mirror, TLS IP renewal, SQLite/WS/print resilience (v1.21.2)
+- 2026-12-03 09:23 | 2d90928 | v1.22.0-v1.24.0: 打印安全地基 + 打印引擎升级 + 打印代理一键启动/随系统启动

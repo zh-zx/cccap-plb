@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { PageHeader, Tabs } from '../../components/ui';
+import PrintAgentStatus from '../../components/PrintAgentStatus';
 import PrintCenter from './PrintCenter';
 import Designer from './Designer';
 import Devices from './Devices';
@@ -9,7 +10,12 @@ export default function PrintHub() {
   const [tab, setTab] = useState('center');
   return (
     <div className="fade-up">
-      <PageHeader eyebrow="系统" title="标签打印" subtitle="经打印代理输出菌株与样品标签，支持系统驱动、BarTender 与 ZPL 三种渠道。" />
+      <PageHeader
+        eyebrow="系统"
+        title="标签打印"
+        subtitle="选记录 → 选模板与渠道 → 预览 → 打印；真正出纸由打印代理完成。"
+        actions={<PrintAgentStatus />}
+      />
       <Tabs tabs={TABS} value={tab} onChange={setTab} />
       <div key={tab} className="anim-fade">
         {tab === 'center' ? <PrintCenter /> : tab === 'design' ? <Designer /> : <Devices />}

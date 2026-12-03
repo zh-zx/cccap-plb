@@ -192,7 +192,13 @@ export async function buildApp() {
   // 托管前端构建产物（单端口方案）：存在 client/dist 时，把 SPA 与 API/WS 合并到同一端口。
   const distDir = path.join(__dirname, '../../client/dist');
   if (fs.existsSync(path.join(distDir, 'index.html'))) {
-    await fastify.register(fastifyStatic, { root: distDir });
+    // HTML 入口不缓存：重新构建后浏览器刷新即拿到新 hash 的资源，避免仍跑旧界面。
+    await fastify.register(fastifyStatic, {
+      root: distDir,
+      setHeaders(res, filePath) {
+        if (filePath.endsWith('.html')) res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      },
+    });
     // SPA 回退：非 /api、/ws 的未命中路径一律返回 index.html，交给前端路由。
     fastify.setNotFoundHandler((request, reply) => {
       const url = request.raw.url || request.url || '';
