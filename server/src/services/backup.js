@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
-import { backupDb } from '../db/connection.js';
+import { backupDb, getDb, run } from '../db/connection.js';
 
 const BACKUP_RE = /^plb-backup-.+\.db$/;
 
@@ -187,4 +187,32 @@ export function ensureDailyBackup(dir, { retentionDays = 30, secondaryDir = '', 
   const latest = latestBackupInfo(dir);
   if (latest && latest.mtimeMs >= todayStart) return null; // 今天已备份过
   return createVerifiedBackup(dir, { retentionDays, secondaryDir, uploadsDir });
+}
+
+// 每日无损维护（v1.25.5 资源占用加固）：每个本地自然日只跑一次（模块内日期守卫，进程重启后首轮补跑）。
+// - print_job 超过 30 天且已终态（completed/cancelled）→ 只清空 html 正文，任务行与全部元数据保留（历史不删）；
+// - login_log 超过 180 天的登录流水清理（非业务表；audit_log 与业务历史一律不动）；
+// - PRAGMA optimize：让 SQLite 按真实查询模式刷新统计，配合新增索引长期稳定执行计划。
+// force=true 供测试与手动调用显式执行。返回本次统计，失败返回 null 且不推进日期守卫（下一轮重试）。
+let lastMaintenanceDay = '';
+export function runDailyMaintenance({ force = false, now = new Date() } = {}) {
+  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  if (!force && lastMaintenanceDay === day) return null;
+  let printJobsSlimmed = 0;
+  let loginLogsPurged = 0;
+  try {
+    const r = run(
+      "UPDATE print_job SET html='' WHERE status IN ('completed','cancelled') AND created_at < datetime('now','-30 day') AND html IS NOT NULL AND html <> ''",
+    );
+    printJobsSlimmed = Number(r.changes) || 0;
+    const d = run("DELETE FROM login_log WHERE created_at < datetime('now','-180 day')");
+    loginLogsPurged = Number(d.changes) || 0;
+  } catch (e) {
+    console.warn('[maintenance] 每日维护失败（不影响服务，下一轮重试）：', e.message);
+    return null;
+  }
+  let optimized = false;
+  try { getDb().exec('PRAGMA optimize'); optimized = true; } catch { /* ignore */ }
+  lastMaintenanceDay = day;
+  return { day, printJobsSlimmed, loginLogsPurged, optimized };
 }

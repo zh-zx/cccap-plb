@@ -1,11 +1,24 @@
-import { all } from '../db/connection.js';
+import { all, tableSignature } from '../db/connection.js';
 
 const rows = (sql, p = []) => all(sql, p).map(r => ({ k: r.k, c: r.c }));
 // 防御性解析 genotype_json：坏数据/非数组一律回退为空数组
 const parseArr = (s) => { try { const a = JSON.parse(s || '[]'); return Array.isArray(a) ? a : []; } catch { return []; } };
 
+// 统计缓存（v1.25.5 资源占用加固）：以相关表的版本签名（COUNT + MAX(rowid) + 写入代数）作键。
+// 任意写入（含 UPDATE 这类不改变行数与 rowid 的场景）都会推进写入代数，使缓存立即失效——
+// 写入后立刻可见最新值；纯读期间连续/并发调用不再重复全表扫描。每个 key 只保留最新一份。
+const statsCache = new Map();
+function cachedStats(key, signature, build) {
+  const ck = `${key}|${signature}`;
+  if (statsCache.has(ck)) return statsCache.get(ck);
+  const v = build();
+  for (const k of statsCache.keys()) if (k.startsWith(`${key}|`)) statsCache.delete(k);
+  statsCache.set(ck, v);
+  return v;
+}
+
 export function summary() {
-  return {
+  return cachedStats('summary', `${tableSignature('fta_sample')}|${tableSignature('isolate')}`, () => ({
     samples_total: all('SELECT COUNT(*) c FROM fta_sample')[0].c,
     isolates_total: all('SELECT COUNT(*) c FROM isolate')[0].c,
     by_result: rows('SELECT result_status k, COUNT(*) c FROM fta_sample GROUP BY result_status'),
@@ -13,7 +26,7 @@ export function summary() {
     by_host: rows("SELECT COALESCE(NULLIF(host,''),'未注明') k, COUNT(*) c FROM fta_sample GROUP BY k ORDER BY c DESC"),
     by_year: rows("SELECT COALESCE(NULLIF(collect_year,''),'未填') k, COUNT(*) c FROM fta_sample GROUP BY k ORDER BY k"),
     by_genotype: rows("SELECT j.value k, COUNT(*) c FROM fta_sample s, json_each(s.genotype_json) j WHERE json_valid(s.genotype_json) AND s.genotype_json <> '[]' GROUP BY k ORDER BY c DESC LIMIT 25"),
-  };
+  }));
 }
 
 export function mapPoints({ bucket } = {}) {
@@ -29,31 +42,34 @@ export function byCountry() { return rows("SELECT country k, COUNT(*) c FROM fta
 // 按国家的基因型构成（服务器端聚合，避免把逐点数据全量送到前端才能算比例）。
 // genotypes 为展开计数数组（多样品多基因型会重复计入），mix 为「基因型数 > 1」的样品数。
 // 无基因型时区分已测但无基因型的状态（Failed / 存疑 / 对照）与真正的「未测」（未结果/空）。
+// 只读全表聚合，结果按表签名缓存（写入即失效）。
 export function byCountryGenotype() {
-  const list = all("SELECT country, genotype_json g, result_status rs FROM fta_sample WHERE country IS NOT NULL AND country<>''");
-  const cents = {};
-  for (const c of all("SELECT country k, AVG(latitude) lat, AVG(longitude) lng FROM fta_sample WHERE latitude IS NOT NULL AND country IS NOT NULL GROUP BY country")) cents[c.k] = c;
-  const by = {};
-  for (const r of list) {
-    const arr = parseArr(r.g);
-    const genes = arr.map(x => String(x)).filter(Boolean);
-    let keys;
-    if (genes.length) keys = genes;
-    else if (r.rs && ['Failed', '存疑', '对照'].includes(r.rs)) keys = [r.rs];
-    else keys = ['未测'];
-    const o = by[r.country] || (by[r.country] = { country: r.country, total: 0, mix: 0, genotypes: {} });
-    o.total++;
-    if (genes.length > 1) o.mix++;
-    for (const g of keys) o.genotypes[g] = (o.genotypes[g] || 0) + 1;
-  }
-  return Object.values(by)
-    .map(o => ({
-      country: o.country, total: o.total, mix: o.mix,
-      lat: cents[o.country] ? cents[o.country].lat : null,
-      lng: cents[o.country] ? cents[o.country].lng : null,
-      genotypes: Object.entries(o.genotypes).map(([g, c]) => ({ g, c })).sort((a, b) => b.c - a.c),
-    }))
-    .filter(o => o.lat != null && o.lng != null);
+  return cachedStats('countryGenotype', tableSignature('fta_sample'), () => {
+    const list = all("SELECT country, genotype_json g, result_status rs FROM fta_sample WHERE country IS NOT NULL AND country<>''");
+    const cents = {};
+    for (const c of all("SELECT country k, AVG(latitude) lat, AVG(longitude) lng FROM fta_sample WHERE latitude IS NOT NULL AND country IS NOT NULL GROUP BY country")) cents[c.k] = c;
+    const by = {};
+    for (const r of list) {
+      const arr = parseArr(r.g);
+      const genes = arr.map(x => String(x)).filter(Boolean);
+      let keys;
+      if (genes.length) keys = genes;
+      else if (r.rs && ['Failed', '存疑', '对照'].includes(r.rs)) keys = [r.rs];
+      else keys = ['未测'];
+      const o = by[r.country] || (by[r.country] = { country: r.country, total: 0, mix: 0, genotypes: {} });
+      o.total++;
+      if (genes.length > 1) o.mix++;
+      for (const g of keys) o.genotypes[g] = (o.genotypes[g] || 0) + 1;
+    }
+    return Object.values(by)
+      .map(o => ({
+        country: o.country, total: o.total, mix: o.mix,
+        lat: cents[o.country] ? cents[o.country].lat : null,
+        lng: cents[o.country] ? cents[o.country].lng : null,
+        genotypes: Object.entries(o.genotypes).map(([g, c]) => ({ g, c })).sort((a, b) => b.c - a.c),
+      }))
+      .filter(o => o.lat != null && o.lng != null);
+  });
 }
 
 const ACTIVE_STATUS_SET = new Set(['', '在保', '长势不良']);
@@ -102,12 +118,17 @@ export function preservationRisk({ limit = 100 } = {}) {
     arr.push(row);
   }
 
-  // 最近一次传代结果（按菌株取最新 1 条，识别「最近传代未成功」）
+  // 最近一次传代结果（按菌株取最新 1 条，识别「最近传代未成功」）。
+  // 用窗口函数在 SQLite 内取每株最新一条，避免把整张 subculture_event 载入 JS 再筛选
+  // （排序列与原实现一致：业务日期倒序、同日按 created_at 倒序；未填日期者排在最后）。
   const latestEventByIso = new Map();
   for (const ev of all(
-    'SELECT isolate_id, kind, result, activation_date FROM subculture_event ORDER BY COALESCE(activation_date, \'\') DESC, created_at DESC',
+    `SELECT isolate_id, kind, result, activation_date FROM (
+       SELECT isolate_id, kind, result, activation_date,
+              ROW_NUMBER() OVER (PARTITION BY isolate_id ORDER BY COALESCE(activation_date,'') DESC, created_at DESC) rn
+       FROM subculture_event) WHERE rn=1`,
   )) {
-    if (!latestEventByIso.has(ev.isolate_id)) latestEventByIso.set(ev.isolate_id, ev);
+    latestEventByIso.set(ev.isolate_id, ev);
   }
 
   const no_tube = [], single_tube = [], single_device = [];

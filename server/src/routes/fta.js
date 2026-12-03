@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { all, run, get, tx } from '../db/connection.js';
+import { all, run, get, tx, tableSignature } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
@@ -17,6 +17,24 @@ import { readPartWithLimit } from '../lib/upload-safety.js';
 
 const uuid = () => crypto.randomUUID();
 function like(v) { return `%${String(v ?? '')}%`; }
+
+// 年份下拉选项缓存（v1.25.5 资源占用加固）：两条全表 DISTINCT 扫描在每次列表请求都会执行，
+// 而结果几乎不变。以 fta_card + fta_sample 的表版本签名（COUNT + MAX(rowid) + 写入代数）为键缓存，
+// 任意写入（含 UPDATE 采集年/卡年份）都会立刻使缓存失效，读到的永远是最新选项；JSON 结构不变。
+let sampleYearOptionsCache = null;
+function sampleYearOptions() {
+  const sig = `${tableSignature('fta_card')}|${tableSignature('fta_sample')}`;
+  if (sampleYearOptionsCache && sampleYearOptionsCache.sig === sig) return sampleYearOptionsCache;
+  // 年份下拉选项：全表去重（不随筛选缩水），与 year 筛选同口径（卡 sample_year ∪ 散样 collect_year），降序
+  const year_options = all(`SELECT DISTINCT y FROM (
+    SELECT sample_year AS y FROM fta_card WHERE sample_year IS NOT NULL AND sample_year != ''
+    UNION SELECT collect_year AS y FROM fta_sample WHERE card_id IS NULL AND collect_year IS NOT NULL AND collect_year != ''
+  ) ORDER BY CAST(y AS INTEGER) DESC`).map((r) => String(r.y));
+  // 采集年份下拉选项：全样品 collect_year 去重（挂卡样品的采集年可能与卡批次年份不同），降序
+  const collect_year_options = all("SELECT DISTINCT collect_year AS y FROM fta_sample WHERE collect_year IS NOT NULL AND collect_year != '' ORDER BY CAST(y AS INTEGER) DESC").map((r) => String(r.y));
+  sampleYearOptionsCache = { sig, year_options, collect_year_options };
+  return sampleYearOptionsCache;
+}
 
 // 样品列表「进度」档位（7 档，顺序即流程序）：推算规则与 client/src/pages/fta/Samples.tsx 的
 // StageProgress 语义一致（结果已出 > 任一阶段失败 > 任一阶段进行中 > 最远已完成阶段的下一步 > 未开始）。
@@ -255,13 +273,9 @@ export default async function ftaRoutes(fastify) {
       LEFT JOIN fta_card c ON f.card_id=c.id ${baseWhere} GROUP BY ${PROGRESS_SQL}`, baseParams)) {
       if (r.progress in progress_counts) progress_counts[r.progress] = r.n;
     }
-    // 年份下拉选项：全表去重（不随筛选缩水），与 year 筛选同口径（卡 sample_year ∪ 散样 collect_year），降序
-    const year_options = all(`SELECT DISTINCT y FROM (
-      SELECT sample_year AS y FROM fta_card WHERE sample_year IS NOT NULL AND sample_year != ''
-      UNION SELECT collect_year AS y FROM fta_sample WHERE card_id IS NULL AND collect_year IS NOT NULL AND collect_year != ''
-    ) ORDER BY CAST(y AS INTEGER) DESC`).map((r) => String(r.y));
-    // 采集年份下拉选项：全样品 collect_year 去重（挂卡样品的采集年可能与卡批次年份不同），降序
-    const collect_year_options = all("SELECT DISTINCT collect_year AS y FROM fta_sample WHERE collect_year IS NOT NULL AND collect_year != '' ORDER BY CAST(y AS INTEGER) DESC").map((r) => String(r.y));
+    // 年份下拉选项：全表去重（不随筛选缩水），与 year 筛选同口径（卡 sample_year ∪ 散样 collect_year），降序；
+    // 下拉选项与「采集年份」选项按表签名缓存，写入后立即可见最新值（v1.25.5）
+    const { year_options, collect_year_options } = sampleYearOptions();
     return { rows, total, progress_counts, year_options, collect_year_options };
   });
   fastify.get('/api/fta/samples/:id', { preHandler: [authMiddleware] }, async (req, reply) => {

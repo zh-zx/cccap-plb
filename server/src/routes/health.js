@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { get } from '../db/connection.js';
+import { get, dbFilePath } from '../db/connection.js';
 import { getSetting } from '../db/settings.js';
 import { verifyToken } from '../middleware/auth.js';
 import { latestBackupInfo, readBackupStatus } from '../services/backup.js';
@@ -93,6 +93,21 @@ export default async function healthRoutes(fastify) {
       payload.integrity_ok = integrity_ok;
       if (!integrity_ok && integrity_detail) payload.integrity_detail = integrity_detail;
       payload.disk_free_mb = disk_free_mb;
+      // 资源占用观测（v1.25.5，只读）：主库 + -wal 的合计体积，以及进程 RSS 常驻内存。
+      // 打不开/读不到文件时给 null，绝不影响健康判定本身。
+      let db_size_mb = null;
+      try {
+        const dbFile = dbFilePath();
+        let bytes = 0;
+        for (const f of [dbFile, `${dbFile}-wal`]) {
+          try { bytes += fs.statSync(f).size; } catch { /* 文件不存在（如尚无 -wal）不计入 */ }
+        }
+        db_size_mb = Math.round((bytes / (1024 * 1024)) * 100) / 100;
+      } catch { /* 留空 */ }
+      let memory_rss_mb = null;
+      try { memory_rss_mb = Math.round((process.memoryUsage().rss / (1024 * 1024)) * 100) / 100; } catch { /* 留空 */ }
+      payload.db_size_mb = db_size_mb;
+      payload.memory_rss_mb = memory_rss_mb;
       payload.ok = db_ok && integrity_ok;
     }
 

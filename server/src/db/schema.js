@@ -308,6 +308,18 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_inspection_iso_date ON inspection(isolate_id, inspect_date, created_at);
     CREATE INDEX IF NOT EXISTS idx_sysmsg_dedup ON sys_message(type, ref_table, ref_id, created_at);
   `);
+  // 大数据量稳定性加固（v1.25.5）：高频列表/审计/队列查询补充索引（幂等，存量库零破坏）。
+  // 注意：audit_log 的时间列名是 timestamp（不是 created_at），索引按实际列建立。
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_table_created ON audit_log(table_name, timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_print_job_status_created ON print_job(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sysmsg_created ON sys_message(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_isolate_status_no ON isolate(status, isolate_no);
+    CREATE INDEX IF NOT EXISTS idx_tube_status_iso_date ON tube(status, isolate_id, filled_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_login_log_created ON login_log(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_subculture_iso_date_desc ON subculture_event(isolate_id, activation_date DESC, created_at DESC);
+  `);
   cleanTrailingWs(); // 脏编号清洗必须在计数器播种之前（播种按清洗后的值解析）
   seedCounters();
   seedLabelPresets();

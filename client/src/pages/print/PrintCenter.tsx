@@ -86,12 +86,20 @@ export default function PrintCenter() {
       } catch (e: any) { toast(e?.message || '加载失败', 'danger'); }
       await Promise.all([loadPrinters(), loadJobs()]);
     })();
-    const iv = setInterval(loadPrinters, 15000);
-    const ivJobs = setInterval(loadJobs, 5000);
+    // v1.25.5 资源占用加固：后台标签页（document.hidden）暂停轮询，回到前台立即刷新一次，
+    // 避免打印中心长期挂在后台时每 5s/15s 空转请求。
+    const iv = setInterval(() => { if (!document.hidden) loadPrinters(); }, 15000);
+    const ivJobs = setInterval(() => { if (!document.hidden) loadJobs(); }, 5000);
+    const onVisible = () => { if (!document.hidden) { loadPrinters(); loadJobs(); } };
     // 页头状态条一键启动成功后，立即刷新代理与打印机清单
     const onOnline = () => { loadPrinters(); loadJobs(); };
     window.addEventListener(AGENT_ONLINE_EVENT, onOnline);
-    return () => { clearInterval(iv); clearInterval(ivJobs); window.removeEventListener(AGENT_ONLINE_EVENT, onOnline); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(iv); clearInterval(ivJobs);
+      window.removeEventListener(AGENT_ONLINE_EVENT, onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   // 服务端防抖检索：全库（466+ 菌株 / 1545+ 样品）均可搜到并勾选打印，不再截断在前 200 条

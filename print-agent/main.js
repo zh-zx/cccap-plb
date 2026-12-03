@@ -109,6 +109,11 @@ let ws = null;
 let reconnectTimer = null;
 let heartbeatTimer = null;
 let printWorker = null;
+// v1.25.5 资源占用加固：隐藏打印窗口空闲 5 分钟自动 destroy，下次驱动打印惰性重建。
+// 任务进行中绝不销毁（jobInFlight 守卫），销毁只发生在打印回调已结束 5 分钟之后，不影响出纸。
+const PRINT_WORKER_IDLE_MS = 5 * 60 * 1000;
+let printWorkerIdleTimer = null;
+let jobInFlight = false;
 // 已被服务端取消的任务 id（尽力而为：已开始打印的无法撤回）。
 const cancelledJobs = new Set();
 // 服务端下发的打印机协议档案（printerId -> {protocol, family, confirmed, ...}）。
@@ -155,6 +160,25 @@ function createPrintWorker() {
     }
   });
   printWorker.on('closed', () => { printWorker = null; });
+}
+
+// 空闲销毁定时器：任务开始时清除，任务结束后重排；回调时若有任务在飞则顺延。
+function clearPrintWorkerIdle() {
+  if (printWorkerIdleTimer) { clearTimeout(printWorkerIdleTimer); printWorkerIdleTimer = null; }
+}
+function schedulePrintWorkerIdle() {
+  clearPrintWorkerIdle();
+  if (!printWorker || printWorker.isDestroyed()) return;
+  printWorkerIdleTimer = setTimeout(() => {
+    printWorkerIdleTimer = null;
+    if (jobInFlight) { schedulePrintWorkerIdle(); return; }
+    if (printWorker && !printWorker.isDestroyed()) {
+      try { printWorker.destroy(); } catch (e) { /* ignore */ }
+      printWorker = null;
+      log('打印窗口空闲超时，已释放（下次打印自动重建）');
+    }
+  }, PRINT_WORKER_IDLE_MS);
+  printWorkerIdleTimer.unref?.();
 }
 
 function log(msg) {
@@ -470,11 +494,16 @@ function printBartender(msg) {
 
 async function handlePrintJob(msg) {
   const jobId = msg.jobId;
+  // v1.25.5：任务开始 → 暂停空闲销毁；任务结束 → 重新计时（5 分钟无任务才释放隐藏窗口）。
+  jobInFlight = true;
+  clearPrintWorkerIdle();
   // 已被取消：跳过打印（不调用 webContents.print / net），仅回报 cancelled。
   if (cancelledJobs.has(jobId)) {
     cancelledJobs.delete(jobId);
     log(`Print job ${jobId} skipped: cancelled before printing.`);
     await notifyUpdate(jobId, { status: 'cancelled' });
+    jobInFlight = false;
+    schedulePrintWorkerIdle();
     return;
   }
   let result;
@@ -492,9 +521,11 @@ async function handlePrintJob(msg) {
   await notifyUpdate(jobId, result);
   cancelledJobs.delete(jobId);
 
-  // 清理驱动打印窗口
+  // 清理驱动打印窗口内容，并重排空闲销毁定时器
   if (printWorker && !printWorker.isDestroyed()) { try { printWorker.loadURL('about:blank'); } catch (e) {} }
   if (!result.success && printWorker && !printWorker.isDestroyed()) { /* 保留窗口供下次复用；错误已由 notifyUpdate 上报 */ }
+  jobInFlight = false;
+  schedulePrintWorkerIdle();
 }
 
 function createWindow() {
@@ -620,6 +651,7 @@ if (!gotTheLock) {
   app.on('before-quit', () => {
     app.isQuitting = true;
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+    clearPrintWorkerIdle();
     teardownSocket();
     if (printWorker && !printWorker.isDestroyed()) printWorker.destroy();
     if (tray) { try { tray.destroy(); tray = null; } catch (e) {} }

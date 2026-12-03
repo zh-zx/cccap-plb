@@ -18,6 +18,26 @@ function resolveDbPath() {
 
 let db = null;
 let txDepth = 0;
+// 本连接的写入代数：每次 run()/事务内语句成功执行后 +1。
+// 统计缓存（summary / year_options 等）把它并入版本签名，保证 UPDATE 类写入（不改变 COUNT/MAX(rowid)）
+// 也会立刻使缓存失效，读取永远看到最新值；纯读期间代数不变，连续调用可复用缓存。
+let writeSeq = 0;
+
+export function writeEpoch() {
+  return writeSeq;
+}
+
+// 当前库文件路径（延迟解析后的实际值；health 深度探针统计主库 + -wal 体积用）
+export function dbFilePath() {
+  return resolveDbPath();
+}
+
+// 轻量「表版本签名」：COUNT(*) + MAX(rowid) + 写入代数。
+// 仅用于内部常量表名（由代码硬编码，绝不接受用户输入）做缓存键。
+export function tableSignature(table) {
+  const row = get(`SELECT COUNT(*) c, COALESCE(MAX(rowid), 0) m FROM ${table}`);
+  return `${row.c}:${row.m}:${writeSeq}`;
+}
 
 export function initDb() {
   if (db) { try { db.close(); } catch (e) { /* ignore */ } db = null; } // 允许重复初始化切换库（测试隔离）
@@ -46,7 +66,9 @@ function bindParams(params) {
 // 与 sql.js 兼容：返回 { changes, lastInsertRowid }（node:sqlite 语句自动回收，无需 finalize）
 export function run(sql, params = []) {
   const d = getDb();
-  return d.prepare(sql).run(...bindParams(params));
+  const r = d.prepare(sql).run(...bindParams(params));
+  writeSeq++;
+  return r;
 }
 
 export function get(sql, params = []) {
@@ -75,7 +97,7 @@ export function tx(fn) {
   else d.exec('BEGIN IMMEDIATE');
   txDepth++;
   try {
-    const r = fn({ run: (sql, params = []) => d.prepare(sql).run(...bindParams(params)), get: (sql, params = []) => d.prepare(sql).get(...bindParams(params)), all: (sql, params = []) => d.prepare(sql).all(...bindParams(params)) });
+    const r = fn({ run: (sql, params = []) => { const out = d.prepare(sql).run(...bindParams(params)); writeSeq++; return out; }, get: (sql, params = []) => d.prepare(sql).get(...bindParams(params)), all: (sql, params = []) => d.prepare(sql).all(...bindParams(params)) });
     if (nested) d.exec(`RELEASE SAVEPOINT ${sp}`);
     else d.exec('COMMIT');
     return r;

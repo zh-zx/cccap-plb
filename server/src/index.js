@@ -12,7 +12,7 @@ import { fileURLToPath } from 'url';
 import { initDb, closeDb, get, run } from './db/connection.js';
 import { authMiddleware } from './middleware/auth.js';
 import { ensureCerts, lanIp } from './services/tls.js';
-import { ensureDailyBackup } from './services/backup.js';
+import { ensureDailyBackup, runDailyMaintenance } from './services/backup.js';
 import { runMigrations } from './db/schema.js';
 import { getSetting, getSettingBool, getSettingInt } from './db/settings.js';
 import { postDueReminders } from './services/reminders.js';
@@ -68,6 +68,12 @@ function startAutoBackup() {
   const dir = path.join(__dirname, '../data/backups');
   const tick = () => {
     try {
+      // 每日维护与备份是否启用无关：按本地自然日只跑一次（v1.25.5 资源占用加固）——
+      // 无损瘦身旧打印任务正文、清理过期登录日志、PRAGMA optimize。
+      const m = runDailyMaintenance();
+      if (m) console.log(`[daily-maintenance] 打印任务瘦身 ${m.printJobsSlimmed} 条，清理登录日志 ${m.loginLogsPurged} 条，${m.optimized ? '已执行 PRAGMA optimize' : '未优化'}`);
+    } catch (e) { console.error('[daily-maintenance]', e.message); }
+    try {
       if (!getSettingBool('backup.enabled', true)) return;
       const r = ensureDailyBackup(dir, {
         retentionDays: getSettingInt('backup.retention_days', 30),
@@ -82,12 +88,12 @@ function startAutoBackup() {
   return t;
 }
 
-// 到期提醒自动投递：启动时投递一次，之后每分钟检查（内部按天去重）
+// 到期提醒自动投递：启动时投递一次，之后每 10 分钟检查（内部按天去重；v1.25.5 由 60s 放宽，降低空轮询开销）
 function startDueReminders() {
   try { postDueReminders(); } catch (e) { console.error('[reminders]', e.message); }
   const t = setInterval(() => {
     try { postDueReminders(); } catch (e) { console.error('[reminders]', e.message); }
-  }, 60000);
+  }, 10 * 60_000);
   t.unref?.();
   return t;
 }
