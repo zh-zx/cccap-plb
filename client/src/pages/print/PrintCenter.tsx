@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Printer } from 'lucide-react';
 import { api, qs } from '../../api';
-import { toast, EmptyState } from '../../components/ui';
+import { toast, EmptyState, Modal } from '../../components/ui';
 import { AGENT_ONLINE_EVENT } from '../../components/PrintAgentStatus';
 import { fmtDateTime } from '../../time';
 
@@ -61,6 +61,10 @@ export default function PrintCenter() {
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState('');
+  // P1-08：补打默认锁定原打印代理；原代理离线时由操作员明确选择是否改派。
+  const [reassignFor, setReassignFor] = useState<Job | null>(null);
+  const [reassignTo, setReassignTo] = useState('');
+  const [reassignHint, setReassignHint] = useState('');
 
   async function loadPrinters() { try { const r = await api('/api/print/printers'); setAgents(r.agents || []); } catch { /* 忽略轮询错误 */ } }
   async function loadJobs() {
@@ -236,14 +240,35 @@ export default function PrintCenter() {
     await loadJobs();
   }
 
-  async function reprintJob(id: string) {
+  // P1-08：补打默认只回原打印代理。原代理离线时服务端返回 needs_reassign（任务仍锁定原代理、留在队列），
+  // 这里弹窗让操作员明确决定是否改派到另一台在线代理；改派动作会记入服务端审计。
+  async function reprintJob(id: string, targetAgentId?: string) {
     setCancelling(id);
     try {
-      const r = await api(`/api/print/${id}/reprint`, { method: 'POST' });
-      toast(r.delivered ? '已重新派发至打印代理' : '已重新入队，等待打印代理上线', r.delivered ? 'ok' : 'warn');
+      const r = await api(`/api/print/${id}/reprint`, {
+        method: 'POST',
+        ...(targetAgentId ? { body: JSON.stringify({ agentId: targetAgentId }) } : {}),
+      });
+      if (r.delivered) {
+        toast(r.message || '已重新派发至打印代理', 'ok');
+      } else if (r.needs_reassign) {
+        setReassignFor(queue.find(j => j.id === id) || null);
+        setReassignTo('');
+        setReassignHint(r.message || '原打印代理不在线，任务仍在原代理队列中等待补发。');
+        toast(r.message || '原打印代理不在线，请确认是否改派', 'warn');
+      } else {
+        toast(r.message || '已重新入队，等待打印代理上线', 'warn');
+      }
     } catch (e: any) { toast(e?.message || '补打失败', 'danger'); }
     finally { setCancelling(''); }
     await loadJobs();
+  }
+
+  async function confirmReassign() {
+    if (!reassignFor || !reassignTo) return;
+    const id = reassignFor.id;
+    setReassignFor(null);
+    await reprintJob(id, reassignTo);
   }
 
   async function confirmJob(id: string) {
@@ -315,14 +340,14 @@ export default function PrintCenter() {
                       <td className="num" style={{ fontSize: 'var(--fs-sm)' }}>{fmtDateTime(j.created_at)}</td>
                       <td className="muted">{tplName(j.template_id)}</td>
                       <td className="num">{jobCount(j)}</td>
-                      <td className="muted">{j.printer_name || '默认'}{agentName(j.agent_id) ? ` · ${agentName(j.agent_id)}` : ''}</td>
+                      <td className="muted" title={j.agent_id ? `打印代理 ID：${j.agent_id}` : undefined}>{j.printer_name || '默认'}{j.agent_id ? ` · ${agentName(j.agent_id) || '原代理离线'}` : ''}</td>
                       <td className="muted">{TRANSPORT_LABEL[j.transport || 'driver'] || j.transport}</td>
                       <td><StatusPill status={j.status} error={j.error} stale={j.stale_queued} /></td>
                       <td>
                         {CANCELABLE.has(j.status) ? (
                           <div style={{ display: 'flex', gap: 4, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
-                            {(j.stale_queued || j.status === 'error') && (
-                              <button className="btn btn-ghost btn-sm" disabled={cancelling === j.id} onClick={() => reprintJob(j.id)} title="确认打印机未出纸后重新派发">补打</button>
+                            {(j.stale_queued || j.status === 'error' || j.status === 'pending') && (
+                              <button className="btn btn-ghost btn-sm" disabled={cancelling === j.id} onClick={() => reprintJob(j.id)} title="确认打印机未出纸后重新派发：默认只回原打印代理，原代理不在线时由你决定是否改派">补打</button>
                             )}
                             {j.stale_queued && (
                               <button className="btn btn-ghost btn-sm" disabled={cancelling === j.id} onClick={() => confirmJob(j.id)} title="确认标签已出纸，手动标记为完成">已出纸</button>
@@ -445,6 +470,42 @@ export default function PrintCenter() {
           </div>
         </div>
       </div>
+
+      <Modal
+        open={!!reassignFor}
+        onClose={() => setReassignFor(null)}
+        title="补打：原打印代理不在线"
+        footer={<>
+          <button className="btn btn-ghost" onClick={() => setReassignFor(null)}>保持原代理队列</button>
+          <button className="btn btn-primary" disabled={!reassignTo} onClick={confirmReassign}>改派并补打</button>
+        </>}
+      >
+        <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
+          <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>{reassignHint}</div>
+          <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+            原目标：{reassignFor?.printer_name || '默认打印机'}
+            {reassignFor?.agent_id ? ` · 代理 ${agentName(reassignFor.agent_id) || reassignFor.agent_id}` : ' · 未记录代理'}
+          </div>
+          <div className="field">
+            <span className="label">改派到哪台在线代理？</span>
+            {agents.length === 0 ? (
+              <span style={{ fontSize: 'var(--fs-sm)', color: 'var(--warn)' }}>当前没有在线打印代理。可以保持原代理队列，等它上线后自动补发；或先启动另一台代理再回来改派。</span>
+            ) : (
+              <select className="select" value={reassignTo} onChange={e => setReassignTo(e.target.value)}>
+                <option value="">选择在线打印代理…</option>
+                {agents.map(a => (
+                  <option key={a.agentId} value={a.agentId}>
+                    {a.name || a.agentId}{a.printers?.length ? `（${a.printers.map(p => p.name).join('、')}）` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.6 }}>
+              改派只影响这一次补打，并会记入审计。请先确认目标电脑连着合适的打印机、标签纸和碳带已就绪，避免重复出纸或打错标签。
+            </span>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

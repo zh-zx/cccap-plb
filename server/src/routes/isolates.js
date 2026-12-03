@@ -3,7 +3,7 @@ import { all, get, run, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
-import { computeIsolateDue } from '../services/isolate.js';
+import { computeIsolateDue, mayRestoreIsolateStatus } from '../services/isolate.js';
 import { nodePath } from '../services/fta-dna.js';
 import { clampLimit, clampOffset } from '../lib/pagination.js';
 import { normalizeDateValue } from '../lib/date-normalize.js';
@@ -186,17 +186,23 @@ export default async function isolatesRoutes(fastify) {
     if (placeErr) return reply.status(placeErr.code).send({ error: placeErr.error });
     const iso = get('SELECT id, status FROM isolate WHERE id=?', [req.params.id]);
     let autoRestored = false;
+    let restoreSkipped = false;
     tx((h) => {
       h.run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status,note) VALUES (?,?,?,?,?,?,?)',
         [id, req.params.id, d.storage_node_id || null, d.medium || 'water', d.filled_date || null, tubeStatus, d.note || null]);
-      // 新增在存冻存管时：若此前处于失活/丢失/停保/长势不良，自动恢复为「在保」（保留全部历史留痕）
+      // 新增在存冻存管时：若此前处于失活/丢失/停保/长势不良，自动恢复为「在保」（保留全部历史留痕）。
+      // P1-04：补录的装管日期早于（或等于）最近一次停保日期时，只留管记录，不覆盖当前状态。
       if (tubeStatus === '在存' && iso && (STOPPED_STATUSES.has(iso.status) || iso.status === '长势不良')) {
-        h.run("UPDATE isolate SET status='在保' WHERE id=?", [req.params.id]);
-        autoRestored = true;
+        if (mayRestoreIsolateStatus(req.params.id, d.filled_date)) {
+          h.run("UPDATE isolate SET status='在保' WHERE id=?", [req.params.id]);
+          autoRestored = true;
+        } else {
+          restoreSkipped = true;
+        }
       }
     });
-    writeAudit({ table: 'tube', recordId: id, action: 'CREATE', req, after: { isolate_id: req.params.id, storage_node_id: d.storage_node_id || null, medium: d.medium || 'water', status: tubeStatus, ...(autoRestored ? { auto_restored_status: '在保' } : {}) } });
-    return { id, autoRestored };
+    writeAudit({ table: 'tube', recordId: id, action: 'CREATE', req, after: { isolate_id: req.params.id, storage_node_id: d.storage_node_id || null, medium: d.medium || 'water', status: tubeStatus, ...(autoRestored ? { auto_restored_status: '在保' } : {}), ...(restoreSkipped ? { status_restore_skipped: 'backdated_before_discard' } : {}) } });
+    return { id, autoRestored, restoreSkipped };
   });
   fastify.patch('/api/tubes/:id', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const cur = get('SELECT * FROM tube WHERE id=?', [req.params.id]);
@@ -228,6 +234,7 @@ export default async function isolatesRoutes(fastify) {
     const kind = d.kind === 'tube' ? 'tube' : 'plate';
     const curIso = get('SELECT id, status FROM isolate WHERE id=?', [iid]);
     let autoRestored = false;
+    let restoreSkipped = false;
     tx(() => {
       if (d.new_tube) { tubeId = uuid(); run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
         [tubeId, iid, d.new_tube.storage_node_id || null, d.new_tube.medium || d.medium || 'water', d.new_tube.filled_date || clock || null, '在存']); }
@@ -237,13 +244,18 @@ export default async function isolatesRoutes(fastify) {
       if (clock && d.result !== '未成功') {
         run("UPDATE isolate SET last_activation_date=? WHERE id=? AND (last_activation_date IS NULL OR last_activation_date='' OR last_activation_date <= ?)", [clock, iid, clock]);
       }
+      // P1-04：补录的业务日期早于（或等于）最近一次停保日期时，只留传代历史，不覆盖当前状态。
       if (d.result !== '未成功' && curIso && (STOPPED_STATUSES.has(curIso.status) || (curIso.status === '长势不良' && (kind === 'tube' || d.new_tube)))) {
-        run("UPDATE isolate SET status='在保' WHERE id=?", [iid]);
-        autoRestored = true;
+        if (mayRestoreIsolateStatus(iid, clock)) {
+          run("UPDATE isolate SET status='在保' WHERE id=?", [iid]);
+          autoRestored = true;
+        } else {
+          restoreSkipped = true;
+        }
       }
     });
-    writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req, after: { isolate_id: iid, kind, activation_date: d.activation_date, result: d.result, ...(autoRestored ? { auto_restored_status: '在保' } : {}) } });
-    return { id: eid, tubeId, autoRestored };
+    writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req, after: { isolate_id: iid, kind, activation_date: d.activation_date, result: d.result, ...(autoRestored ? { auto_restored_status: '在保' } : {}), ...(restoreSkipped ? { status_restore_skipped: 'backdated_before_discard' } : {}) } });
+    return { id: eid, tubeId, autoRestored, restoreSkipped };
   });
   // 操作记录：最近传代事件（转平板/转冻存管），联表取菌株号，供「操作记录」页与管理员核查
   fastify.get('/api/isolate-events', { preHandler: [authMiddleware] }, async (req) => {

@@ -5,7 +5,7 @@ import { canOperate } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { clampLimit } from '../lib/pagination.js';
 import { sortSlots } from '../services/fta-dna.js';
-import { computeIsolateDue } from '../services/isolate.js';
+import { computeIsolateDue, mayRestoreIsolateStatus, mayApplyDiscardStatus } from '../services/isolate.js';
 import { normalizeDateValue } from '../lib/date-normalize.js';
 import { ACTIVE_ISOLATE_SQL, buildTubeLocationLookup, collectTodos, localTodayISO } from '../services/todos.js';
 
@@ -15,6 +15,8 @@ import { ACTIVE_ISOLATE_SQL, buildTubeLocationLookup, collectTodos, localTodayIS
 //   仅当非「长势不良」时才将在存冻存管标为「移出」以腾出物理孔位（旧管记录保留留痕），不刷新活化日期；
 // - 其余操作（活化/转板/转冻存管/转接培养基）：推进时钟不倒退；若原菌株曾失活/丢失/污染停保/移出
 //   （如从原保存单位重新引回），自动恢复为「在保」；长势不良菌株在成功转冻存管时自动恢复「在保」。
+//   P1-04：补录业务日期早于（或等于）最近一次停保日期的作业时，只留历史事件、不恢复状态，避免旧账覆盖当前状态。
+//   P1-04 镜像（业务拍板 2A）：补录的停保日期若严格早于之后已有的作业事件，只留历史事件，不改当前状态、不移出在存管。
 const uuid = () => crypto.randomUUID();
 const DISCARD_STATUSES = new Set(['长势不良', '失活', '丢失', '污染停保', '污染淘汰', '移出']);
 const STOPPED_STATUSES = new Set(['失活', '丢失', '污染停保', '污染淘汰', '移出']);
@@ -57,6 +59,8 @@ export default async function workRecordsRoutes(fastify) {
     let tubesPlaced = 0;
     let tubesReleased = 0;
     let statusRestored = 0;
+    let statusRestoreSkipped = 0;
+    let discardSkipped = 0;
     const placed = [];
     const unplaced = [];
     let boxFull = false;
@@ -102,18 +106,29 @@ export default async function workRecordsRoutes(fastify) {
         tRun('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,return_date,result,new_tube_id,medium,kind,work_record_id,note,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
           [uuid(), id, operator, opDate, opType === 'tube' ? opDate : null, null, newTubeId, d.medium || null, opType, wrId, d.note || null, req.user.id]);
         if (opType === 'discard') {
-          tRun('UPDATE isolate SET status=? WHERE id=?', [discardStatus, id]);
-          if (discardStatus !== '长势不良') {
-            const rel = tRun("UPDATE tube SET status='移出' WHERE isolate_id=? AND status='在存'", [id]);
-            tubesReleased += rel.changes || 0;
+          // P1-04 镜像（业务拍板 2A）：补录的停保若早于之后已发生的作业，只留历史，不改状态、不移出在存管。
+          // 事件已在上面插入，mayApplyDiscardStatus 的比较会包含本次事件（同日相等 → 停保生效）。
+          if (mayApplyDiscardStatus(id, opDate)) {
+            tRun('UPDATE isolate SET status=? WHERE id=?', [discardStatus, id]);
+            if (discardStatus !== '长势不良') {
+              const rel = tRun("UPDATE tube SET status='移出' WHERE isolate_id=? AND status='在存'", [id]);
+              tubesReleased += rel.changes || 0;
+            }
+          } else {
+            discardSkipped++;
           }
         } else {
           // 仅推进不倒退：补录历史记录不会把最近活化日期覆盖成更早的日期
           tRun("UPDATE isolate SET last_activation_date=? WHERE id=? AND (last_activation_date IS NULL OR last_activation_date='' OR last_activation_date <= ?)", [opDate, id, opDate]);
-          // 全周期闭环：曾失活/丢失/停保菌株重新引回后录活化/转板/转管自动恢复「在保」；长势不良菌株转冻存管成功恢复「在保」
+          // 全周期闭环：曾失活/丢失/停保菌株重新引回后录活化/转板/转管自动恢复「在保」；长势不良菌株转冻存管成功恢复「在保」。
+          // P1-04：若本次是补录且业务日期早于（或等于）最近一次停保事件日期，只留历史事件，绝不覆盖之后已确定的当前状态。
           if (STOPPED_STATUSES.has(curStatus) || (curStatus === '长势不良' && opType === 'tube')) {
-            tRun("UPDATE isolate SET status='在保' WHERE id=?", [id]);
-            statusRestored++;
+            if (mayRestoreIsolateStatus(id, opDate)) {
+              tRun("UPDATE isolate SET status='在保' WHERE id=?", [id]);
+              statusRestored++;
+            } else {
+              statusRestoreSkipped++;
+            }
           }
         }
       }
@@ -127,6 +142,8 @@ export default async function workRecordsRoutes(fastify) {
         tubesPlaced: 0,
         tubesReleased: 0,
         statusRestored: 0,
+        statusRestoreSkipped: 0,
+        discardSkipped: 0,
         placed: [],
         unplaced,
       });
@@ -134,8 +151,8 @@ export default async function workRecordsRoutes(fastify) {
 
     const processedCount = wantBox ? placed.length : ids.length;
     writeAudit({ table: 'work_record', recordId: wrId, action: 'CREATE', req,
-      after: { op_type: opType, op_date: opDate, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, unplacedCount: unplaced.length } });
-    return { id: wrId, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, placed, unplaced };
+      after: { op_type: opType, op_date: opDate, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, unplacedCount: unplaced.length } });
+    return { id: wrId, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, placed, unplaced };
   });
 
   fastify.get('/api/work-records', { preHandler: [authMiddleware] }, async (req) => {

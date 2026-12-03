@@ -148,6 +148,8 @@ export default function BatchRecord() {
         requested?: number;
         tubesPlaced: number;
         statusRestored?: number;
+        statusRestoreSkipped?: number;
+        discardSkipped?: number;
         unplaced?: Array<{ id: string; isolate_no: string }>;
       }>('/api/work-records', {
         method: 'POST',
@@ -164,17 +166,21 @@ export default function BatchRecord() {
       const placed = r.tubesPlaced ?? 0;
       const unplaced = Array.isArray(r.unplaced) ? r.unplaced : [];
       const restoredHint = r.statusRestored ? `（${r.statusRestored} 株自动恢复在保）` : '';
+      const skippedHint = r.statusRestoreSkipped ? `（${r.statusRestoreSkipped} 株补录日期早于停保日期，只留历史、当前状态不变）` : '';
       if (unplaced.length > 0) {
         const unplacedIds = new Set(unplaced.map(u => u.id));
         const remaining = selectedRef.current.filter(x => unplacedIds.has(x.id));
         selectedRef.current = remaining;
         setSelected(remaining);
         setBoxId('');
-        toast(`已放管 ${placed} 株${restoredHint}；剩余 ${unplaced.length} 株因盒满未入库，已保留在列表中，换个空盒直接再提交即可`, 'warn');
+        toast(`已放管 ${placed} 株${restoredHint}${skippedHint}；剩余 ${unplaced.length} 株因盒满未入库，已保留在列表中，换个空盒直接再提交即可`, 'warn');
       } else {
+        const discardSkipHint = r.discardSkipped
+          ? `（其中 ${r.discardSkipped} 株停保日期早于之后已有的作业，只留历史、当前状态不变）`
+          : '';
         toast(opType === 'discard'
-          ? `已留痕更新 ${r.count} 株状态为「${discardStatus}」（历史记录完整保留）`
-          : `已记录 ${r.count} 株（放管 ${placed}）${restoredHint}`, 'ok');
+          ? `已留痕更新 ${r.count - (r.discardSkipped || 0)} 株状态为「${discardStatus}」（历史记录完整保留）${discardSkipHint}`
+          : `已记录 ${r.count} 株（放管 ${placed}）${restoredHint}${skippedHint}`, 'ok');
         selectedRef.current = [];
         setSelected([]); setNote('');
       }

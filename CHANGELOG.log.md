@@ -89,3 +89,4 @@
 - 2026-12-02 15:38 | ce3ef77 | fix(stability): partial box placement, frozen inspection batch, FTA well uniqueness, uploads mirror, TLS IP renewal, SQLite/WS/print resilience (v1.21.2)
 - 2026-12-03 09:23 | 2d90928 | v1.22.0-v1.24.0: 打印安全地基 + 打印引擎升级 + 打印代理一键启动/随系统启动
 - 2026-12-03 11:33 | 78e3a44 | v1.25.0-v1.25.2: 标签打印三子页重构 + 模板设计工作室 + 启动脚本修复
+- 2026-12-03 16:20 | a1ad950 | docs: 统一界面、动效与性能规约 + AGENTS 入口与 CLAUDE 指引（v1.25.2 配套）

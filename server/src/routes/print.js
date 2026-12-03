@@ -383,7 +383,9 @@ export default async function printRoutes(fastify) {
     return { success: true };
   });
 
-  // 核对补打：代理掉线导致 queued 超期或 error 失败后，操作员核对实物确认未出纸，可手动重发
+  // 核对补打：代理掉线导致 queued 超期或 error 失败后，操作员核对实物确认未出纸，可手动重发。
+  // P1-08：补打默认只回原打印代理（任务创建时记录的目标）。原代理离线时任务留在队列并继续锁定原代理，
+  // 绝不自动改派到别的在线代理；确需换目标必须在请求体明确传 agentId，且该代理必须在线，改派写入审计。
   fastify.post('/api/print/:id/reprint', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
     const job = get('SELECT * FROM print_job WHERE id=?', [req.params.id]);
     if (!job) return reply.status(404).send({ error: '未找到' });
@@ -391,12 +393,38 @@ export default async function printRoutes(fastify) {
     if (job.transport !== 'bartender' && !String(job.html || '').trim()) {
       return reply.status(400).send({ error: '该任务缺少已渲染内容，无法直接补发' });
     }
+    const requestedAgentId = String(req.body?.agentId || '').trim();
+    // 明确改派：目标代理必须在线，否则拒绝且不改动任务状态。
+    if (requestedAgentId && !isOpen(fastify.printAgents.get(requestedAgentId)?.socket)) {
+      return reply.status(409).send({ error: '指定的打印代理当前不在线，请选择在线代理后再补打' });
+    }
     run("UPDATE print_job SET status='pending', dispatched=0, dispatched_at=NULL, completed_at=NULL, error=NULL WHERE id=?", [job.id]);
-    const agent = (job.agent_id && fastify.printAgents.get(job.agent_id)) || [...fastify.printAgents.values()][0];
     const fresh = get('SELECT * FROM print_job WHERE id=?', [job.id]);
+    let agent = null;
+    let reassigned = false;
+    let needsReassign = false;
+    let message = '';
+    if (requestedAgentId) {
+      agent = fastify.printAgents.get(requestedAgentId) || null;
+      reassigned = !!job.agent_id && job.agent_id !== requestedAgentId;
+      message = reassigned ? '已确认改派到指定打印代理' : '';
+    } else if (job.agent_id) {
+      // 默认只回原代理：离线不改派，任务保持 pending 且仍锁定原代理，重连后由 redispatch 自动补发。
+      const meta = fastify.printAgents.get(job.agent_id);
+      agent = meta && isOpen(meta.socket) ? meta : null;
+      if (!agent) {
+        needsReassign = true;
+        message = '原打印代理当前不在线：任务已保留在队列并锁定原代理，代理重连后自动补发。如确认要换一台代理出纸，请明确选择目标代理后再补打';
+      }
+    } else {
+      // 旧任务没有记录原代理（创建时未选定）：沿用提交时的口径由首个在线代理接收；没有在线代理则留队列。
+      agent = [...fastify.printAgents.values()].find(a => isOpen(a.socket)) || null;
+      if (!agent) message = '当前没有在线打印代理：任务已入队，代理上线后自动补发';
+    }
     const delivered = agent ? dispatchJobToAgent(fresh, agent) : false;
-    writeAudit({ table: 'print_job', recordId: job.id, action: 'REPRINT', req, before: { status: job.status }, after: { delivered, agentId: agent?.agentId || null } });
-    return { success: true, delivered, status: delivered ? 'queued' : 'pending' };
+    if (delivered) message = reassigned ? '已改派并发送到指定打印代理' : '已重新派发至打印代理';
+    writeAudit({ table: 'print_job', recordId: job.id, action: 'REPRINT', req, before: { status: job.status, agent_id: job.agent_id || null }, after: { delivered, agentId: agent?.agentId || job.agent_id || null, reassigned, needsReassign } });
+    return { success: true, delivered, status: delivered ? 'queued' : 'pending', agentId: agent?.agentId || job.agent_id || null, needs_reassign: needsReassign, reassigned, message };
   });
 
   // 人工确认已出纸：代理断线未回执但现场确认纸件已出，人工收口为 completed
