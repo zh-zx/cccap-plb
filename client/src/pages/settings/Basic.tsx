@@ -614,6 +614,8 @@ export default function Basic() {
         <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
           打印代理（print-agent）用令牌 <span className="mono">print.agent_token</span> 经 WebSocket 连回本系统。
           令牌已并入上方「<b>系统参数</b>」卡片统一读写；未设置时服务端将拒绝打印代理接入（fail-closed），请配置强随机令牌。
+          <br />代理和本系统在<b>同一台电脑</b>时，可直接在「打印 → 打印设备」页点「一键启动打印代理」，首次使用会自动生成令牌；
+          打印机接在<b>另一台电脑</b>时，才需要在那台电脑的 print-agent 配置里填写与本项一致的令牌。
         </div>
       </Section>
     </div>

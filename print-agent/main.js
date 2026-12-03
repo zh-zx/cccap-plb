@@ -8,6 +8,7 @@ const net = require('net');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
+const { checkRawSendAllowed, validateRawPayload } = require('./safety');
 
 // ---------------------------------------------------------------------------
 // 配置：agent.json（与本文件同目录）+ 环境变量覆盖。优先级 env > agent.json > 默认。
@@ -110,6 +111,9 @@ let heartbeatTimer = null;
 let printWorker = null;
 // 已被服务端取消的任务 id（尽力而为：已开始打印的无法撤回）。
 const cancelledJobs = new Set();
+// 服务端下发的打印机协议档案（printerId -> {protocol, family, confirmed, ...}）。
+// 只认当前连接下发的档案：断线即清空（fail-closed），未确认的打印机绝不直发原始指令。
+let printerProfiles = {};
 // 串行打印队列：避免并发消息同时覆盖单个隐藏 printWorker 的加载内容。
 let jobQueue = Promise.resolve();
 // 最近状态与日志缓存（用于窗口重新打开时回放）
@@ -209,9 +213,14 @@ function connectWebSocket() {
           type: 'register',
           agentId: AGENT_ID,
           name: CONFIG.agentName,
-          printers: printers.map(p => ({ id: p.name, name: p.displayName || p.name })),
-          // 能力如实上报：driver 恒有；zpl 需配置了网络打印机；bartender 需启用且 exe 存在。
-          transports: ['driver', ...(hasZpl() ? ['zpl'] : []), ...(hasBartender() ? ['bartender'] : [])],
+          // description 带上驱动描述，服务端据此识别品牌与指令家族（Brady/Zebra/TSC…）。
+          printers: printers.map(p => ({ id: p.name, name: p.displayName || p.name, description: p.description || '' })),
+          // 能力如实上报：driver 恒有；zpl/tspl 需配置了网络直发地址（同一份
+          // zplPrinters 白名单，具体用哪种协议由服务端打印机档案决定）；
+          // bartender 需启用且 exe 存在。
+          transports: ['driver', ...(hasZpl() ? ['zpl', 'tspl'] : []), ...(hasBartender() ? ['bartender'] : [])],
+          // 网络直发目标（仅本机配置的白名单地址，服务端只用于档案展示与闸门判断）。
+          rawTargets: Object.entries(CONFIG.zplPrinters).map(([id, address]) => ({ id, address: String(address || '') })),
           // bartender 可用时上报全部模板显示名，供打印中心的「BarTender 模板」下拉选择。
           bartenderTemplates: hasBartender() ? CONFIG.bartender.templates.map(t => t.name) : [],
         };
@@ -236,7 +245,13 @@ function connectWebSocket() {
       try {
         const msg = JSON.parse(data.toString());
         log(`Received: ${msg.type} jobId=${msg.jobId || 'N/A'} transport=${msg.transport || 'driver'}`);
-        if (msg.type === 'cancel') {
+        if (msg.type === 'profiles') {
+          // 协议档案以服务端当前下发为准；空/非法载荷按「无档案」处理（全部拒发原始指令）。
+          printerProfiles = (msg.profiles && typeof msg.profiles === 'object' && !Array.isArray(msg.profiles)) ? msg.profiles : {};
+          const total = Object.keys(printerProfiles).length;
+          const rawOk = Object.values(printerProfiles).filter(p => p && p.confirmed && (p.protocol === 'zpl' || p.protocol === 'tspl')).length;
+          log(`已更新打印机协议档案：${total} 台，其中允许直发 ${rawOk} 台。`);
+        } else if (msg.type === 'cancel') {
           if (msg.jobId) {
             cancelledJobs.add(msg.jobId);
             // 防内存膨胀：只保留最近 500 个取消标记。
@@ -255,6 +270,8 @@ function connectWebSocket() {
 
     ws.on('close', (code) => {
       if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
+      // 断线即清空协议档案：新连接会重新下发；在此之前任何原始指令一律拒发（fail-closed）。
+      printerProfiles = {};
       const hint = code === 4001 ? '（鉴权失败：请检查 agent.json token 与服务端打印代理令牌一致）' : '';
       log(`Disconnected from server${hint}. Reconnecting in 10s...`);
       setStatus(code === 4001 ? '✕ UNAUTHORIZED' : '○ RECONNECTING...', 'warn');
@@ -338,35 +355,41 @@ async function printDriver(msg) {
   });
 }
 
-// zpl：向网络/RAW9100 打印机直投原始 ZPL 指令。
-// 安全约束：仅允许本地配置的白名单地址（config.zplPrinters[printerId] 或本机 env），
-// 绝不接受消息中任意 host:port（防局域网 SSRF 探测内网端口）。
-function printZpl(msg) {
+// raw：向网络/RAW9100 打印机直投原始指令（ZPL/TSPL）。
+// 双重安全约束：
+//   1) 服务端下发的协议档案必须「已确认 + 协议一致 + 品牌家族匹配」，否则拒发——
+//      错协议字节会让打印机等待未知指令而卡死；
+//   2) 仅允许本地配置的白名单地址（agent.json zplPrinters[printerId]），
+//      绝不接受消息里的任意 host:port（防局域网 SSRF 探测内网端口）。
+function printRaw(msg, protocol) {
   return new Promise((resolve) => {
-    let host = '', port = 9100;
+    const gate = checkRawSendAllowed({ printerId: msg.printerId, protocol, profile: printerProfiles[msg.printerId] });
+    if (!gate.ok) return resolve({ success: false, error: gate.error });
+    const payload = protocol === 'tspl' ? msg.tspl : msg.zpl;
+    const check = validateRawPayload(protocol, payload);
+    if (!check.ok) return resolve({ success: false, error: check.error });
+
     const parse = (s) => { const m = String(s || '').match(/^([^:/]+):(\d+)$/); return m ? { host: m[1], port: parseInt(m[2], 10) } : null; };
     const cfgAddr = CONFIG.zplPrinters && Object.prototype.hasOwnProperty.call(CONFIG.zplPrinters, msg.printerId)
       ? CONFIG.zplPrinters[msg.printerId]
       : null;
     const picked = cfgAddr ? parse(cfgAddr) : null;
-    if (picked) { host = picked.host; port = picked.port; }
-
-    if (!host && process.env.PLB_ZPL_PRINTER_ID) {
-      const d = parse(process.env.PLB_ZPL_PRINTER_ID); if (d) { host = d.host; port = d.port; }
+    if (!picked) {
+      return resolve({ success: false, error: `打印机 ${msg.printerId || '(未指定)'} 未在本地 agent.json 的 zplPrinters 配置网络地址（格式 "IP:端口"）` });
     }
-    if (!host && process.env.PLB_ZPL_HOST) { host = process.env.PLB_ZPL_HOST; port = parseInt(process.env.PLB_ZPL_PORT || '9100', 10); }
-    if (!host) return resolve({ success: false, error: 'ZPL 打印机地址未配置（请在本地 agent.json zplPrinters 或设 PLB_ZPL_HOST）' });
-    if (!msg.zpl || !String(msg.zpl).trim()) return resolve({ success: false, error: '缺少 ZPL 内容' });
 
-    log(`ZPL -> ${host}:${port} (printerId=${msg.printerId || 'N/A'})`);
+    log(`${protocol.toUpperCase()} -> ${picked.host}:${picked.port} (printerId=${msg.printerId})`);
     const sock = new net.Socket();
     let settled = false;
     const done = (r) => { if (!settled) { settled = true; try { sock.destroy(); } catch (e) {} resolve(r); } };
     sock.setTimeout(15000);
-    sock.once('connect', () => { sock.write(String(msg.zpl), 'latin1', () => done({ success: true })); });
-    sock.once('error', (e) => done({ success: false, error: 'ZPL: ' + e.message }));
-    sock.once('timeout', () => done({ success: false, error: 'ZPL 打印机连接超时' }));
-    sock.connect(port, host);
+    sock.once('connect', () => {
+      // 按 UTF-8 发送（ZPL 中文需 ^CI28；ASCII 载荷字节完全相同）。
+      sock.write(Buffer.from(String(payload), 'utf8'), () => done({ success: true }));
+    });
+    sock.once('error', (e) => done({ success: false, error: `${protocol.toUpperCase()}: ` + e.message }));
+    sock.once('timeout', () => done({ success: false, error: `${protocol.toUpperCase()} 打印机连接超时` }));
+    sock.connect(picked.port, picked.host);
   });
 }
 
@@ -456,7 +479,8 @@ async function handlePrintJob(msg) {
   }
   let result;
   try {
-    if (msg.transport === 'zpl') result = await printZpl(msg);
+    if (msg.transport === 'zpl') result = await printRaw(msg, 'zpl');
+    else if (msg.transport === 'tspl') result = await printRaw(msg, 'tspl');
     else if (msg.transport === 'bartender') result = await printBartender(msg);
     else if (msg.transport === 'driver') result = await printDriver(msg);
     else result = { success: false, error: `未知传输类型: ${msg.transport}` };
@@ -489,7 +513,7 @@ function createWindow() {
     title: 'CCCAP-PLB Print Agent v2'
   });
 
-  const transports = ['driver', ...(hasZpl() ? ['zpl'] : []), ...(hasBartender() ? ['bartender'] : [])].join(', ');
+  const transports = ['driver', ...(hasZpl() ? ['zpl', 'tspl'] : []), ...(hasBartender() ? ['bartender'] : [])].join(', ');
   const zplCount = Object.keys(CONFIG.zplPrinters).length;
   const btNames = hasBartender() ? CONFIG.bartender.templates.map(t => t.name).join(', ') : '';
 
@@ -499,7 +523,7 @@ function createWindow() {
       serverUrl: SERVER_URL,
       agentId: AGENT_ID,
       agentName: CONFIG.agentName,
-      transportsText: `${transports}${zplCount ? ` (${zplCount} zpl 目标)` : ''}`,
+      transportsText: `${transports}${zplCount ? ` (${zplCount} 个直发目标)` : ''}`,
       btNames,
     });
     sendUI('agent:status', lastStatus);
@@ -573,8 +597,9 @@ if (!gotTheLock) {
   // 已有实例：直接退出，避免启动两个代理。
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    // 二次启动：聚焦已有窗口。
+  app.on('second-instance', (event, argv) => {
+    // 二次启动：系统自动拉起（--start-minimized）时静默复用已有实例，不抢焦点；手动双击才聚焦窗口。
+    if (Array.isArray(argv) && (argv.includes('--start-minimized') || argv.includes('--hidden'))) return;
     showMainWindow();
   });
 

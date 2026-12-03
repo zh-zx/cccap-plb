@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { Printer } from 'lucide-react';
 import { api, qs } from '../../api';
 import { toast, EmptyState } from '../../components/ui';
+import PrintAgentLaunch from '../../components/PrintAgentLaunch';
 import { fmtDateTime } from '../../time';
 
 type Printer = { id: string; name: string };
@@ -27,10 +28,10 @@ const STATUS_META: Record<string, { label: string; tone?: string }> = {
 };
 const INFO_PILL_STYLE: CSSProperties = { background: 'rgba(37,99,168,.12)', color: 'var(--info)', borderColor: 'transparent' };
 const CANCELABLE = new Set(['pending', 'queued', 'error']);
-const NO_AGENT_HINT = '未检测到在线打印代理：请在装有打印机的电脑上双击 print-agent\\start-agent.bat（会常驻托盘），任务会排队并自动补发。';
+const NO_AGENT_HINT = '未检测到在线打印代理：任务会排队，代理上线后自动补发。代理和本系统在同一台电脑时，点下方的按钮即可启动；打印机接在另一台电脑时，请到那台电脑上运行 print-agent\\start-agent.bat。';
 const AGENT_HINT = '运行在“接着打印机的电脑”上的小工具；决定能不能真的出纸。';
-type Transport = 'driver' | 'zpl' | 'bartender';
-const TRANSPORT_LABEL: Record<string, string> = { driver: '系统驱动', zpl: 'ZPL', bartender: 'BarTender' };
+type Transport = 'driver' | 'zpl' | 'tspl' | 'bartender';
+const TRANSPORT_LABEL: Record<string, string> = { driver: '系统驱动', zpl: 'ZPL', tspl: 'TSPL', bartender: 'BarTender' };
 
 function StatusPill({ status, error, stale }: { status: string; error?: string | null; stale?: boolean }) {
   if (stale && status === 'queued') {
@@ -154,9 +155,16 @@ export default function PrintCenter() {
     {
       id: 'zpl',
       name: 'ZPL（斑马/网络）',
-      desc: '把标签指令直接发到网络热敏打印机（需在代理里配置打印机 IP:端口）。',
+      desc: '把标签指令直接发到网络标签机（仅限斑马系 ZPL）。需先在代理里配置打印机 IP:端口，并在「打印设备」确认该机协议、打出校准测试签；未确认会被服务端拒绝，避免指令不匹配卡死打印机。',
       enabled: transports.includes('zpl'),
-      reason: hasAgent ? '代理未配置网络 ZPL 打印机' : '无在线代理，无法直连网络打印机；可先提交，任务排队等代理上线补发',
+      reason: hasAgent ? '代理未配置网络 ZPL 打印机，或尚未在「打印设备」确认协议' : '无在线代理，无法直连网络打印机；可先提交，任务排队等代理上线补发',
+    },
+    {
+      id: 'tspl',
+      name: 'TSPL（TSC 系/网络）',
+      desc: '把 TSPL2 指令直接发到网络标签机（仅限 TSC 系：TSC / 佳博 / 芯烨 / 博思得等）。同样需先在代理里配置打印机 IP:端口，并在「打印设备」确认该机为 TSPL 协议、打出校准测试签；未确认会被服务端拒绝，避免指令不匹配卡死打印机。',
+      enabled: transports.includes('tspl'),
+      reason: hasAgent ? '代理未配置网络直发打印机，或尚未在「打印设备」确认 TSPL 协议' : '无在线代理，无法直连网络打印机；可先提交，任务排队等代理上线补发',
     },
   ];
 
@@ -306,6 +314,9 @@ export default function PrintCenter() {
               {transport === 'bartender' && (
                 <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>BarTender 渠道：打印机一般由 .btw 模板决定，此项可留空。</span>
               )}
+              {(transport === 'zpl' || transport === 'tspl') && (
+                <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>{TRANSPORT_LABEL[transport]} 直发必须明确选择打印机（不能留空），且该机需已在「打印设备」按同一协议确认并通过校准测试签。</span>
+              )}
             </div>
             <div className="field" style={{ flex: '0 1 96px' }}>
               <span className="label">份数</span>
@@ -364,7 +375,12 @@ export default function PrintCenter() {
             </div>
           )}
 
-          {!hasAgent && <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{NO_AGENT_HINT}</div>}
+          {!hasAgent && (
+            <div style={{ display: 'grid', gap: 8 }}>
+              <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{NO_AGENT_HINT}</div>
+              <PrintAgentLaunch compact />
+            </div>
+          )}
 
           <details style={{ borderTop: '1px solid var(--border)', paddingTop: 'var(--sp-3)' }}>
             <summary style={{ cursor: 'pointer', fontWeight: 600, fontSize: 'var(--fs-sm)' }}>打印是怎么工作的？</summary>

@@ -139,6 +139,15 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   transition:color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease); }
 .subtab:hover{ color:var(--text); }
 .subtab.active{ color:var(--accent-strong); border-bottom-color:var(--accent); }
+/* 工具栏内紧凑分段开关（列表/卡片视图等）：与 .tabs 同一套语言，
+   高度对齐同一行的 .btn/.input/.select（桌面 37px 档） */
+.seg{ display:inline-flex; gap:2px; padding:2px; background:var(--surface-2);
+  border:1px solid var(--border); border-radius:var(--radius-pill); }
+.seg>button{ font-family:var(--font-ui); font-size:var(--fs-sm); font-weight:600; color:var(--text-dim);
+  background:transparent; border:none; cursor:pointer; padding:4px 14px; border-radius:var(--radius-pill);
+  white-space:nowrap; transition:background var(--t-fast) var(--ease), color var(--t-fast) var(--ease), box-shadow var(--t-base) var(--ease); }
+.seg>button:hover{ color:var(--text); }
+.seg>button.on{ background:var(--accent); color:var(--accent-contrast); box-shadow:var(--shadow-1); }
 
 /* 可排序列头（库存分表等）：hover 提示可点击 */
 .th-sort{ cursor:pointer; user-select:none; }
@@ -155,6 +164,8 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   background:var(--surface); border:1px solid var(--border-strong); border-radius:var(--radius-sm);
   padding:9px 12px; width:100%; transition:border-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease); }
 .input:focus,.select:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+/* 紧凑控件：工具栏专用，高度对齐 .btn-sm（桌面 30px 档）；移动端仍由媒体查询抬到 42px */
+.input-sm,.select-sm{ padding:6px 10px; font-size:var(--fs-sm); }
 .field{ display:flex; flex-direction:column; gap:var(--sp-2); }
 
 /* ---- 筛选带（Samples 工具栏第二行）：ghost 筛选器 + 亮起 chip ---- */
@@ -515,6 +526,8 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   .btn-sm{ min-height:38px; padding:8px 12px; font-size:var(--fs-md); }
   .input,.select{ min-height:42px; font-size:16px; }
   .tab{ padding:9px 14px; }
+  .seg{ min-height:42px; }
+  .seg>button{ padding:9px 14px; font-size:var(--fs-md); }
 
   /* 卡片与网格：内边距收紧、统计卡 2-up */
   .card-pad{ padding:var(--sp-4); }

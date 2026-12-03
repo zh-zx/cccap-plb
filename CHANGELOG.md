@@ -16,6 +16,89 @@
 
 ---
 
+## [1.24.0] - 2026-12-03
+### 打印代理集成：随系统自动启动 + 系统内「一键启动」按钮
+
+#### 新增 Added
+- **打印代理启动服务 `services/print-agent-launcher.js`**：在服务器本机拉起 `print-agent`（Electron 托盘，`--start-minimized` 静默启动、常驻托盘），并把服务端地址与打印代理令牌经环境变量注入（无需手工编辑 `agent.json`）；不可启动时返回可操作的中文原因（非 Windows / 缺目录 / 未 `npm install`）。
+- **接口**：`GET /api/print/agent/launch-info`（登录即可读：本机能否启动、令牌是否已配置、代理是否在线）；`POST /api/print/agent/launch`（仅管理员：已在线则直接返回，未配置令牌时首次自动生成随机令牌并落库，启动动作写审计 `LAUNCH_AGENT`）。
+- **前端**：「打印 → 打印设备」页与「打印中心」无在线代理时显示「一键启动打印代理（本机）」按钮（管理员可见；启动后轮询到代理上线再提示成功，失败给排查指引）；工具栏/空状态文案改为区分「同一台电脑」与「打印机在另一台电脑」两种场景。
+- **随系统启动**：`启动系统.bat` 增加 `PLB_AUTOSTART_AGENT=1`，服务端监听成功后自动拉起本机代理；首次运行且令牌为空时自动生成令牌。已有一个代理实例时由 Electron 单实例锁静默复用，`--start-minimized` 的二次启动不再弹出已有窗口。
+- **测试**：`print-agent-launch.test.js` 8 例（不可启动原因、参数/环境变量注入、无令牌拒绝、令牌生成幂等、接口鉴权 401/403、不可启动时 400 且不生成令牌）。
+
+#### 变更 Changed
+- 「系统设置 → 打印代理令牌」说明补充：同机可直接一键启动（首次自动生成令牌）；仅当打印机接在另一台电脑时才需要手工填写 `agent.json` 令牌。
+
+#### 验证
+- `cd server && npm test` → **256/256 通过**（新增 8 例）。
+- `cd client && npm run build && npx tsc --noEmit` → 构建成功、类型检查零错误。
+- 真实进程冒烟（临时库、临时端口）：服务端自动启动代理 → 代理 WebSocket 上线、`/api/print/printers` 可见；管理员调用 `POST /api/print/agent/launch` 可重复拉起被结束的代理。
+
+---
+
+## [1.23.0] - 2026-12-02
+### 打印引擎升级（P0-2）：ZPL 增强 + TSPL 矢量直发 + 校准参数接入渲染 + 晚疫病菌库工具栏统一
+延续 P0-1 的硬性红线：**任何品牌、任何入口都不允许让碳带打印机进入卡死状态**。TSPL 直发与 ZPL 走同一套「品牌家族白名单 + 管理员显式确认 + 校准测试签」双端闸门；直发能力扩展不降低任何既有安全约束。
+
+#### 新增 Added
+- **纯矢量编码器 `services/label-raw.js`**：`renderZpl`（`^PW/^LL/^LH/^CI28/^PO/^PQ`，档案可选 `~SD/^MN`）与 `renderTspl`（TSPL2：`SIZE/GAP|BLINE/DIRECTION/DENSITY/CLS/TEXT/BARCODE/QRCODE/DMATRIX/PDF417/PRINT`），与数据库完全解耦，字节可精确 golden 测试。
+- **整张旋转 90/180/270 的宽度无关方案**：90° = 布局旋转（字段方向 R + 锚点按旋转后包围盒换算 + 物理宽高互换），180° = 固件整张翻转（ZPL `^POI` / TSPL `DIRECTION 0`），270° = 两者组合；翻转时 offset 预镜像，物理位移仍为 +offset。ZPL 组合已用 Labelary 逐像素比对（diff 0，含 offset 用例）。
+- **`transport=tspl` 全链路**：服务端渲染/入队/闸门与 ZPL 同构；代理注册 `transports` 同时上报 `zpl` 与 `tspl`（共用 `agent.json` 的 `zplPrinters` 白名单），发送前仍 fail-closed 复核。
+- **校准档案 → 渲染参数**：dpi / sensor（gap/blackmark/continuous）/ darkness / offsetX / offsetY / rotation 全部进入 ZPL 与 TSPL 字节；校准测试签复用同一布局规则（`layoutFor`），新增 TSPL 测试签，文本行显示 `ROT: n`、`OFF: dx,dy dot` 作为配置的实物证明。
+- **前端**：「打印设备」页协议下拉新增「TSPL 直发」（仅 TSC 系且有网络直发地址的机器可选）、测试签按钮同时覆盖 TSPL；打印中心新增 TSPL 方式卡片（代理未配置时禁用并给白话说明）。
+- **测试**：`label-raw.test.js` 12 例（ZPL/TSPL 精确字节、旋转三档、offset 预镜像、码制、字符串清洗、元素兜底）；`print-devices.test.js` 新增 TSPL 端到端 1 例（未确认拒绝 → 确认 → 真字节下发 → 校准签 → 跨家族拒绝）；`printer-safety.test.js` 新增校准签旋转/偏移 2 例。
+
+#### 变更 Changed
+- **晚疫病菌库工具栏统一**：视图切换从页面内联样式改为设计系统分段控件 `.seg`（与 `.tabs` 同一套轨道/内嵌胶囊/选中阴影语言）；新增 `.input-sm/.select-sm` 紧凑控件；工具栏所有控件（视图切换、搜索、地区/状态下拉、预警筛选、扫码、导出、补引清单、导入、+ 新菌株）统一到 30px 高度档，移动端仍抬升到 42px 触控目标。此前同一行混用 30px 与 37px 两档、视图切换与页签是两套视觉。
+- 校准测试签移除 `PROTOCOL OK` 文本行（由 `ROT: n` 行替代，信息量更大）。
+
+#### 修复 Fixed
+- `print.js` 的 `buildDispatchMsg` 引用了未定义变量 `templateId`（应为 `job.template_id`），异常被下发函数的 try/catch 吞掉，任务入队成功但**静默不下发**（`delivered=false`）；由新增直发测试暴露并修复。
+
+#### 待实机核对（不阻塞）
+- `^BQ` 的方位参数 Labelary 未实现，旋转下的 QR 位置以实物为准；`^BX` 参数（h=方点尺寸、s=200 即 ECC200）依 Zebra 文档；PDF417 用 `^B7`。
+- TSPL `DIRECTION 0/1` 的 180° 语义、顺时针 90° 用 rot=270 与锚点公式按 TSPL2 手册实现，需在 TSC 实机用校准测试签对照。
+
+#### 验证
+- `cd server && npm test` → **248/248 通过**（新增 14 例）。
+- `cd print-agent && npm test` → 3/3 通过。
+- `cd client && npm run build && npx tsc --noEmit` → 构建成功、类型检查零错误。
+- 临时库 + Vite 真实渲染实测晚疫病菌库工具栏：`.seg`/搜索/下拉/全部按钮同一行、高度实测 29–30px（修复前 30 与 36–37 混排）；截图见交付说明。
+
+---
+
+## [1.22.0] - 2026-12-02
+### 打印安全地基：设备协议档案 + 双端 fail-closed 闸门 + 校准测试签（P0-1）
+硬性红线：**任何品牌、任何入口都不允许让碳带打印机进入卡死状态**。原始指令（ZPL/TSPL）改为默认拒绝，只有「品牌匹配 + 管理员显式确认 + 打过实物校准签」的打印机才允许直发；系统驱动与 BarTender 通道完全不受影响，业务永远有安全出路。
+
+#### 新增 Added
+- **`print_printer` 设备档案表**（主键 `agent_id + printer_name`）：品牌/家族、协议、确认人/时间、`verified_at`、介质类型、DPI、浓度、偏移、旋转。
+- **品牌识别 `detectPrinterBrand()`**：贝迪（Brady）自有指令优先识别并永久禁止直发；斑马/霍尼韦尔→ZPL；TSC/佳博/芯烨/博思得等→TSPL；办公与虚拟打印机→仅系统驱动；未识别品牌→仅系统驱动。
+- **服务端双闸门**：入队前 `validateRawTransport()`（档案存在、已确认、协议一致、品牌允许、有网络地址），渲染后 `validateRawPayload()`（`^XA`/`^XZ` 配对且以 `^XZ` 结尾、TSPL 末行必须 `PRINT` 且含 `SIZE`、禁 NUL、≤2MB）。
+- **代理端二次闸门（fail-closed）**：只认当前连接下发的协议档案（断线即清空）；发送前再次 `checkRawSendAllowed()` + `validateRawPayload()`；直发地址只取 `agent.json` 的 `zplPrinters`，不再回退环境变量。
+- **「打印 → 打印设备」页**：按代理分组列出打印机，逐台确认协议与校准参数（每项带中文白话说明），支持「打印校准测试签」；测试签由代理回执 `completed` 后自动标记「已验证」。
+- **校准测试签生成器**：安全 ASCII、显式 `^PW/^LL/^CI28/~SD/^MN`、可见边框与二维码；打印机名/介质名清洗 `^` `~` 控制符，防止字段注入破坏帧结构。
+- **代理注册上报 `rawTargets`**；服务端将发现的打印机落档，并**先下发协议档案再补发积压任务**。
+- 测试：`printer-safety.test.js`（6 例）、`print-devices.test.js`（3 例，含真 ZPL 下发、品牌篡改后再次拦截、测试签→verified）、`print-agent/test/safety.test.cjs`（3 例）。
+
+#### 变更 Changed
+- ZPL 直发必须明确选择打印机（不允许留空默认选机）；协议未确认、协议不一致、品牌不符、无网络地址均返回可执行的中文拒绝理由。
+- 打印机品牌家族发生变化（换机/换驱动/手工改档）时自动降级为「未确认」，必须重新确认并重打测试签。
+- 打印中心 ZPL 卡片补充「需先在打印设备确认协议」的说明与选机提示。
+
+#### 待办 TODO（不在本版本）
+- P0-2：ZPL 增强（`^PW/^CI28/^LH/~SD/^MN/^PQ` + 校准 offset 接入渲染）、TSPL 矢量编码器与 `transport=tspl`（同一闸门）、ZPL/TSPL golden tests。
+- P1：C# sidecar（USB RAW）、ZPL `^GFA` 位图、打印机状态（缺纸/卡纸/开盖）。
+- P2：GDI 物理 DPI 直打、A4 拼版、清空 Windows 后台队列。
+
+#### 验证
+- `cd server && npm test` → 234/234 通过（新增 9 例）。
+- `cd print-agent && npm test` → 3/3 通过。
+- `cd client && npm run build && npx tsc --noEmit` → 构建成功、类型检查零错误。
+- 临时库真实进程冒烟：`/api/health` 200、`/api/print/devices` 返回空清单、未建档确认返回 404 中文理由、SPA 根路径 200。
+
+---
+
 ## [1.21.2] - 2026-12-02
 ### 稳定性加固：冻存部分放入/巡检冻结名单/FTA 同孔唯一/附件异地镜像/TLS IP 续签/打印与 SQLite 韧性（patch `cccap-plb-v1.21.2-stability.patch`）
 用户提供的 `cccap-plb-v1.21.2-stability.patch`（Antigravity 生成，纯代码补丁，21 文件 +937/−211）已应用入库；版本号与 CHANGELOG 按 patch 命名补记为 1.21.2。对应生产整改清单（`docs/plans/2026-12-02-production-remediation.md`）的 P1-02/03/04/05/06/07/08 与 P2-01/02 既有缺陷修复。

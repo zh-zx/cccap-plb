@@ -84,3 +84,6 @@
 - 2026-12-02 00:00 | 28e5b9e | feat(ops): 验证备份+异地镜像、深度健康探针、398d SAN TLS、watchdog（all-in-one patch 3/3）
 - 2026-12-02 08:52 | c24a4f4 | v1.21.0: 融合 all-in-one patch（security P0 / domain+ui Batch 2 / ops Batch 3）
 - 2026-12-02 09:47 | 56dffc9 | chore: CHANGELOG.log 流水（v1.21.0 提交后自动追加）
+- 2026-12-02 14:37 | 036543a | v1.21.1: 版本号三处补记与 CHANGELOG 条目（lifecycle/resourcing patch c12a18e）
+- 2026-12-02 14:39 | 2555d35 | docs: 生产整改清单 2026-12-02（P0/P1/P2、拍板事项 D1-D7、外部审阅复核）
+- 2026-12-02 15:38 | ce3ef77 | fix(stability): partial box placement, frozen inspection batch, FTA well uniqueness, uploads mirror, TLS IP renewal, SQLite/WS/print resilience (v1.21.2)

@@ -119,28 +119,6 @@ export async function renderHtml(template, items) {
   return { labelsHtml };
 }
 
-// 渲染为 ZPL（走打印机原生条码指令，无需图像，故保持同步）
-export function renderZpl(template, items) {
-  const t = typeof template === 'string' ? JSON.parse(template) : template;
-  const els = parseElements(t.elements_json);
-  const dpi = num(t.dpi, 203, 72, 1200), dpmm = dpi / 25.4;
-  const d = (mm) => Math.round(mm * dpmm);
-  const out = items.map(item => {
-    const parts = [`^XA`, `^LL${d(num(t.height, 30, 5, 300))}`];
-    for (const e of els) {
-      const x = d(num(e.x, 0, 0, 300)), y = d(num(e.y, 0, 0, 300));
-      if (e.type === 'barcode') {
-        const val = zplClean(fieldOf(item, e.bind || 'code'));
-        const sym = e.symbology || 'code128';
-        if (sym === 'qr') parts.push(`^FO${x},${y}^BQN,2,5^FDLA,${val}^FS`);
-        else if (sym === 'datamatrix') parts.push(`^FO${x},${y}^BXN,5,200^FD${val}^FS`);
-        else parts.push(`^FO${x},${y}^BY2^BC${d(num(e.h, 8, 1, 200))},Y,N,N^FD${val}^FS`);
-      } else {
-        const fs = Math.max(18, d(num(e.fontSize, 9, 4, 72) * 0.35));
-        parts.push(`^FO${x},${y}^A0N,${fs},${fs}^FD${zplClean(textOf(item, e))}^FS`);
-      }
-    }
-    parts.push(`^XZ`); return parts.join('\n');
-  }).join('\n');
-  return { zpl: out };
-}
+// 矢量指令编码已移至 label-raw.js（无 DB 依赖，便于按字节做 golden test）。
+// 这里仅做 re-export，保留既有调用方式：renderZpl(template, items[, options])。
+export { renderZpl, renderTspl } from './label-raw.js';

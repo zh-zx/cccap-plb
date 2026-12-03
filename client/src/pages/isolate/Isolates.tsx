@@ -188,25 +188,23 @@ export default function Isolates() {
   return (
     <div>
       <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:'var(--sp-4)'}}>
-        <div style={{display:'inline-flex',border:'1px solid var(--border)',borderRadius:'var(--radius-pill)',overflow:'hidden',background:'var(--surface)'}}>
-          {VIEWS.map(([v,label])=>{
-            const on=view===v;
-            return <button key={v} onClick={()=>setView(v)} title={v==='card'?'卡片画廊（最多显示 200 条）':'列表表格'}
-              style={{font:'inherit',fontSize:'var(--fs-sm)',cursor:'pointer',padding:'5px 14px',border:'none',background:on?'var(--accent)':'transparent',color:on?'var(--accent-contrast)':'var(--text-dim)'}}>{label}</button>;
-          })}
+        <div className="seg" role="group" aria-label="视图切换">
+          {VIEWS.map(([v,label])=>(
+            <button key={v} type="button" className={view===v?'on':''} onClick={()=>setView(v)} title={v==='card'?'卡片画廊（最多显示 200 条）':'列表表格'}>{label}</button>
+          ))}
         </div>
-        <input className="input" style={{width:200}} placeholder="搜索 菌株号/地区/来源院所" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
-        <select className="select" style={{width:120}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">地区 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-        <select className="select" style={{width:120}} value={statusFilter} onChange={e=>{setPage(1);setStatusFilter(e.target.value);}}><option value="">状态 全部</option>{ISO_STATUSES.map(s=><option key={s} value={s}>{s}</option>)}</select>
+        <input className="input input-sm" style={{width:200}} placeholder="搜索 菌株号/地区/来源院所" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
+        <select className="select select-sm" style={{width:120}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">地区 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+        <select className="select select-sm" style={{width:120}} value={statusFilter} onChange={e=>{setPage(1);setStatusFilter(e.target.value);}}><option value="">状态 全部</option>{ISO_STATUSES.map(s=><option key={s} value={s}>{s}</option>)}</select>
         <button className={`btn btn-sm ${attentionOnly?'btn-primary':'btn-ghost'}`} title="筛选状态不良、存在未解决异常、传代未成功或失活/丢失待补引的菌株"
           onClick={()=>{setPage(1);setAttentionOnly(v=>!v);}}>{attentionOnly?'✓ 仅看预警/待补引':'仅看预警/待补引'}</button>
-        <button className="btn btn-ghost" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
+        <button className="btn btn-ghost btn-sm" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
         <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配菌株（Excel）" onClick={exportXlsx}><Download size={16}/>导出</button>
         <button className="btn btn-ghost btn-sm" title="导出失活/丢失待补引与状态不良预警清单（按来源院所排序，方便联系原保存单位）" onClick={exportResourcing}><Download size={16}/>补引清单</button>
         <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入菌株（按菌株号新增/更新）" onClick={openImport}><Upload size={16}/>导入</button>
         {selected.size>0 && <button className="btn btn-primary btn-sm" title="批量修改所选菌株字段" onClick={openBatch}>批量编辑({selected.size})</button>}
         {view==='card' && <span className="muted" style={{fontSize:'var(--fs-sm)'}}>共 {total} 条{cardRows.length<total?` · 显示前 ${cardRows.length} 条`:''}</span>}
-        <button className="btn btn-primary" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
+        <button className="btn btn-primary btn-sm" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
       </div>
       {view==='list' && <>
       <div className="card" style={{overflow:'auto'}}>

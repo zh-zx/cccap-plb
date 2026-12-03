@@ -181,6 +181,20 @@ export function runMigrations() {
     ['agent_id', 'TEXT'], ['transport', "TEXT DEFAULT 'driver'"], ['render_kind', "TEXT DEFAULT 'html'"], ['dispatched', 'INTEGER DEFAULT 0'],
     ['kind', "TEXT DEFAULT 'culture'"], ['data_json', "TEXT DEFAULT '[]'"], ['bt_name', 'TEXT'], ['dispatched_at', 'TEXT'],
   ]) { try { db.exec(`ALTER TABLE print_job ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ } }
+  // 打印设备协议档案（v1.22 安全地基）：每台代理上报的打印机一行，记录品牌识别与管理员确认的直发协议。
+  // 安全规则：confirmed_at 为空 = 禁止直发原始指令；verified_at = 校准测试签已成功出纸。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS print_printer (
+      agent_id TEXT NOT NULL, printer_name TEXT NOT NULL,
+      display_name TEXT, description TEXT, raw_target TEXT,
+      brand TEXT DEFAULT 'unknown', brand_label TEXT, family TEXT DEFAULT 'unknown',
+      protocol TEXT DEFAULT 'driver', confirmed_at TEXT, confirmed_by TEXT, verified_at TEXT,
+      sensor TEXT DEFAULT 'gap', gap_mm REAL DEFAULT 2, offset_x_mm REAL DEFAULT 0, offset_y_mm REAL DEFAULT 0,
+      rotation INTEGER DEFAULT 0, dpi INTEGER DEFAULT 203, darkness INTEGER DEFAULT 10,
+      created_at TEXT DEFAULT (datetime('now')), updated_at TEXT,
+      PRIMARY KEY (agent_id, printer_name)
+    );
+  `);
   // F1 编号引擎：计数器表 + 导入档案表（fta_import 本步只建表，F2/F4 使用）
   db.exec(`
     CREATE TABLE IF NOT EXISTS fta_no_counter (

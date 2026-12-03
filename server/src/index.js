@@ -17,6 +17,7 @@ import { runMigrations } from './db/schema.js';
 import { getSetting, getSettingBool, getSettingInt } from './db/settings.js';
 import { postDueReminders } from './services/reminders.js';
 import { applyPendingRestore } from './services/restore.js';
+import { launchLocalAgent, ensureAgentToken } from './services/print-agent-launcher.js';
 import authRoutes from './routes/auth.js';
 import healthRoutes from './routes/health.js';
 import dictRoutes from './routes/dict.js';
@@ -25,6 +26,7 @@ import dbadminRoutes from './routes/dbadmin.js';
 import uploadRoutes from './routes/uploads.js';
 import excelRoutes from './routes/excel.js';
 import printRoutes, { registerPrintAgentWs } from './routes/print.js';
+import printDeviceRoutes from './routes/print-devices.js';
 import ftaRoutes from './routes/fta.js';
 import locationsRoutes from './routes/locations.js';
 import isolatesRoutes from './routes/isolates.js';
@@ -90,6 +92,23 @@ function startDueReminders() {
   return t;
 }
 
+// 打印代理随系统启动（同一台电脑部署时）：启动系统.bat 会设置 PLB_AUTOSTART_AGENT=1。
+// 代理以托盘常驻方式运行；若已有一个实例在跑，Electron 单实例锁会静默复用它，不会开两个。
+function maybeAutoStartPrintAgent() {
+  if (process.env.PLB_AUTOSTART_AGENT !== '1') return;
+  try {
+    const generated = !getSetting('print.agent_token', '');
+    const token = ensureAgentToken();
+    const proto = USE_HTTPS ? 'https' : 'http';
+    const r = launchLocalAgent({ serverUrl: `${proto}://localhost:${PORT}`, token });
+    if (generated) console.log('[print-agent] 首次运行：已自动生成打印代理令牌（print.agent_token）');
+    if (r.launched) console.log(`[print-agent] 已随系统启动本机打印代理（pid ${r.pid ?? '?'}，托盘常驻）`);
+    else console.warn(`[print-agent] 未自动启动：${r.reason}`);
+  } catch (e) {
+    console.error('[print-agent] 自动启动失败：', e.message);
+  }
+}
+
 function redactUrl(url) {
   return String(url || '').replace(/([?&]token)=[^&]*/gi, '$1=***');
 }
@@ -131,6 +150,7 @@ export async function buildApp() {
   await fastify.register(uploadRoutes);
   await fastify.register(excelRoutes);
   await fastify.register(printRoutes);
+  await fastify.register(printDeviceRoutes);
   await fastify.register(ftaRoutes);
   await fastify.register(locationsRoutes);
   await fastify.register(isolatesRoutes);
@@ -201,6 +221,7 @@ async function main() {
   await app.listen({ port: PORT, host: '0.0.0.0' });
   const proto = USE_HTTPS ? 'https' : 'http';
   console.log(`CCCAP-PLB server: ${proto}://localhost:${PORT}  (LAN: ${proto}://${lanIp()}:${PORT})`);
+  maybeAutoStartPrintAgent();
 
   // 优雅退出：先停 HTTP/WS 与定时任务，再执行 WAL checkpoint 并关闭 SQLite，避免数据滞留 -wal；
   // 附 5 秒超时兜底，防止异常长连接阻断 Windows 重启或看门狗拉起。

@@ -28,8 +28,9 @@ if not exist "server\node_modules" (
 )
 
 REM 3) 最小化窗口启动服务器：HTTPS + 8443（加引号防路径含空格，env 无尾随空格，异常退出暂停显示报错）
+REM    PLB_AUTOSTART_AGENT=1：同一台电脑部署时，服务端启动后自动拉起打印代理（托盘常驻）。
 echo [CCCAP-PLB] 启动服务器（https://localhost:8443）...
-start "CCCAP-PLB Server" /min cmd /c "cd /d ""%~dp0server"" && set ""PLB_HTTPS=1"" && set ""PLB_PORT=8443"" && node src/index.js || pause"
+start "CCCAP-PLB Server" /min cmd /c "cd /d ""%~dp0server"" && set ""PLB_HTTPS=1"" && set ""PLB_PORT=8443"" && set ""PLB_AUTOSTART_AGENT=1"" && node src/index.js || pause"
 
 REM 4) 稍候片刻，自动打开浏览器
 timeout /t 5 >nul
