@@ -89,6 +89,7 @@ docs/plans/          phase0–phase5 + phaseN 实施计划
 
 ## 设计硬标准（§17/§18/§19）
 
+- **全站一致性和功能保护**：每次修改页面、组件、主题、动效或新增入口，都先查 [统一界面、动效与性能规约](docs/specs/2026-12-03-ui-motion-performance-standard.md)。保留既有功能、权限、设备通道和离线能力；公共样式改动须回归受影响的角色及设备。视觉提案与性能目标按用户批准的批次实施。
 - **Awwwards 级**「编辑 × 精密仪器」设计系统，不是通用后台模板。每块 UI 完成后走「截图自检 → 挑刺 → 迭代」回路。
 - **颜色只能来自令牌**：`client/src/styles/theme.css` 的 CSS 变量（`--ink/--paper/--accent/--accent-2/--ok/--warn/--danger/--info`、`ash-0..900`）。**禁止硬编码颜色**，新样式一律引用变量。
 - 基调：暖纸底 + 深墨 + 苔绿 accent（moss）+ acid 高亮；默认 accent 苔绿，另有 ocean/amber/plum/graphite 预设 + 管理员自定义主色；亮/暗双模（`data-theme` / `data-accent`）。
