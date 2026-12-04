@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { CalendarClock, Inbox, ClipboardList, SlidersHorizontal, ArrowUp, ArrowDown, ShieldAlert, Download } from 'lucide-react';
 import { api, downloadFile } from '../api';
 import { PageHeader, StatCard, EmptyState, SectionCard, Modal, toast } from '../components/ui';
@@ -122,12 +123,16 @@ export default function Dashboard({ user }: { user?: any }) {
   const section = (id: string) => {
     switch (id) {
       case 'due': return (
-        <SectionCard key={id} eyebrow="保藏" title="到期 / 传代提醒" actions={<a className="btn btn-ghost btn-sm" href="#/isolate">查看全部 →</a>}>
-          {top.length === 0 ? <EmptyState icon={<CalendarClock size={20} />} title="暂无到期菌株" hint="没有逾期或 30 天内临期的菌株" /> : (
+        <SectionCard key={id} eyebrow="保藏" title="到期 / 传代提醒" bleed actions={<a className="btn btn-ghost btn-sm" href="#/isolate">查看全部 →</a>}>
+          {top.length === 0 ? (
+            <div style={{ padding: 'var(--sp-5)' }}>
+              <EmptyState icon={<CalendarClock size={20} />} title="暂无到期菌株" hint="没有逾期或 30 天内临期的菌株" />
+            </div>
+          ) : (
             <div>
               {top.map(r => (
-                <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--border)' }}>
-                  <div>
+                <div key={r.id} className="list-row">
+                  <div style={{ flex: 1, minWidth: 0 }}>
                     <div className="mono" style={{ fontWeight: 600 }}>{r.isolate_no}</div>
                     <div className="muted num" style={{ fontSize: 'var(--fs-sm)', marginTop: 2 }}>到期 {r.due_date || '—'}</div>
                   </div>
@@ -152,7 +157,7 @@ export default function Dashboard({ user }: { user?: any }) {
         const topOrgs = (risk?.by_source_org || []).slice(0, 3);
         return (
           <SectionCard key={id} eyebrow="质控" title="保藏风险与菌株状态" actions={
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div className="badge-group">
               {(poorN > 0 || resN > 0) && (
                 <button className="btn btn-ghost btn-sm" onClick={exportResourcing} title="按来源院所导出失活/丢失待补引与状态不良清单（Excel）">
                   <Download size={14} /> 补引清单
@@ -165,7 +170,7 @@ export default function Dashboard({ user }: { user?: any }) {
               <EmptyState icon={<ShieldAlert size={20} />} title="暂无菌株数据" hint="录入菌株后自动评估健康预警、待补引与双设备冗余" />
             ) : (
               <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <div className="badge-group">
                   <span className={`pill ${resN > 0 ? 'danger' : 'ok'}`}>待补引 {resN}</span>
                   <span className={`pill ${poorN > 0 ? 'warn' : 'ok'}`}>状态差 {poorN}</span>
                   <span className={`pill ${c!.no_tube > 0 ? 'danger' : 'ok'}`}>无管 {c!.no_tube}</span>
@@ -183,8 +188,8 @@ export default function Dashboard({ user }: { user?: any }) {
                 ) : (
                   <div>
                     {examples.map(r => (
-                      <div key={r.id + r.tag} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
-                        <div style={{ minWidth: 0 }}>
+                      <div key={r.id + r.tag} className="list-row">
+                        <div style={{ minWidth: 0, flex: 1 }}>
                           <div className="mono" style={{ fontWeight: 600 }}>{r.isolate_no}</div>
                           <div className="muted" style={{ fontSize: 'var(--fs-xs)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.sub}</div>
                         </div>
@@ -200,7 +205,7 @@ export default function Dashboard({ user }: { user?: any }) {
       }
       case 'quick': return (
         <SectionCard key={id} eyebrow="导航" title="快捷入口">
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <div className="toolbar-row">
             {QUICK.filter(q => !q.adminOnly || user?.role === 'admin').map(q => (
               <a key={q.href} className="btn btn-ghost" href={q.href}>{q.label}</a>
             ))}
@@ -208,15 +213,17 @@ export default function Dashboard({ user }: { user?: any }) {
         </SectionCard>
       );
       case 'msgs': return (
-        <SectionCard key={id} eyebrow="通知" title={<>最新消息 {unread > 0 && <span className="pill danger">{unread} 未读</span>}</>} actions={<a className="btn btn-ghost btn-sm" href="#/messages">进入消息中心 →</a>}>
-          {msgs.length === 0 ? <EmptyState icon={<Inbox size={20} />} title="暂无消息" hint="系统提醒与通知会出现在这里" /> : (
+        <SectionCard key={id} eyebrow="通知" title={<>最新消息 {unread > 0 && <span className="pill danger">{unread} 未读</span>}</>} bleed actions={<a className="btn btn-ghost btn-sm" href="#/messages">进入消息中心 →</a>}>
+          {msgs.length === 0 ? (
+            <div style={{ padding: 'var(--sp-5)' }}>
+              <EmptyState icon={<Inbox size={20} />} title="暂无消息" hint="系统提醒与通知会出现在这里" />
+            </div>
+          ) : (
             <div>
               {msgs.map(m => (
-                <a key={m.id} href="#/messages" style={{ display: 'block', padding: '9px 0', borderBottom: '1px solid var(--border)', color: 'inherit', textDecoration: 'none' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-                    <span style={{ fontWeight: m.read_flag ? 400 : 600 }}>{m.title}</span>
-                    <span className="muted num" style={{ fontSize: 'var(--fs-sm)', flex: '0 0 auto' }}>{fmtTime(m.created_at)}</span>
-                  </div>
+                <a key={m.id} href="#/messages" className="list-row" style={{ color: 'inherit', textDecoration: 'none' }}>
+                  <span style={{ fontWeight: m.read_flag ? 400 : 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.title}</span>
+                  <span className="muted num" style={{ fontSize: 'var(--fs-sm)', flex: '0 0 auto' }}>{fmtTime(m.created_at)}</span>
                 </a>
               ))}
             </div>
@@ -224,12 +231,16 @@ export default function Dashboard({ user }: { user?: any }) {
         </SectionCard>
       );
       case 'recent': return (
-        <SectionCard key={id} eyebrow="作业" title="最近操作记录" actions={<a className="btn btn-ghost btn-sm" href="#/oplog">全部记录 →</a>}>
-          {recent.length === 0 ? <EmptyState icon={<ClipboardList size={20} />} title="暂无操作记录" hint="批量录入提交后，最近几条会显示在这里" /> : (
+        <SectionCard key={id} eyebrow="作业" title="最近操作记录" bleed actions={<a className="btn btn-ghost btn-sm" href="#/oplog">全部记录 →</a>}>
+          {recent.length === 0 ? (
+            <div style={{ padding: 'var(--sp-5)' }}>
+              <EmptyState icon={<ClipboardList size={20} />} title="暂无操作记录" hint="批量录入提交后，最近几条会显示在这里" />
+            </div>
+          ) : (
             <div>
               {recent.map(r => (
-                <div key={r.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--border)' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <div key={r.id} className="list-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flex: 1, minWidth: 0 }}>
                     <span style={{ fontWeight: 600 }}>{dictLabel(opTypes, r.op_type)}</span>
                     <span className="muted num" style={{ fontSize: 'var(--fs-sm)' }}>{r.op_date}</span>
                     {r.operator && <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{r.operator}</span>}
@@ -256,11 +267,11 @@ export default function Dashboard({ user }: { user?: any }) {
       />
 
       {visible.includes('stats') && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: 'var(--sp-4)' }}>
-          <StatCard label="FTA 样品" value={val(sum?.samples_total)} hint="全部样品" />
-          <StatCard label="菌株" value={val(sum?.isolates_total)} hint="在册菌株" />
-          <StatCard label="逾期传代" value={val(sum?.due_overdue)} hint="已超保存周期" tone="danger" />
-          <StatCard label="临期" value={val(sum?.due_soon)} hint="30 天内到期" tone="warn" />
+        <div className="kpi-grid">
+          <div className="reveal" style={{ '--i': 0 } as CSSProperties}><StatCard label="FTA 样品" value={val(sum?.samples_total)} hint="全部样品" /></div>
+          <div className="reveal" style={{ '--i': 1 } as CSSProperties}><StatCard label="菌株" value={val(sum?.isolates_total)} hint="在册菌株" /></div>
+          <div className="reveal" style={{ '--i': 2 } as CSSProperties}><StatCard label="逾期传代" value={val(sum?.due_overdue)} hint="已超保存周期" tone="danger" /></div>
+          <div className="reveal" style={{ '--i': 3 } as CSSProperties}><StatCard label="临期" value={val(sum?.due_soon)} hint="30 天内到期" tone="warn" /></div>
         </div>
       )}
 
@@ -280,7 +291,7 @@ export default function Dashboard({ user }: { user?: any }) {
             if (!meta) return null;
             const on = !hidden.includes(id);
             return (
-              <div key={id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '9px 0', borderBottom: '1px solid var(--border)' }}>
+              <div key={id} className="list-row">
                 <span className="muted" style={{ display: 'inline-flex', gap: 4 }}>
                   <button type="button" className="btn btn-ghost btn-sm" aria-label={`上移 ${meta.label}`} title="上移"
                     disabled={i === 0} onClick={() => move(id, -1)} style={{ padding: '2px 6px' }}><ArrowUp size={14} /></button>

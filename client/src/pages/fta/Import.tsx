@@ -58,7 +58,7 @@ export default function Import() {
       {rows.length > 0 && !res && (
         <div className="card card-pad" style={{ marginBottom: 'var(--sp-4)' }}>
           <div className="label" style={{ marginBottom: 12 }}>② 列映射</div>
-          <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
+          <div className="toolbar-row">
             <ColSelect label="样品编号列（必填）" value={map.key} headers={headers} onChange={v => setMap((m: any) => ({ ...m, key: v }))} />
             <ColSelect label="基因型列（多值用逗号/分号）" value={map.genotype} headers={headers} onChange={v => setMap((m: any) => ({ ...m, genotype: v }))} />
             <ColSelect label="测序日期列（可空）" value={map.date} headers={headers} onChange={v => setMap((m: any) => ({ ...m, date: v }))} />
@@ -73,7 +73,7 @@ export default function Import() {
         <div className="card card-pad" style={{ marginBottom: 'var(--sp-4)' }}>
           <div className="label" style={{ marginBottom: 12 }}>③ 导入结果</div>
           {res.error ? <div className="pill danger">{res.error}</div> : (
-            <div style={{ display: 'flex', gap: 24 }} className="num">
+            <div style={{ display: 'flex', gap: 'var(--sp-5)' }} className="num">
               <span>更新 <b>{res.updated}</b></span>
               <span>跳过(无此样品) <b>{res.skipped}</b></span>
               <span>错误 <b>{res.errors?.length ?? 0}</b></span>

@@ -152,7 +152,7 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
   return (
     <div>
       <SubHeader title={text.title} hint={text.hint} actions={
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="badge-group">
           {/* v1.20.14 需求 3：3D 视图按角色分流——管理员/编辑进管理侧 #/isolate/3d（管理界面内渲染，
               返回按钮回本 tab）；操作员仍走操作员页 #/operator/storage（其返回按钮回储存位置 tab） */}
           {domain === 'isolate' && <a className="btn btn-ghost btn-sm" href={isOperator ? '#/operator/storage' : '#/isolate/3d'}><Boxes size={16} />3D 存储视图</a>}
@@ -167,7 +167,7 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
           {canWrite && kinds && <button className="btn btn-primary btn-sm" onClick={openAdd}><Plus size={16} />新建{newLabel}</button>}
         </div>} />
 
-      <div className="muted" style={{ marginBottom: 'var(--sp-4)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <div className="muted toolbar-row" style={{ marginBottom: 'var(--sp-4)' }}>
         <span>{trail.length ? trail.map(t => t.name).join(' / ') : '根目录 · 设备'}</span>
         {isBox && data?.node?.code && <span className="pill mono">编码 {data.node.code}</span>}
       </div>

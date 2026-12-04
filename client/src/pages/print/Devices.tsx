@@ -94,9 +94,9 @@ export default function Devices() {
   const hasBrady = devices.some(d => d.family === 'brady');
 
   return (
-    <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
-      <div className="card card-pad" style={{ display: 'grid', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+    <div className="stack-lg">
+      <div className="card card-pad stack-sm">
+        <div className="toolbar-row">
           <ShieldCheck size={16} style={{ color: 'var(--ok)' }} />
           <span style={{ fontSize: 'var(--fs-sm)' }}>
             默认全部走「系统驱动」，任何品牌都安全；直发只允许<b>斑马系（ZPL）</b>与 <b>TSC 系（TSPL）</b>，且必须确认协议并打出校准测试签后才启用。
@@ -163,7 +163,7 @@ export default function Devices() {
                       >
                         <td><span className="dev-chevron"><ChevronRight size={15} /></span></td>
                         <td>
-                          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <div className="toolbar-row">
                             <Printer size={15} style={{ color: 'var(--text-mute)' }} />
                             <span className="mono" style={{ fontWeight: 600 }}>{d.printerName}</span>
                             {d.displayName && d.displayName !== d.printerName && <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>{d.displayName}</span>}
@@ -176,7 +176,7 @@ export default function Devices() {
                           {d.protocol === 'zpl' ? 'ZPL 直发' : d.protocol === 'tspl' ? 'TSPL 直发' : '系统驱动'}
                         </td>
                         <td>
-                          <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                          <div className="badge-group" style={{ gap: 4 }}>
                             <span className={`pill ${online ? 'ok' : 'warn'}`}>{online ? '在线' : '离线'}</span>
                             {isRaw(d) && (d.confirmed
                               ? <span className="pill ok" title={`确认人：${d.confirmedBy || '—'} ${d.confirmedAt || ''}`}>协议已确认</span>
@@ -192,7 +192,7 @@ export default function Devices() {
                           <td colSpan={5}>
                             <div className="dev-cfg" onClick={e => e.stopPropagation()}>
                               <div className="dev-fields">
-                                <label style={{ display: 'grid', gap: 4, fontSize: 'var(--fs-sm)' }}>
+                                <label className="field" style={{ fontSize: 'var(--fs-sm)' }}>
                                   出纸协议
                                   <select className="select select-sm" value={f.protocol} disabled={disabled}
                                     onChange={e => patch(k, { protocol: e.target.value })}
@@ -206,7 +206,7 @@ export default function Devices() {
                                     </option>
                                   </select>
                                 </label>
-                                <label style={{ display: 'grid', gap: 4, fontSize: 'var(--fs-sm)' }}>
+                                <label className="field" style={{ fontSize: 'var(--fs-sm)' }}>
                                   介质类型
                                   <select className="select select-sm" value={f.sensor} disabled={disabled} onChange={e => patch(k, { sensor: e.target.value })}
                                     title="标签纸背面有黑条的选「黑标」；连续纸（无间隙）选「连续纸」；普通间隙标签纸保持「间隙纸」">
@@ -215,7 +215,7 @@ export default function Devices() {
                                     <option value="continuous">连续纸（无间隙）</option>
                                   </select>
                                 </label>
-                                <label style={{ display: 'grid', gap: 4, fontSize: 'var(--fs-sm)' }}>
+                                <label className="field" style={{ fontSize: 'var(--fs-sm)' }}>
                                   分辨率 DPI
                                   <select className="select select-sm" value={f.dpi} disabled={disabled} onChange={e => patch(k, { dpi: Number(e.target.value) })}
                                     title="必须与打印机硬件一致（标签机铭牌上有：203/300/600dpi）。填错会导致标签内容按错误比例缩放">
@@ -224,25 +224,25 @@ export default function Devices() {
                                     <option value={600}>600 dpi</option>
                                   </select>
                                 </label>
-                                <label style={{ display: 'grid', gap: 4, fontSize: 'var(--fs-sm)' }}>
+                                <label className="field" style={{ fontSize: 'var(--fs-sm)' }}>
                                   打印浓度
                                   <input className="input input-sm" type="number" min={0} max={30} value={f.darkness} disabled={disabled}
                                     onChange={e => patch(k, { darkness: Number(e.target.value) })}
                                     title="0–30。颜色太淡调大，碳带粘连/糊字调小；测试签上会印出当前值" />
                                 </label>
-                                <label style={{ display: 'grid', gap: 4, fontSize: 'var(--fs-sm)' }}>
+                                <label className="field" style={{ fontSize: 'var(--fs-sm)' }}>
                                   水平偏移 mm
                                   <input className="input input-sm" type="number" min={-10} max={10} step={0.5} value={f.offsetX} disabled={disabled}
                                     onChange={e => patch(k, { offsetX: Number(e.target.value) })}
                                     title="内容整体左右移动。打印偏左就填正数，偏右填负数；范围 -10～10mm" />
                                 </label>
-                                <label style={{ display: 'grid', gap: 4, fontSize: 'var(--fs-sm)' }}>
+                                <label className="field" style={{ fontSize: 'var(--fs-sm)' }}>
                                   垂直偏移 mm
                                   <input className="input input-sm" type="number" min={-10} max={10} step={0.5} value={f.offsetY} disabled={disabled}
                                     onChange={e => patch(k, { offsetY: Number(e.target.value) })}
                                     title="内容整体上下移动。打印偏下就填正数，偏上填负数；范围 -10～10mm" />
                                 </label>
-                                <label style={{ display: 'grid', gap: 4, fontSize: 'var(--fs-sm)' }}>
+                                <label className="field" style={{ fontSize: 'var(--fs-sm)' }}>
                                   旋转
                                   <select className="select select-sm" value={f.rotation} disabled={disabled} onChange={e => patch(k, { rotation: Number(e.target.value) })}
                                     title="标签内容整体顺时针旋转。只有方向和你的标签纸不一致时才需要改；转 90°/270° 时整张标签的宽高会互换（以校准测试签的实际效果为准）">

@@ -47,8 +47,8 @@ function safeJson(s: string | null): any {
 /* 单条接入方法卡：标题 + 大白话说明 + 一键复制的代码块 */
 function MethodCard({ title, desc, snippet }: { title: string; desc: string; snippet: string }) {
   return (
-    <div className="card card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+    <div className="card card-pad stack-sm">
+      <div className="toolbar-row" style={{ justifyContent: 'space-between' }}>
         <b style={{ fontSize: 'var(--fs-md)' }}>{title}</b>
         <button className="btn btn-ghost btn-sm" onClick={() => copyText(snippet, `已复制「${title}」`)}>
           <Copy size={14} /> 复制
@@ -145,7 +145,7 @@ export default function AiAccess() {
   const conn = plain ? buildConnect(origin, plain) : null;
 
   return (
-    <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
+    <div className="stack-lg">
       {/* 顶部：说明 + 发一把钥匙 */}
       <SubHeader title="钥匙与接入" hint="这页只管三件事：给谁用 AI、怎么接入、AI 干了啥。术语都藏在背后——你只需发一把「钥匙」（令牌），对方拿它接入，权限就按你选的那一档来，越权的一律被服务端挡下。" actions={
         <button className="btn btn-primary btn-sm" onClick={openIssue}><Plus size={16} /> 发一把钥匙</button>
@@ -192,7 +192,7 @@ export default function AiAccess() {
         <p className="muted" style={{ margin: '0 0 var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
           粘贴一把钥匙，检查它能不能连通、返回什么角色。排查「AI 说连不上」时先用这里自测。
         </p>
-        <div style={{ display: 'flex', gap: 'var(--sp-3)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div className="toolbar-row" style={{ alignItems: 'flex-end' }}>
           <div className="field" style={{ flex: '1 1 320px' }}>
             <span className="label">钥匙（令牌）</span>
             <input className="input mono" value={testTok} onChange={e => setTestTok(e.target.value)} placeholder="plb_…" />
@@ -254,7 +254,7 @@ export default function AiAccess() {
         )}>
 
         {step === 'form' ? (
-          <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
+          <div className="stack-lg">
             <div className="field">
               <span className="label">给谁（姓名 / 备注）</span>
               <input className="input" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} placeholder="如 张老师 / 测序仪工位" />
@@ -287,7 +287,7 @@ export default function AiAccess() {
             </div>
           </div>
         ) : (
-          <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
+          <div className="stack-lg">
             {/* 明文钥匙：仅显示一次 */}
             <div>
               <div className="pill danger" style={{ marginBottom: 'var(--sp-2)' }}>⚠️ 仅显示一次，请立刻保存</div>
@@ -301,7 +301,7 @@ export default function AiAccess() {
             {/* 怎么接入：四种方式，URL / 钥匙已自动填好 */}
             <div>
               <div className="label" style={{ display: 'block', marginBottom: 'var(--sp-3)' }}>怎么接入 · 按「接入方式」四选一（已自动填好地址和钥匙）</div>
-              <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
+              <div className="stack-sm">
                 {conn && <MethodCard title="MCP（网络 / HTTP）" desc="AI 里有「MCP / 连接器」设置就用它（Claude / ChatGPT 等）· 服务端 POST /mcp 已就绪，按下方 url+Bearer 配置即可" snippet={conn.http} />}
                 {conn && <MethodCard title="MCP（本机命令 / stdio）" desc="能在本机跑命令的（Claude Desktop / Cursor）" snippet={conn.stdio} />}
                 {conn && <MethodCard title="REST / OpenAPI" desc="只能调网页接口的（多数国产办公 AI）" snippet={conn.rest} />}

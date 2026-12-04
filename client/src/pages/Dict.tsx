@@ -51,7 +51,7 @@ export default function Dict() {
     <div className="fade-up">
       <PageHeader eyebrow="资源" title="字典管理" subtitle="维护下拉取值（地区 / 省份 / 基因型 / 介质…）。其中「操作类型」「巡检问题」用于管理员增删操作员工作流的下拉选项。增删改仅管理员可用。" />
 
-      <div className="card card-pad" style={{ marginBottom: 'var(--sp-4)', display: 'flex', gap: 'var(--sp-3)', alignItems: 'flex-end', flexWrap: 'wrap' }}>
+      <div className="card card-pad toolbar-row" style={{ marginBottom: 'var(--sp-4)', alignItems: 'flex-end' }}>
         <div className="field" style={{ minWidth: 180 }}>
           <span className="label">分组</span>
           <select className="select" value={group} onChange={e => setGroup(e.target.value)}>
@@ -92,7 +92,7 @@ export default function Dict() {
       <Modal open={!!editing} onClose={() => setEditing(null)} title="编辑字典项"
         footer={<><button className="btn btn-ghost" onClick={() => setEditing(null)}>取消</button><button className="btn btn-primary" onClick={saveEdit}>保存</button></>}>
         {editErr && <div style={{ color: 'var(--danger)', fontSize: 'var(--fs-xs)', marginBottom: 'var(--sp-2)' }}>⚠️ {editErr}</div>}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+        <div className="grid-2" style={{ gap: 'var(--sp-3)' }}>
           <div className="field"><span className="label">代码</span>
             <input className="input" value={editForm.code} onChange={ef('code')} />
             <span className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>下拉里存的标识（如 CN）。⚠️ 改代码会影响已引用它的记录（样品/卡上存的旧代码会跟字典对不上），改名请谨慎；只改中文名/排序是安全的。</span>

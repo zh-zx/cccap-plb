@@ -7,9 +7,16 @@ import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, setCu
 import type { PresetAccent } from '../../theme';
 import { copyText } from './shared';
 
+// 色板色值统一来自 theme.css 的 --pal-* 令牌（禁止 JS 硬编码颜色；
+// 旧版此处是过时的深绿系列 hex，与 v1.27 新色板不一致，已一并修正）
 const ACCENT_HEX: Record<PresetAccent, string> = {
-  moss: '#2F7A3A', ocean: '#1F6F78', amber: '#B5651D', plum: '#6B2E5E', graphite: '#3A3F44',
+  moss: 'var(--pal-moss)', ocean: 'var(--pal-ocean)', amber: 'var(--pal-amber)', plum: 'var(--pal-plum)', graphite: 'var(--pal-graphite)',
 };
+
+// 默认自定义主色 = 苔绿：从令牌读取真实色值（<input type="color"> 只接受 hex）
+function mossHex(): string {
+  return getComputedStyle(document.documentElement).getPropertyValue('--pal-moss').trim();
+}
 
 type BackupRow = { file: string; size: number; mtime: number };
 
@@ -40,8 +47,8 @@ function ThemeRow() {
   const customHex = getCustomAccent();
   const dark = mode === 'dark';
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
-      <div style={{ display: 'flex', gap: 7, alignItems: 'center' }}>
+    <div className="toolbar-row" style={{ gap: 'var(--sp-4)' }}>
+      <div className="badge-group">
         {ACCENTS.map(a => (
           <button key={a.id} title={a.zh} aria-label={a.zh}
             onClick={() => { setAccent(a.id); setA(a.id); }}
@@ -69,7 +76,7 @@ function ThemeRow() {
 
 /* 自定义主色（服务端共享，仅管理员可改；保存后所有人色板出现第 6 档「自定义」） */
 function CustomAccentBlock() {
-  const [hex, setHex] = useState(getCustomAccent() || '#2F7A3A');
+  const [hex, setHex] = useState(getCustomAccent() || mossHex());
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -94,9 +101,9 @@ function CustomAccentBlock() {
     finally { setSaving(false); }
   }
 
-  const safeHex = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : '#2F7A3A';
+  const safeHex = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : mossHex();
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
+    <div className="toolbar-row" style={{ gap: 'var(--sp-4)' }}>
       <input type="color" value={safeHex} onChange={e => setHex(e.target.value)} aria-label="自定义主色"
         style={{ width: 46, height: 30, padding: 2, border: '1px solid var(--border-strong)', borderRadius: 7, background: 'var(--surface)', cursor: 'pointer' }} />
       <span className="mono" style={{ fontSize: 'var(--fs-sm)' }}>{safeHex}</span>
@@ -161,7 +168,7 @@ function MapConfigBlock() {
   }
 
   return (
-    <div style={{ display: 'grid', gap: 'var(--sp-4)', maxWidth: 640 }}>
+    <div className="stack-md" style={{ maxWidth: 640 }}>
       <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
         当前系统仍使用<b>离线世界图</b>；此处仅保存在线底图的服务商 / key / API 地址，待接入后生效。
         <b>key 与 API 地址是两回事</b>：key 是身份凭据，API 地址是瓦片 / 服务端点。
@@ -193,7 +200,7 @@ function MapConfigBlock() {
         <textarea className="input" rows={3} value={extra} onChange={e => setExtra(e.target.value)}
           placeholder="如：免费额度 / 申请进度 / 子域名 {s} 取值等" />
       </div>
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <div className="toolbar-row">
         <button className="btn btn-primary btn-sm" disabled={saving} onClick={save}>
           {saving ? '保存中…' : '保存底图配置'}
         </button>
@@ -266,7 +273,7 @@ function SystemParamsBlock() {
   }
 
   return (
-    <div style={{ display: 'grid', gap: 'var(--sp-4)', maxWidth: 640 }}>
+    <div className="stack-md" style={{ maxWidth: 640 }}>
       <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
         这些参数保存在服务端，对所有人生效。<b>备份与打印令牌实时生效</b>；<b>上传上限需重启服务器</b>后生效。
       </div>
@@ -295,7 +302,7 @@ function SystemParamsBlock() {
         </select>
       </div>
 
-      <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap' }}>
+      <div className="toolbar-row" style={{ gap: 'var(--sp-4)' }}>
         <div className="field" style={{ flex: '1 1 200px' }}>
           <span className="label">自动备份频率</span>
           <div className="input" style={{ display: 'flex', alignItems: 'center', background: 'var(--surface-2)', color: 'var(--text-dim)', fontSize: 'var(--fs-sm)' }}>
@@ -335,7 +342,7 @@ function SystemParamsBlock() {
         </span>
       </div>
 
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <div className="toolbar-row">
         <button className="btn btn-primary btn-sm" disabled={saving} onClick={save}>
           {saving ? '保存中…' : '保存系统参数'}
         </button>
@@ -388,14 +395,14 @@ function RestoreBlock({ onChanged }: { onChanged: () => void }) {
   }
 
   return (
-    <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+    <div className="stack-md">
       <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
         上传一份 <span className="mono">.db</span> 备份并排入恢复。为避免运行中覆盖库文件损坏数据，
         <b>恢复会在服务器下次重启时生效</b>；生效前会先把当前库自动留底到 <span className="mono">backups/pre-restore-*.db</span>。
       </div>
 
       {pending && (
-        <div className="card" style={{ padding: 'var(--sp-3) var(--sp-4)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', borderColor: 'var(--warning, var(--border-strong))' }}>
+        <div className="card toolbar-row" style={{ padding: 'var(--sp-3) var(--sp-4)', justifyContent: 'space-between', borderColor: 'var(--warning, var(--border-strong))' }}>
           <div style={{ display: 'grid', gap: 2 }}>
             <b style={{ fontSize: 'var(--fs-sm)' }}>已有待恢复的备份（重启后生效）</b>
             <span className="muted mono" style={{ fontSize: 'var(--fs-sm)' }}>
@@ -408,7 +415,7 @@ function RestoreBlock({ onChanged }: { onChanged: () => void }) {
         </div>
       )}
 
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      <div className="toolbar-row">
         <input type="file" accept=".db" onChange={e => setFile(e.target.files?.[0] || null)}
           style={{ fontSize: 'var(--fs-sm)' }} />
         <button className="btn btn-primary btn-sm" disabled={uploading || !file} onClick={upload}>
@@ -443,16 +450,16 @@ function AccessBlock() {
     ['本机地址（本机用）', info.localUrl],
   ];
   return (
-    <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
-      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+    <div className="stack-md">
+      <div className="toolbar-row" style={{ justifyContent: 'flex-end' }}>
         <button className="btn btn-ghost btn-sm" onClick={load}><RefreshCw size={14} /> 刷新</button>
       </div>
-      <div style={{ display: 'flex', gap: 'var(--sp-5)', flexWrap: 'wrap', alignItems: 'flex-start' }}>
-        <div style={{ display: 'grid', gap: 'var(--sp-4)', flex: '1 1 320px', minWidth: 240 }}>
+      <div className="toolbar-row" style={{ gap: 'var(--sp-5)', alignItems: 'flex-start' }}>
+        <div className="stack-md" style={{ flex: '1 1 320px', minWidth: 240 }}>
           {rows.map(([label, val]) => (
             <div key={label} style={{ display: 'grid', gap: 6 }}>
               <span className="label">{label}</span>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div className="toolbar-row">
                 <span className="mono" style={{ fontSize: 'var(--fs-lg)' }}>{val}</span>
                 <button className="btn btn-ghost btn-sm" onClick={() => copyText(val, `已复制${label}`)}><Copy size={14} /> 复制</button>
               </div>
@@ -465,7 +472,7 @@ function AccessBlock() {
         {info.qrDataUrl && (
           <div style={{ display: 'grid', gap: 8, justifyItems: 'center' }}>
             <img src={info.qrDataUrl} alt="局域网访问二维码" width={168} height={168}
-              style={{ background: '#fff', padding: 8, borderRadius: 10, border: '1px solid var(--border)' }} />
+              style={{ background: 'var(--qr-surface)', padding: 8, borderRadius: 10, border: '1px solid var(--border)' }} />
             <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>手机扫码访问</span>
           </div>
         )}
@@ -521,7 +528,7 @@ export default function Basic() {
   }
 
   return (
-    <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
+    <div className="stack-lg">
       {/* 服务器地址 */}
       <Section eyebrow="连接" title="服务器地址"
         actions={<button className="btn btn-ghost btn-sm" onClick={() => copyText(origin, '已复制服务器地址')}><Copy size={14} /> 复制</button>}>
@@ -550,7 +557,7 @@ export default function Basic() {
           点「立即备份」把当前数据库完整快照存到服务器 <span className="mono">server/data/backups/</span>；「导出当前数据库」直接下载一份最新快照。列表按时间倒序，可逐份下载。
         </div>
         {mirrorStatus?.mirror_configured && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 'var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
+          <div className="toolbar-row" style={{ marginBottom: 'var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
             <span className={`pill ${mirrorStatus.mirrored ? 'ok' : 'danger'}`}>
               {mirrorStatus.mirrored ? '异地镜像正常' : '异地镜像失败'}
             </span>
@@ -657,8 +664,8 @@ function DataAuditSection() {
         只读扫描数据库中的历史遗留问题（非法日期、越界经纬度、非 ISO-2 国家码、损坏基因型 JSON、同孔位多管冲突、孤立库位、在保无冻存管、样品↔菌株关联不一致），不会修改任何业务数据。
       </div>
       {report && (
-        <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 'var(--fs-sm)' }}>
+        <div className="stack-sm">
+          <div className="toolbar-row" style={{ fontSize: 'var(--fs-sm)' }}>
             <span className={`pill ${report.total_issues === 0 ? 'ok' : 'warn'}`}>
               {report.total_issues === 0 ? '全部正常（0 项）' : `共发现 ${report.total_issues} 项（单项最多展示前 50 条）`}
             </span>

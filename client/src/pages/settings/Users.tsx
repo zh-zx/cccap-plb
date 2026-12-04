@@ -146,8 +146,8 @@ export default function Users() {
           <button className="btn btn-ghost" onClick={() => setCreateOpen(false)}>取消</button>
           <button className="btn btn-primary" disabled={saving} onClick={doCreate}><Plus size={16} /> {saving ? '创建中…' : '创建用户'}</button>
         </>}>
-        <div style={{ display: 'grid', gap: 'var(--sp-5)' }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-4)' }}>
+        <div className="stack-lg">
+          <div className="grid-2">
             <div className="field">
               <span className="label">用户名（登录账号）</span>
               <input className="input mono" value={form.username} onChange={e => setForm(f => ({ ...f, username: e.target.value }))} placeholder="如 zhangsan" autoComplete="off" />

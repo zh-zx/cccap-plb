@@ -77,7 +77,7 @@ export default function OperatorHome({ user }: { user?: any }) {
   const rows: any[] = todo ? (todo[tab] || []) : [];
 
   return (
-    <div className="fade-up" style={{ display: 'grid', gap: 'var(--sp-5)' }}>
+    <div className="fade-up stack-lg">
       <PageHeader
         eyebrow="操作员工作台"
         title="工作台"
@@ -88,8 +88,8 @@ export default function OperatorHome({ user }: { user?: any }) {
       <section>
         <SubHeader title="常用操作" hint="扫码 / 搜索菌株后批量或单株录入" />
         {/* 主卡：批量录入（含全部操作类型；常用类型给快捷跳转，点卡片进入后可任意切换） */}
-        <div className="card card-pad" style={{ display: 'grid', gap: 'var(--sp-4)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)', flexWrap: 'wrap' }}>
+        <div className="card card-pad stack-md">
+          <div className="toolbar-row">
             <span className="icon-tile"><ScanLine size={18} /></span>
             <div style={{ flex: '1 1 220px', minWidth: 0 }}>
               <div style={{ fontWeight: 700 }}>批量录入</div>
@@ -97,7 +97,7 @@ export default function OperatorHome({ user }: { user?: any }) {
             </div>
             <a className="btn btn-primary btn-sm" href="#/operator/record" style={{ flex: '0 0 auto' }}>进入录入 <ArrowRight size={14} /></a>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', paddingTop: 'var(--sp-4)', borderTop: '1px solid var(--border)' }}>
+          <div className="toolbar-row" style={{ paddingTop: 'var(--sp-4)', borderTop: '1px solid var(--border)' }}>
             <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>常用类型直达</span>
             {QUICK_TYPES.map(c => {
               const Icon = c.icon;
@@ -110,7 +110,7 @@ export default function OperatorHome({ user }: { user?: any }) {
             <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>其他类型进入后可选</span>
           </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 'var(--sp-4)', marginTop: 'var(--sp-4)' }}>
+        <div className="grid-auto" style={{ marginTop: 'var(--sp-4)' }}>
           {SECONDARY.map(a => {
             const Icon = a.icon;
             return (
@@ -132,7 +132,7 @@ export default function OperatorHome({ user }: { user?: any }) {
         eyebrow="今日待办"
         title={todo ? (totalTodo > 0 ? `待处理事项（${totalTodo} 项）` : '今日暂无待处理事项') : '待处理事项'}
         actions={
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div className="badge-group">
             {totalTodo > 0 && <a href={activeTabMeta.jump} className="btn btn-primary btn-sm">{activeTabMeta.jumpLabel}</a>}
             <button className="btn btn-ghost btn-sm" disabled={todoBusy} onClick={loadTodo}>
               <RefreshCw size={14} /> 刷新

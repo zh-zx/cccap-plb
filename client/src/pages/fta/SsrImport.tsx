@@ -122,13 +122,13 @@ export default function SsrImport() {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
+    <div className="stack-md">
       <SectionCard eyebrow="基因型结果" title="上传 SSR 基因型结果表（xlsx）">
         <p className="muted" style={{ margin: '0 0 var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
           实验室发回的 SSR 分型 Excel（样品号 / 基因型 / 各位点等位值）。上传后系统自动认列、按样品编号对齐并给出对照预览——
           <b>点确认之前不会改动任何样品</b>。编号有没有连字符都能对上（BD202401 ≡ BD-2024-01）。
         </p>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-5)', alignItems: 'flex-start' }}>
+        <div className="toolbar-row" style={{ gap: 'var(--sp-5)', alignItems: 'flex-start' }}>
           <div className="field" style={{ minWidth: 260 }}>
             <span className="label">Excel 文件（.xlsx）</span>
             <input type="file" accept=".xlsx,.xls" onChange={onFile} disabled={busy} style={{ marginTop: 4 }} />
@@ -170,11 +170,11 @@ export default function SsrImport() {
           </p>
           <div className="card card-pad" style={{ marginBottom: 'var(--sp-3)' }}>
             <div className="label" style={{ marginBottom: 8 }}>系统读到的表头（共 {fail.headers.length} 列）</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            <div className="badge-group">
               {fail.headers.map((h, i) => <span key={i} className="pill mono">{`第${i + 1}列 ${h || '（空）'}`}</span>)}
             </div>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-4)', alignItems: 'flex-end' }}>
+          <div className="toolbar-row" style={{ alignItems: 'flex-end' }}>
             <div className="field" style={{ minWidth: 220 }}>
               <span className="label">样品编号列</span>
               <select className="input" value={pickSample ?? ''} onChange={e => setPickSample(e.target.value === '' ? null : Number(e.target.value))}>
@@ -207,7 +207,7 @@ export default function SsrImport() {
           {Object.keys(preview.genotype_dist).length > 0 && (
             <div style={{ marginBottom: 'var(--sp-3)' }}>
               <span className="label">基因型分布（表内原值）</span>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+              <div className="badge-group" style={{ marginTop: 6 }}>
                 {Object.entries(preview.genotype_dist).map(([g, n]) => <span key={g} className="pill mono">{g} × {n}</span>)}
               </div>
               <span className="muted" style={{ fontSize: 'var(--fs-xs)', display: 'block', marginTop: 4 }}>
@@ -254,7 +254,7 @@ export default function SsrImport() {
           <p className="muted" style={{ fontSize: 'var(--fs-xs)' }}>
             预览只是对照演算；点「确认写入」才更新样品。Failed/存疑/对照 是状态不是基因型，会写进「结果状态」；0 表示无峰，照原样保留。
           </p>
-          <div style={{ display: 'flex', gap: 8, marginTop: 'var(--sp-4)', alignItems: 'center' }}>
+          <div className="toolbar-row" style={{ marginTop: 'var(--sp-4)' }}>
             <button className="btn btn-primary" onClick={confirmWrite} disabled={busy || preview.matched.length === 0}>
               {busy ? '写入中…' : `确认写入（${MODE_LABEL[mode]}）`}
             </button>

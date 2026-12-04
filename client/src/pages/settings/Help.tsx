@@ -77,9 +77,9 @@ export default function Help() {
   const goto = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   return (
-    <div style={{ maxWidth: 900, display: 'grid', gap: 'var(--sp-5)' }}>
+    <div className="stack-lg" style={{ maxWidth: 900 }}>
       {/* 目录：长页导航，点一下平滑滚到对应区块 */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+      <div className="toolbar-row">
         <span className="label">本页目录</span>
         {TOC.map(([id, label]) => (
           <button key={id} className="btn btn-ghost btn-sm" onClick={() => goto(id)}>{label}</button>
@@ -88,7 +88,7 @@ export default function Help() {
 
       {/* ① 快速上手 */}
       <Section id="h-start" eyebrow="入门" title="快速上手">
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div>
             <SubTitle>登录与改密</SubTitle>
             在浏览器打开服务器地址（见 基本设置 → 服务器地址），用用户名 / 密码登录。首次部署自带管理员 <M>admin</M>（初始密码 <M>admin123</M>），请尽快改掉。
@@ -138,7 +138,7 @@ export default function Help() {
 
       {/* ② 打印总览 */}
       <Section id="h-print" eyebrow="标签打印" title="打印总览（代理 / 三种打印方式）">
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div>
             <SubTitle>先搞清两个名词</SubTitle>
             <ul style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
@@ -222,7 +222,7 @@ export default function Help() {
 
       {/* ③ AI 接入 */}
       <Section id="h-ai" eyebrow="设置 · AI 接入" title="给 AI 开一把「钥匙」">
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div>
             管理员在 系统设置 → AI 接入 →「发一把钥匙」：填给谁、选权限档（三档角色）、可选有效期。钥匙明文<b>只显示这一次</b>，请立刻保存；
             后续可随时<b>禁用</b>（临时）或<b>吊销</b>（永久）。每次调用都会进审计，页下方「AI 干了什么」可查。
@@ -254,7 +254,7 @@ export default function Help() {
 
       {/* ④ 数据导入导出 */}
       <Section id="h-io" eyebrow="数据" title="数据导入导出">
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div>
             <SubTitle>Excel 结果导入向导（FTA 卡管理 → 结果导入）</SubTitle>
             <ol style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
@@ -280,7 +280,7 @@ export default function Help() {
 
       {/* ⑤ 保存位置可视化 */}
       <Section id="h-loc" eyebrow="晚疫病菌库" title="保存位置可视化（设备 → 盒 → 孔位）">
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <ul style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
             <li>层级：<b>设备</b>（液氮罐 / 冰箱）→ <b>冻存盒</b> → <b>孔位</b>。新建盒时填「行数 × 列数」（如 8 × 12），系统自动生成孔位矩阵并按 A1、B2… 编号。</li>
             <li>盒内孔位是<b>热区图</b>，颜色即状态：<span className="pill ok">在存</span>绿、<span className="pill warn">临期(30天)</span>黄、<span className="pill danger">逾期</span>红、<span className="pill">空孔</span>灰；悬停 / 点开看该孔菌株与到期情况。</li>
@@ -291,7 +291,7 @@ export default function Help() {
 
       {/* ⑥ 备份 */}
       <Section id="h-backup" eyebrow="系统设置 · 基本设置" title="数据库备份">
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <ul style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
             <li><b>立即备份</b>：基本设置页一键生成数据库快照，列表按时间倒序展示。</li>
             <li><b>自动备份</b>：服务端<b>每天自动备份一次</b>——今天还没备份过就自动生成快照（开机启动时若今天没备过会立即补上），保留 30 天（由设置项 <M>backup.enabled</M> / <M>backup.retention_days</M> 控制）。</li>
@@ -302,7 +302,7 @@ export default function Help() {
 
       {/* ⑦ 常见问题 */}
       <Section id="h-faq" eyebrow="帮助" title="常见问题">
-        <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
+        <div className="stack-sm">
           <Fold title="打印没反应 / 打印中心说没有在线代理？">
             代理没在线。到「接打印机那台电脑」双击 <M>print-agent\start-agent.bat</M>；代理会常驻托盘，任务会自动补发。
           </Fold>

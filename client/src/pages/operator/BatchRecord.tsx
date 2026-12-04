@@ -209,7 +209,7 @@ export default function BatchRecord() {
         title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><OpIcon size={18} />{opTypeTitle(opTypes, opType)}</span>}
         actions={<span className={`pill${selected.length ? ' ok' : ''}`}>已选 {selected.length} 株</span>}
       >
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 'var(--sp-4)' }}>
+        <div className="grid-auto">
           <div className="field">
             <span className="label">操作类型</span>
             <select className="select" value={opType} onChange={e => setOpType(e.target.value)}>
@@ -256,7 +256,7 @@ export default function BatchRecord() {
 
         <div style={{ borderTop: '1px solid var(--border)', margin: 'var(--sp-5) 0' }} />
 
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div className="toolbar-row" style={{ alignItems: 'flex-end' }}>
           <button className="btn btn-primary" onClick={() => { setScanLog([]); setScanOpen(true); }}>
             <ScanLine size={18} /> 扫码添加
           </button>
@@ -281,7 +281,7 @@ export default function BatchRecord() {
         <IsoSearchResults rows={results} searching={searching} onPick={r => add(r)} />
 
         {selected.length > 0 ? (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 'var(--sp-4)' }}>
+          <div className="badge-group" style={{ marginTop: 'var(--sp-4)' }}>
             {selected.map(r => (
               <span key={r.id} className="pill ok" style={{ padding: '7px 11px', fontSize: 'var(--fs-sm)', gap: 8 }}>
                 <span className="mono">{r.isolate_no}</span>
@@ -318,7 +318,7 @@ export default function BatchRecord() {
           <input className="input" value={note} onChange={e => setNote(e.target.value)} placeholder="如同一批操作的分组、异常说明…" />
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, marginTop: 'var(--sp-5)', flexWrap: 'wrap' }}>
+        <div className="toolbar-row" style={{ justifyContent: 'space-between', marginTop: 'var(--sp-5)' }}>
           <span className="muted num" style={{ fontSize: 'var(--fs-sm)' }}>
             {opTypeTitle(opTypes, opType)} · {date} · 共 {selected.length} 株{opType === 'tube' && boxId ? '（提交时自动放管）' : ''}
           </span>

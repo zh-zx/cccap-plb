@@ -396,7 +396,7 @@ export default function MapView() {
 
   return (
     <div>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 'var(--sp-4)', flexWrap: 'wrap' }}>
+      <div className="toolbar-row" style={{ marginBottom: 'var(--sp-4)' }}>
         <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-pill)', overflow: 'hidden', background: 'var(--surface)' }}>
           {(['auto', 'country', 'point', 'choropleth'] as ViewSel[]).map(v => {
             const on = viewSel === v;
@@ -436,7 +436,7 @@ export default function MapView() {
               {dim === 'result' && mode === 'point' ? '结果图例' : `基因型图例${present.codes.length > LEGEND_CAP ? `（${present.codes.length}）` : ''}`}
             </div>
             {LEG_ROWS.map(r => (
-              <div key={r.label} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 'var(--fs-xs)', fontFamily: MONO, lineHeight: '19px' }}>
+              <div key={r.label} className="badge-group" style={{ fontSize: 'var(--fs-xs)', fontFamily: MONO, lineHeight: '19px' }}>
                 <span style={r.style} /><span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.label}</span>
                 {r.n != null && <span className="num muted">{r.n}</span>}
               </div>
@@ -452,7 +452,7 @@ export default function MapView() {
       {strip.length > 0 && (
         <div className="card card-pad" style={{ marginTop: 'var(--sp-4)' }}>
           <div className="label" style={{ marginBottom: 8 }}>各国样品数</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          <div className="badge-group">
             {strip.map(c => <span key={c.country} className="pill"><span className="mono">{c.country}</span> <span className="num">{c.total}</span></span>)}
           </div>
         </div>

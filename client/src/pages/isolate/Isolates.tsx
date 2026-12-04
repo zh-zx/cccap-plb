@@ -47,7 +47,7 @@ function InspPill({ iso }: { iso: any }) {
   const isResolved = iso.last_insp_status === 'resolved';
   const tip = `最新冻存管巡检（${iso.last_insp_date || '日期未填'}）：${isOpen ? (iso.last_insp_issue || '异常未解决') : isResolved ? `已解决（${iso.last_insp_issue || '异常'}）` : '正常'}`;
   return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+    <span className="badge-group">
       <span className={`pill ${isOpen ? 'danger' : 'ok'}`} title={tip}>{isOpen ? '异常' : isResolved ? '已处理' : '正常'}</span>
       {!isOpen && iso.open_insp_count > 0 && (
         <span className="pill warn" title="活化/转板存在未解决巡检异常（见「待办」tab）">过程异常({iso.open_insp_count})</span>
@@ -187,24 +187,28 @@ export default function Isolates() {
 
   return (
     <div>
-      <div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',marginBottom:'var(--sp-4)'}}>
-        <div className="seg" role="group" aria-label="视图切换">
-          {VIEWS.map(([v,label])=>(
-            <button key={v} type="button" className={view===v?'on':''} onClick={()=>setView(v)} title={v==='card'?'卡片画廊（最多显示 200 条）':'列表表格'}>{label}</button>
-          ))}
+      <div className="stack-sm" style={{marginBottom:'var(--sp-4)'}}>
+        <div className="toolbar-row">
+          <div className="seg" role="group" aria-label="视图切换">
+            {VIEWS.map(([v,label])=>(
+              <button key={v} type="button" className={view===v?'on':''} onClick={()=>setView(v)} title={v==='card'?'卡片画廊（最多显示 200 条）':'列表表格'}>{label}</button>
+            ))}
+          </div>
+          <input className="input input-sm" style={{width:200}} placeholder="搜索 菌株号/地区/来源院所" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
+          <select className="select select-sm" style={{width:120}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">地区 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
+          <select className="select select-sm" style={{width:120}} value={statusFilter} onChange={e=>{setPage(1);setStatusFilter(e.target.value);}}><option value="">状态 全部</option>{ISO_STATUSES.map(s=><option key={s} value={s}>{s}</option>)}</select>
+          <button className={`btn btn-sm ${attentionOnly?'btn-primary':'btn-ghost'}`} title="筛选状态不良、存在未解决异常、传代未成功或失活/丢失待补引的菌株"
+            onClick={()=>{setPage(1);setAttentionOnly(v=>!v);}}>{attentionOnly?'✓ 仅看预警/待补引':'仅看预警/待补引'}</button>
         </div>
-        <input className="input input-sm" style={{width:200}} placeholder="搜索 菌株号/地区/来源院所" value={q} onChange={e=>{setPage(1);setQ(e.target.value);}}/>
-        <select className="select select-sm" style={{width:120}} value={country} onChange={e=>{setPage(1);setCountry(e.target.value);}}><option value="">地区 全部</option>{(dict.country||[]).map((o:any)=><option key={o.id} value={o.code}>{o.title_zh}</option>)}</select>
-        <select className="select select-sm" style={{width:120}} value={statusFilter} onChange={e=>{setPage(1);setStatusFilter(e.target.value);}}><option value="">状态 全部</option>{ISO_STATUSES.map(s=><option key={s} value={s}>{s}</option>)}</select>
-        <button className={`btn btn-sm ${attentionOnly?'btn-primary':'btn-ghost'}`} title="筛选状态不良、存在未解决异常、传代未成功或失活/丢失待补引的菌株"
-          onClick={()=>{setPage(1);setAttentionOnly(v=>!v);}}>{attentionOnly?'✓ 仅看预警/待补引':'仅看预警/待补引'}</button>
-        <button className="btn btn-ghost btn-sm" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
-        <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配菌株（Excel）" onClick={exportXlsx}><Download size={16}/>导出</button>
-        <button className="btn btn-ghost btn-sm" title="导出失活/丢失待补引与状态不良预警清单（按来源院所排序，方便联系原保存单位）" onClick={exportResourcing}><Download size={16}/>补引清单</button>
-        <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入菌株（按菌株号新增/更新）" onClick={openImport}><Upload size={16}/>导入</button>
-        {selected.size>0 && <button className="btn btn-primary btn-sm" title="批量修改所选菌株字段" onClick={openBatch}>批量编辑({selected.size})</button>}
-        {view==='card' && <span className="muted" style={{fontSize:'var(--fs-sm)'}}>共 {total} 条{cardRows.length<total?` · 显示前 ${cardRows.length} 条`:''}</span>}
-        <button className="btn btn-primary btn-sm" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
+        <div className="toolbar-row">
+          <button className="btn btn-ghost btn-sm" title="摄像头 / 扫码枪 / 手动输入" onClick={()=>setScan(true)}><ScanLine size={16}/>扫码</button>
+          <button className="btn btn-ghost btn-sm" title="按当前筛选导出全部匹配菌株（Excel）" onClick={exportXlsx}><Download size={16}/>导出</button>
+          <button className="btn btn-ghost btn-sm" title="导出失活/丢失待补引与状态不良预警清单（按来源院所排序，方便联系原保存单位）" onClick={exportResourcing}><Download size={16}/>补引清单</button>
+          <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入菌株（按菌株号新增/更新）" onClick={openImport}><Upload size={16}/>导入</button>
+          {selected.size>0 && <button className="btn btn-primary btn-sm" title="批量修改所选菌株字段" onClick={openBatch}>批量编辑({selected.size})</button>}
+          {view==='card' && <span className="muted" style={{fontSize:'var(--fs-sm)'}}>共 {total} 条{cardRows.length<total?` · 显示前 ${cardRows.length} 条`:''}</span>}
+          <button className="btn btn-primary btn-sm" style={{marginLeft:'auto'}} onClick={()=>setAddOpen(true)}>+ 新菌株</button>
+        </div>
       </div>
       {view==='list' && <>
       <div className="card" style={{overflow:'auto'}}>
@@ -212,10 +216,8 @@ export default function Isolates() {
         <tbody>{rows.map(iso=>{
           const isStopped = STOPPED_SET.has(iso.status||'');
           const isPoor = iso.status==='长势不良' || iso.last_insp_status==='open' || iso.open_insp_count>0;
-          const rowTint = isStopped ? { background:'color-mix(in srgb, var(--danger) 5%, transparent)' }
-            : isPoor ? { background:'color-mix(in srgb, var(--warn) 6%, transparent)' } : {};
           return (
-          <tr key={iso.id} style={{cursor:'pointer',...rowTint}} onClick={()=>openIso(iso)}>
+          <tr key={iso.id} className={isStopped ? 'row-alert-danger' : isPoor ? 'row-alert-warn' : undefined} style={{cursor:'pointer'}} onClick={()=>openIso(iso)}>
             <td onClick={e=>e.stopPropagation()}><input type="checkbox" checked={selected.has(iso.id)} onChange={()=>toggleSel(iso.id)}/></td>
             <td className="mono" style={{fontWeight:600}}>{iso.isolate_no}</td>
             <td><StatusBadge status={iso.status}/></td>
@@ -229,15 +231,14 @@ export default function Isolates() {
       <Pagination page={page} size={size} total={total} onPage={setPage}/>
       </>}
       {view==='card' && (
-        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(220px,1fr))',gap:'var(--sp-4)'}}>
+        <div className="grid-auto">
           {cardRows.map(iso=>(
             (()=>{
               const isDanger = iso.last_insp_status==='open' || STOPPED_SET.has(iso.status||'');
               const isWarn = !isDanger && (iso.status==='长势不良' || iso.open_insp_count>0);
               return (
-              <div key={iso.id} className="card card-pad card-hover" style={{cursor:'pointer',display:'flex',flexDirection:'column',gap:'var(--sp-3)',
-                ...(isDanger ? { background:'color-mix(in srgb, var(--danger) 8%, transparent)', borderLeft:'3px solid var(--danger)' }
-                  : isWarn ? { background:'color-mix(in srgb, var(--warn) 8%, transparent)', borderLeft:'3px solid var(--warn)' } : {})}} onClick={()=>openIso(iso)}
+              <div key={iso.id} className={`card card-pad card-hover${isDanger ? ' row-alert-danger' : isWarn ? ' row-alert-warn' : ''}`}
+                style={{cursor:'pointer',display:'flex',flexDirection:'column',gap:'var(--sp-3)'}} onClick={()=>openIso(iso)}
                 title={isDanger?'已停保（待补引）或存在冻存管异常':isWarn?'长势不良或存在过程异常，需重点关注':'最新巡检结果见「巡检」一行'}>
                 <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:6}}>
                   <span className="mono" style={{fontWeight:700}}>{iso.isolate_no}</span>
@@ -339,8 +340,7 @@ export default function Isolates() {
                   (()=>{ // v1.20.10 口径：除 normal（自动补记的正常）外，open/resolved 的异常记录一律红色醒目
                     const abnormal = x.status!=='normal';
                     return (
-                  <div key={x.id} style={{display:'flex',alignItems:'center',gap:'var(--sp-3)',padding:'10px var(--sp-5)',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)',flexWrap:'wrap',
-                    ...(abnormal?{borderLeft:'3px solid var(--danger)',background:'color-mix(in srgb, var(--danger) 6%, transparent)'}:{})}}>
+                  <div key={x.id} className={`list-row${abnormal ? ' row-alert-danger' : ''}`} style={{fontSize:'var(--fs-sm)',flexWrap:'wrap'}}>
                     <span className="num" style={{minWidth:88}}>{x.inspect_date||'—'}</span>
                     <span className={`pill ${abnormal?'danger':'ok'}`}>{x.status==='normal'?'正常':(x.issue_zh||x.issue||'—')}</span>
                     <span className="muted">{CAT_LABEL[x.category]||x.category}</span>
@@ -358,7 +358,7 @@ export default function Isolates() {
               <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="尚无传代记录" hint="登记活化 / 转板 / 转管后按时间倒序展示" /></div>
             ) : (
               detail.events.map((e:any)=>
-                  <div key={e.id} style={{display:'flex',alignItems:'center',gap:'var(--sp-3)',padding:'10px var(--sp-5)',borderBottom:'1px solid var(--border)',fontSize:'var(--fs-sm)',flexWrap:'wrap'}}>
+                  <div key={e.id} className="list-row" style={{fontSize:'var(--fs-sm)',flexWrap:'wrap'}}>
                     <span className="num" style={{minWidth:88}}>{e.activation_date||'—'}</span>
                     {/* v1.20.14 需求 1b：醒目类型标签（活化/转板/转冻存管）+ 培养基/介质随行；discard 给红标 */}
                     <span className={`pill ${e.kind==='discard'?'danger':e.kind==='tube'?'warn':e.kind==='activate'?'ok':''}`} style={{fontWeight:700}}>{SC_KIND_LABEL[e.kind]||'传代'}</span>
@@ -384,7 +384,7 @@ export default function Isolates() {
             {smpMatches.length>0 && (
               <div className="card" style={{marginTop:4,maxHeight:180,overflow:'auto'}}>
                 {smpMatches.map((m:any)=>(
-                  <div key={m.id} style={{padding:'6px 10px',cursor:'pointer',fontSize:'var(--fs-sm)'}} onClick={()=>pickSource(m.id,m.sample_no)}>
+                  <div key={m.id} className="list-row" style={{cursor:'pointer',fontSize:'var(--fs-sm)'}} onClick={()=>pickSource(m.id,m.sample_no)}>
                     <span className="mono">{m.sample_no}</span>{m.host && <span className="muted"> · {m.host}</span>}
                   </div>
                 ))}

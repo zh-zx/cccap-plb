@@ -5,8 +5,9 @@ import { api, setToken } from '../api';
 import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent } from '../theme';
 import type { PresetAccent } from '../theme';
 
+// 色板色值统一来自 theme.css 的 --pal-* 令牌（禁止 JS 硬编码颜色）
 const ACCENT_HEX: Record<PresetAccent, string> = {
-  moss: '#1F7A4C', ocean: '#0E7490', amber: '#B45309', plum: '#8B3A62', graphite: '#334155',
+  moss: 'var(--pal-moss)', ocean: 'var(--pal-ocean)', amber: 'var(--pal-amber)', plum: 'var(--pal-plum)', graphite: 'var(--pal-graphite)',
 };
 
 function LoginTheme() {

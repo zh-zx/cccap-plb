@@ -144,7 +144,7 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
         title="存储等距视图"
         subtitle="培养箱 → 冻存盒 → 盒内孔位；颜色即到期状态，红环为异常（未解决的巡检）。点任意层级逐级下钻。"
         actions={!loading ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <div className="badge-group">
             {/* v1.20.14 需求 3：按入口角色给对应的返回目标——管理侧回「储存位置」tab，操作员侧回病菌库储存位置 */}
             {isAdminVariant
               ? <a className="btn btn-ghost btn-sm" href="#/isolate?tab=locations">← 返回储存位置</a>
@@ -344,7 +344,7 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
         footer={
           // v1.20.14 需求 3：管理侧恢复「去病菌库台账」入口（管理员有病菌库权限，落到台账后搜菌株号）；
           // 操作员侧维持只有「关闭」——操作员路由白名单不含病菌库台账，跳了也会被弹回
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div className="badge-group">
             {isAdminVariant && <a className="btn btn-ghost" href="#/isolate">去病菌库台账 →</a>}
             <button className="btn btn-ghost" onClick={() => setSel(null)}>关闭</button>
           </div>

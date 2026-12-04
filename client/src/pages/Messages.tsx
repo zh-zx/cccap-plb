@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Inbox } from 'lucide-react';
 import { api } from '../api';
-import { PageHeader, EmptyState, toast } from '../components/ui';
+import { PageHeader, EmptyState, SkeletonLines, toast } from '../components/ui';
 
 type Msg = {
   id: string; title: string; body?: string; type?: string;
@@ -60,20 +60,19 @@ export default function Messages({ user }: { user?: any }) {
         </>
       } />
       <div className="card" style={{ overflow: 'hidden' }}>
-        {loading ? <div style={{ padding: 'var(--sp-4) var(--sp-5)' }}><div className="skeleton-rows">{Array.from({ length: 4 }).map((_, i) => <div key={i} className="skeleton" style={{ height: 40 }} />)}</div></div> :
+        {loading ? <div style={{ padding: 'var(--sp-4) var(--sp-5)' }}><SkeletonLines rows={4} /></div> :
           items.length === 0 ? <EmptyState icon={<Inbox size={20} />} title="暂无消息" hint="系统提醒与通知会出现在这里" /> : (
             <div>
               {items.map(m => (
-                <button key={m.id} onClick={() => open(m)} title={isOperator ? '操作员：点击仅标记已读，不跳转' : undefined}
-                  style={{ display: 'block', width: '100%', textAlign: 'left', background: 'transparent', border: 0, borderBottom: '1px solid var(--border)', padding: 'var(--sp-4) var(--sp-5)', cursor: 'pointer', color: 'inherit', font: 'inherit' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {!m.read_flag && <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)', flex: '0 0 8px' }} />}
+                <button key={m.id} className="list-row" onClick={() => open(m)} title={isOperator ? '操作员：点击仅标记已读，不跳转' : undefined}>
+                  {!m.read_flag && <span style={{ width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)', flex: '0 0 8px' }} />}
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
                       <span style={{ fontWeight: m.read_flag ? 400 : 600 }}>{m.title}</span>
-                    </div>
-                    <span className="muted num" style={{ fontSize: 'var(--fs-sm)', flex: '0 0 auto' }}>{fmtTime(m.created_at)}</span>
-                  </div>
-                  {m.body && <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginTop: 4, paddingLeft: m.read_flag ? 0 : 16 }}>{m.body}</div>}
+                      <span className="muted num" style={{ fontSize: 'var(--fs-sm)', flex: '0 0 auto' }}>{fmtTime(m.created_at)}</span>
+                    </span>
+                    {m.body && <span className="muted" style={{ display: 'block', fontSize: 'var(--fs-sm)', marginTop: 4 }}>{m.body}</span>}
+                  </span>
                 </button>
               ))}
             </div>

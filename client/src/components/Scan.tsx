@@ -29,7 +29,7 @@ export function ScanDialog({ open, onClose, onCode, title = '扫码', noInput = 
   function submitManual() { const v = manual.trim(); if (v) { cbRef.current(v); setManual(''); } }
   return (
     <Modal open={open} onClose={onClose} title={title} footer={<button className="btn btn-ghost" onClick={onClose}>关闭</button>}>
-      <div id="plb-scan-region" style={{ width: '100%', minHeight: 240, borderRadius: 12, overflow: 'hidden', background: '#0c0f0c' }} />
+      <div id="plb-scan-region" style={{ width: '100%', minHeight: 240, borderRadius: 12, overflow: 'hidden', background: 'var(--scan-void)' }} />
       {log && log.length > 0 && (
         <div style={{ marginTop: 'var(--sp-3)', border: '1px solid var(--border)', borderRadius: 10, padding: '8px 12px', maxHeight: 160, overflow: 'auto' }}>
           <div className="label" style={{ marginBottom: 4 }}>本次扫码记录（新的在上，共 {log.length} 条）</div>

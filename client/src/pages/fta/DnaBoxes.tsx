@@ -83,7 +83,7 @@ export default function DnaBoxes() {
 
   return (
     <div>
-      <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginBottom: 'var(--sp-4)' }}>
+      <div className="toolbar-row" style={{ justifyContent: 'space-between', marginBottom: 'var(--sp-4)' }}>
         <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6, maxWidth: 640 }}>
           提取好的 DNA 会放进 96 孔盒的一个孔里（在「样品」页勾选后点「入 DNA 盒」，系统自动找空孔）。
           这里选一个盒就能看到它每个孔的占用情况：绿色是已经放了 DNA 的孔，点它可以看是哪个样品。
@@ -101,7 +101,7 @@ export default function DnaBoxes() {
         </div>
       ) : (
         <>
-          <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 'var(--sp-4)' }}>
+          <div className="toolbar-row" style={{ alignItems: 'flex-end', marginBottom: 'var(--sp-4)' }}>
             <div className="field" style={{ minWidth: 320 }}>
               <span className="label">选择 DNA 盒</span>
               <select className="select" value={boxId} onChange={e => setBoxId(e.target.value)}>
@@ -149,14 +149,14 @@ export default function DnaBoxes() {
 
       <Drawer open={!!openSample} onClose={() => setOpenSample(null)} title={`孔位 ${openSample?.well || ''}`}
         footer={
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div className="badge-group">
             <button className="btn btn-ghost" onClick={() => setOpenSample(null)}>关闭</button>
             <button className="btn btn-primary" onClick={() => { location.hash = '#/fta?tab=samples'; }}>在样品列表打开 →</button>
           </div>
         }>
         {openSample && (
-          <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div className="stack-md">
+            <div className="grid-2" style={{ gap: 12 }}>
               <div><div className="label">样品号</div><div className="mono" style={{ fontWeight: 600 }}>{openSample.sample.sample_no}</div></div>
               <div><div className="label">结果状态</div><div><StatusPill status={openSample.sample.result_status || undefined} />{!openSample.sample.result_status && <span className="muted">—</span>}</div></div>
               <div><div className="label">所在盒</div><div>{grid?.box.title || '—'} / {openSample.well}</div></div>

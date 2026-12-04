@@ -59,9 +59,9 @@ export default function Batches() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 'var(--sp-4)', gap: 12, flexWrap: 'wrap' }}>
+      <div className="toolbar-row" style={{ justifyContent: 'space-between', marginBottom: 'var(--sp-4)' }}>
         <span className="muted">共 {total} 批 · 发卡后常跨年部分回收，未用卡可留用 · 点列头可排序</span>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div className="badge-group">
           <input className="input" style={{ width: 240 }} placeholder="搜索 领用人 / 编号段 / 地区" value={q} onChange={e => { setPage(1); setQ(e.target.value); }} />
           <button className="btn btn-ghost btn-sm" title="从 Excel 批量导入发卡批次（按批次号新增/更新）" onClick={() => setImpOpen(true)}><Upload size={16} />导入</button>
           <button className="btn btn-primary" onClick={() => setOpen(true)}>+ 新建批次</button>
@@ -103,7 +103,7 @@ export default function Batches() {
 
       <Modal open={open} onClose={() => setOpen(false)} title="新建发卡批次" wide
         footer={<><button className="btn btn-ghost" onClick={() => setOpen(false)}>取消</button><button className="btn btn-primary" onClick={create}>保存</button></>}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--sp-4)' }}>
+        <div className="grid-auto">
           <FormField label="发卡日期" type="date" value={form.send_date} onChange={set('send_date')} />
           <FormField label="发卡年份" ph="2024" value={form.send_year} onChange={set('send_year')} />
           <div className="field"><span className="label">卡片类型</span>
@@ -122,7 +122,7 @@ export default function Batches() {
 
       <Modal open={!!retFor} onClose={() => setRetFor(null)} title="登记回收"
         footer={<><button className="btn btn-ghost" onClick={() => setRetFor(null)}>取消</button><button className="btn btn-primary" onClick={addReturn}>提交</button></>}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 'var(--sp-4)' }}>
+        <div className="grid-2">
           <div className="field"><span className="label">回收日期</span><input className="input" type="date" value={ret.return_date} onChange={e => setRet((s: any) => ({ ...s, return_date: e.target.value }))} /></div>
           <div className="field"><span className="label">寄卡人</span><input className="input" value={ret.sender} onChange={e => setRet((s: any) => ({ ...s, sender: e.target.value }))} /></div>
           <div className="field"><span className="label">回收数量</span><input className="input" type="number" value={ret.quantity} onChange={e => setRet((s: any) => ({ ...s, quantity: e.target.value }))} /></div>

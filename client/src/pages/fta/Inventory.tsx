@@ -193,7 +193,7 @@ export default function Inventory() {
       </div>
 
       {/* 顶部总览：四个大数字 + 卡类型筛选 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 'var(--sp-3)', marginBottom: 'var(--sp-4)', alignItems: 'start' }}>
+      <div className="kpi-grid" style={{ marginBottom: 'var(--sp-4)', alignItems: 'start' }}>
         {statsLoading ? (
           <div className="card card-pad" style={{ gridColumn: '1 / -1' }}><SkeletonLines rows={3} /></div>
         ) : statsError ? (
@@ -421,7 +421,7 @@ export default function Inventory() {
       <Modal open={addOpen === 'purchase'} onClose={() => setAddOpen('')} title="新建采购"
         footer={<><button className="btn btn-ghost" onClick={() => setAddOpen('')}>取消</button>
           <button className="btn btn-primary" onClick={submitAdd} disabled={addBusy || !String(addForm.quantity || '').trim()}>{addBusy ? '保存中…' : '保存'}</button></>}>
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>
             一次买卡 = 一笔采购记录。登记后「当前库存」立即重算；历史买的卡也在这里补录。
           </div>
@@ -459,7 +459,7 @@ export default function Inventory() {
       <Modal open={addOpen === 'loss'} onClose={() => setAddOpen('')} title="登记损耗"
         footer={<><button className="btn btn-ghost" onClick={() => setAddOpen('')}>取消</button>
           <button className="btn btn-primary" onClick={submitAdd} disabled={addBusy || !String(addForm.quantity || '').trim()}>{addBusy ? '保存中…' : '保存'}</button></>}>
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>
             破损、过期、写废的卡记这里，一笔一条；这些卡从库存里扣掉。正常发出去的卡不算损耗。
           </div>

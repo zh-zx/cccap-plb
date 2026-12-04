@@ -92,7 +92,7 @@ export default function Todos({ user }: { user?: any }) {
               </div>
             ) : (
               anomalies.map(a => (
-                <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)', padding: '10px var(--sp-5)', borderBottom: '1px solid var(--border)', fontSize: 'var(--fs-sm)', flexWrap: 'wrap' }}>
+                <div key={a.id} className="list-row" style={{ fontSize: 'var(--fs-sm)', flexWrap: 'wrap' }}>
                   <AlertTriangle size={15} style={{ color: 'var(--danger)', flex: '0 0 auto' }} />
                   <span className="mono" style={{ fontWeight: 700 }}>{a.isolate_no}</span>
                   <span className="pill">{CAT[a.category] || a.category}</span>
@@ -120,7 +120,7 @@ export default function Todos({ user }: { user?: any }) {
               </div>
             ) : (
               windows.map((w, i) => (
-                <div key={`${w.isolate_id}-${w.kind}-${i}`} style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)', padding: '10px var(--sp-5)', borderBottom: '1px solid var(--border)', fontSize: 'var(--fs-sm)', flexWrap: 'wrap' }}>
+                <div key={`${w.isolate_id}-${w.kind}-${i}`} className="list-row" style={{ fontSize: 'var(--fs-sm)', flexWrap: 'wrap' }}>
                   <CalendarClock size={15} style={{ color: 'var(--warn)', flex: '0 0 auto' }} />
                   <span className="mono" style={{ fontWeight: 700 }}>{w.isolate_no}</span>
                   <span className="pill warn">{w.label}（阈值 {w.threshold_days} 天）</span>
@@ -161,7 +161,7 @@ export default function Todos({ user }: { user?: any }) {
                   {bySourceOrg.length > 0 && (
                     <div>
                       <div className="label" style={{ marginBottom: 6 }}>按来源院所（原保存单位）汇总</div>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <div className="badge-group">
                         {bySourceOrg.map(o => (
                           <span key={o.source_org} className="pill" style={{ padding: '4px 10px' }}>
                             <b>{o.source_org}</b>：

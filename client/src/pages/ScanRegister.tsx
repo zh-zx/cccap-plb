@@ -96,7 +96,7 @@ export default function ScanRegister({ user }: { user?: any }) {
       <PageHeader eyebrow="概览" title="扫码登记" subtitle={<>操作人：<b>{me || '—'}</b>，自动记录（无需手填）。</>} />
 
       <div className="card card-pad" style={{ marginBottom: 'var(--sp-5)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div className="toolbar-row">
           <button className="btn btn-primary" style={{ padding: '12px 20px', fontSize: 'var(--fs-lg)' }} onClick={() => setScan(true)}>
             <ScanLine size={20} /> 扫码 / 输入菌株号
           </button>
@@ -117,7 +117,7 @@ export default function ScanRegister({ user }: { user?: any }) {
             <div className="label" style={{ marginBottom: 8 }}>匹配到 {matches.length} 条，请选择：</div>
             <div className="card" style={{ maxHeight: 240, overflow: 'auto' }}>
               {matches.map(m => (
-                <div key={m.id} style={{ padding: '10px 12px', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', borderBottom: '1px solid var(--border)' }} onClick={() => pick(m)}>
+                <div key={m.id} className="list-row" style={{ cursor: 'pointer' }} onClick={() => pick(m)}>
                   <span className="mono" style={{ fontWeight: 600 }}>{m.isolate_no}</span>
                   <span className="muted">{m.country || '—'} · 最近活化 {m.last_activation_date || '—'}</span>
                 </div>
@@ -129,8 +129,8 @@ export default function ScanRegister({ user }: { user?: any }) {
 
       {sel && (
         <div className="card card-pad">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 16, flexWrap: 'wrap', marginBottom: 'var(--sp-4)' }}>
-            <CheckCircle2 size={22} style={{ color: 'var(--ok, #2F7A3A)' }} />
+          <div className="toolbar-row" style={{ marginBottom: 'var(--sp-4)' }}>
+            <CheckCircle2 size={22} style={{ color: 'var(--ok)' }} />
             <div>
               <div className="mono" style={{ fontSize: 'var(--fs-xl)', fontWeight: 700 }}>{sel.isolate.isolate_no}</div>
               <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{sel.isolate.country || '—'} · 最近活化 {sel.isolate.last_activation_date || '—'}</div>

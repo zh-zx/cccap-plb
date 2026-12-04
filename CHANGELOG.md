@@ -16,6 +16,33 @@
 
 ---
 
+## [1.28.0] - 2026-12-04
+### 全站页面视觉统一对齐与内联样式收口（零业务逻辑改动）
+
+> 硬约束：`server/` 零改动（`git diff -- server/` 为空）；`api()` 调用、状态逻辑、表单提交字段、筛选参数、角色权限判断零改动；仅改 `client/src/pages/**`、`client/src/components/**`、`client/src/styles/theme.css` 与 `scripts/verify-gates.mjs`。
+
+#### 变更 Changed
+- **36 个页面/组件内联样式收口**：`style={{…}}` 出现次数 1203 → 1114（-89，-7.4%），统一改用语义类：`.stack-sm/md/lg`（纵排间距）、`.toolbar-row`（横排工具行）、`.badge-group`（状态胶囊组）、`.field`（表单字段）、`.grid-2`（两栏）、`.kpi-grid`（指标卡）；覆盖工作台/待办、菌株库与操作员作业 9 页、FTA/引物/文件/分析 13+ 页、打印中心与设置 10 页。保留内联的均为计算几何量（标签设计画布、ECharts 容器、表格列宽、滚动容器）。
+- **Gate 12 颜色白名单 7 → 3**（`scripts/verify-gates.mjs`）：仅保留 ECharts 色板（`analytics/MapView.tsx`、`components/chart.tsx`）与标签打印画布（`print/Designer.tsx`）；Login / Scan / ScanRegister / settings/Basic 四处硬编码颜色清零后移出白名单，门禁收紧为全站页面/组件 0 硬编码颜色。
+- **theme.css 令牌补充**：`--pal-*`（五套 accent 的固定亮色身份值，供登录页/设置页色板预览）、`--qr-surface`（二维码恒白底，识读物理要求）、`--scan-void`（扫码取景排帧底）；新增 `.section-card-body--bleed .list-row` 对齐规则与 `button.list-row` 按钮化行样式（消息中心等）。
+
+#### 修复 Fixed
+- **表格行预警左条不显示**：`border-collapse:collapse` 下 `tr` 的 box-shadow 不绘制 → 预警行改由首列 `border-left:3px` 承担；`.card-hover:hover` 会重写卡片阴影 → `.card.row-alert-*` 悬停时左条保留。
+- **区块卡标题行窄屏溢出**：`.section-card-head` 补 `flex-wrap:wrap`，390px 下标题与右侧按钮不再互相挤压。
+- **手机端小按钮触控高度**：`btn-sm` 移动端 38px → 40px（达到触控目标下限）。
+
+#### 待办 TODO
+- `#/settings` 的 5 个 hub 页签在 ≤430px 宽度下整页横向溢出约 46px（v1.27.0 Tabs 滑块既有问题，本批未改动该组件；建议单独一版：窄屏 `.tabs` 改 `overflow-x:auto` 或允许换行）。
+- `--text-mute` 对比度偏低（既有问题，白底上小号辅助文字偏灰）。
+- 表格虚拟滚动、生产库 51 个冻存盒缺编码（v1.26.0/1.27.0 遗留不变）。
+
+#### 强制验收记录
+- `git diff --stat -- server/` = 0 行（server/ 零改动）。`npm run verify` 全绿：Gate 1 静态+UI 门禁 · Gate 2 后端 265 例全过 · Gate 3a tsc 0 错 · Gate 3b build 成功（仅历史 chunk-size 提示）。
+- 浏览器 E2E（预览 7802，dist 构建产物）：4 角色（admin/editor/operator/viewer）× 3 终端（1440/820/390）× 亮/暗抽检无新增横向溢出；暗色下打印中心/打印设备/基本设置与亮色下打印三 tab/设置五 tab 全部截图核对，零 JS 报错（仅 operator 访问 stats 接口的 2 条设计内 403）。
+- 硬编码颜色行 28 → 21，剩余 21 行全部落在允许集（MapView 11 · chart.tsx 5 · theme.ts 3 · App.tsx 1 · Designer 1）；App.tsx 的 1 行色板默认值不在 Gate 12 扫描范围（仅扫 pages/components），未命中。
+
+---
+
 ## [1.27.0] - 2026-12-04
 ### 设计系统统一重塑 + 动效规范 + 永久视觉门禁（零功能变更）
 

@@ -138,7 +138,7 @@ export default function Thresholds() {
         </>}
       >
         {draft && (
-          <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="stack-md">
             <div className="field">
               <span className="label">规则 key</span>
               <input className="input mono" value={draft.key} disabled={editing}

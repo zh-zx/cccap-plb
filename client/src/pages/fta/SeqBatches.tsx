@@ -170,7 +170,7 @@ export default function SeqBatches() {
         测序结果文件下载到本机后，在这里把文件路径绑到批次或单个样品上，帮助溯源；导入数据仍在「SSR 结果」页上传该文件。
       </div>
 
-      <div style={{ display: 'flex', gap: 'var(--sp-3)', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 'var(--sp-4)' }}>
+      <div className="toolbar-row" style={{ alignItems: 'flex-end', marginBottom: 'var(--sp-4)' }}>
         <div className="field" style={{ minWidth: 260 }}>
           <span className="label">搜索批次</span>
           <input className="input" placeholder="批次号 / 实验室" value={q} onChange={e => setQ(e.target.value)} />
@@ -221,7 +221,7 @@ export default function SeqBatches() {
       {/* 新建批次：批次号留空自动生成；每个字段带白话说明 */}
       <Modal open={addOpen} onClose={() => setAddOpen(false)} title="新建送测批次"
         footer={<><button className="btn btn-ghost" onClick={() => setAddOpen(false)}>取消</button><button className="btn btn-primary" onClick={create} disabled={addBusy}>{addBusy ? '创建中…' : '创建'}</button></>}>
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>一个批次 = 一次寄出的样品组。建好后到「样品」页勾选样品点「送测」入批，或在本页批次详情里搜索样品加入。</div>
           <div className="field">
             <span className="label">批次号</span>
@@ -251,8 +251,8 @@ export default function SeqBatches() {
         {detailLoading || !batch ? (
           <SkeletonLines rows={8} />
         ) : (
-          <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div className="stack-md">
+            <div className="grid-2" style={{ gap: 12 }}>
               <div><div className="label">送测日期</div><div className="num">{batch.sent_date || '—'}</div></div>
               <div><div className="label">实验室</div><div>{batch.lab || '—'}</div></div>
               <div style={{ gridColumn: '1 / -1' }}><div className="label">备注</div><div>{batch.note || '—'}</div></div>
@@ -264,7 +264,7 @@ export default function SeqBatches() {
                 <span className="muted" style={{ display: 'block', fontSize: 'var(--fs-xs)', lineHeight: 1.5, margin: '4px 0 8px' }}>
                   测序公司发回的结果文件（如 xlsx）先保存到本机，再把保存路径粘到这里，一次绑到本批全部样品；路径只做记录，导入数据仍在「SSR 结果」页上传该文件。
                 </span>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div className="badge-group">
                   <input className="input mono" style={{ flex: 1 }} placeholder="如 D:\\测序结果\\Zhenxin_2026.xlsx" value={wholePath} onChange={e => setWholePath(e.target.value)} />
                   <button className="btn btn-primary" onClick={bindWhole} disabled={bindBusy || !wholePath.trim()}>{bindBusy ? '绑定中…' : '绑到全批'}</button>
                 </div>
@@ -277,7 +277,7 @@ export default function SeqBatches() {
                 <span className="muted" style={{ display: 'block', fontSize: 'var(--fs-xs)', lineHeight: 1.5, margin: '4px 0 8px' }}>
                   输入样品号/品种/采样人关键词搜索，点结果加入候选；确认后这些样品全部挂到本批（原来在其他批次的会改挂到本批，原批次记录在审计日志里）。
                 </span>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div className="badge-group">
                   <input className="input" placeholder="搜样品号 / 品种 / 采样人…" value={pick} onChange={e => setPick(e.target.value)} style={{ flex: 1 }} />
                   <Search size={16} style={{ alignSelf: 'center', color: 'var(--text-dim)' }} />
                 </div>
@@ -287,7 +287,7 @@ export default function SeqBatches() {
                 {pickMatches.length > 0 && (
                   <div className="card" style={{ marginTop: 6, maxHeight: 180, overflow: 'auto' }}>
                     {pickMatches.map((m: any) => (
-                      <div key={m.id} style={{ padding: '6px 10px', cursor: 'pointer', fontSize: 'var(--fs-sm)', display: 'flex', justifyContent: 'space-between', gap: 8 }}
+                      <div key={m.id} className="list-row" style={{ cursor: 'pointer', fontSize: 'var(--fs-sm)' }}
                         onClick={() => { setChips(cs => [...cs, { id: m.id, sample_no: m.sample_no }]); setPickMatches(ms => ms.filter(x => x.id !== m.id)); }}>
                         <span className="mono">{m.sample_no}</span>
                         <span className="muted">{[m.country, m.host].filter(Boolean).join(' · ') || '—'}</span>
@@ -296,7 +296,7 @@ export default function SeqBatches() {
                   </div>
                 )}
                 {chips.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                  <div className="badge-group" style={{ marginTop: 8 }}>
                     {chips.map(c => (
                       <span key={c.id} className="pill mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                         {c.sample_no}
@@ -363,7 +363,7 @@ export default function SeqBatches() {
           {bindOne?.result_file_path && <button className="btn btn-ghost" disabled={oneBusy} onClick={() => saveOne(null)}>清除路径</button>}
           <button className="btn btn-primary" disabled={oneBusy || !onePath.trim()} onClick={() => saveOne(onePath.trim())}>{oneBusy ? '保存中…' : '保存'}</button>
         </>}>
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div className="field">
             <span className="label">结果文件路径</span>
             <input className="input mono" placeholder="如 D:\\测序结果\\Zhenxin_2026.xlsx" value={onePath} onChange={e => setOnePath(e.target.value)} />
@@ -376,7 +376,7 @@ export default function SeqBatches() {
       <Modal open={editOpen} onClose={() => { setEditOpen(false); setEditForm(null); }} title={`编辑送测批次 · ${editForm?.batch_no || ''}`}
         footer={<><button className="btn btn-ghost" onClick={() => { setEditOpen(false); setEditForm(null); }}>取消</button><button className="btn btn-primary" onClick={saveEdit} disabled={editBusy || !editForm?.batch_no?.trim()}>{editBusy ? '保存中…' : '保存'}</button></>}>
         {editForm && (
-          <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="stack-md">
             <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>只改批次基本信息；已加入本批的样品不受影响。</div>
             <div className="field">
               <span className="label">批次号</span>

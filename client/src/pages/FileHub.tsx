@@ -231,7 +231,7 @@ export default function FileHub() {
       <Toolbar>
         <div className="field" style={{ minWidth: 220 }}>
           <span className="label">搜索</span>
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <div className="badge-group">
             <Search size={15} className="muted" />
             <input className="input" placeholder="文件名 / 路径 / 备注" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
           </div>
@@ -365,7 +365,7 @@ export default function FileHub() {
             上传副本记录由系统保管，这里可以修改分类和备注。
           </div>
         )}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+        <div className="grid-2" style={{ gap: 'var(--sp-3)' }}>
           {(editing === 'new' || editing?.storage !== 'upload') && (
             <>
               <div className="field" style={{ gridColumn: '1 / -1' }}>
@@ -405,7 +405,7 @@ export default function FileHub() {
           <b>什么时候用「上传」？</b>原始文件在 OneDrive 里，想<b>释放本地空间</b>（把本地副本删掉、云端保留）——上传归档后系统自己存一份，随时能预览、能下载；之后可以放心在 OneDrive 里「释放空间」。<br />
           如果只是想「随时打开硬盘上的原文件」，用上面的<b>链接登记 / 扫描导入</b>就行，不用上传。
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+        <div className="grid-2" style={{ gap: 'var(--sp-3)' }}>
           <div className="field" style={{ gridColumn: '1 / -1' }}>
             <span className="label">选择文件</span>
             <input className="input" type="file" onChange={(e) => setUploadFile(e.target.files?.[0] || null)} />
@@ -440,7 +440,7 @@ export default function FileHub() {
             <div className="muted" style={{ ...hintStyle, marginBottom: 'var(--sp-3)' }}>
               扫描是「看一眼目录里有什么」，<b>不会写入任何数据</b>；点扫描后进入下一步勾选。系统文件（$RECYCLE.BIN、desktop.ini、~$ 锁文件、下载中的 .tmp 等）会自动跳过。
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+            <div className="grid-2" style={{ gap: 'var(--sp-3)' }}>
               <div className="field">
                 <span className="label">库根目录</span>
                 <select className="input" value={scanRootId} onChange={(e) => setScanRootId(e.target.value)}>
@@ -467,7 +467,7 @@ export default function FileHub() {
             </div>
             <div style={{ maxHeight: '50vh', overflow: 'auto', border: '1px solid var(--border)', borderRadius: 8 }}>
               {scanRows.map((r) => (
-                <label key={r.rel_path} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '6px 12px', borderBottom: '1px solid var(--border)', cursor: 'pointer' }}>
+                <label key={r.rel_path} className="list-row" style={{ cursor: 'pointer' }}>
                   <input type="checkbox" disabled={r.cloud === 1} checked={!!scanSelected[r.rel_path]} onChange={(e) => setScanSelected((s) => ({ ...s, [r.rel_path]: e.target.checked }))} />
                   <span className="mono" style={{ fontSize: 'var(--fs-sm)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{r.rel_path}</span>
                   <span className="muted num" style={{ fontSize: 'var(--fs-xs)' }}>{humanSize(r.size)}</span>
@@ -507,7 +507,7 @@ export default function FileHub() {
                 <input className="input" value={rootForm.note || ''} onChange={(e) => setRootForm((f: any) => ({ ...f, note: e.target.value }))} />
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 8, marginTop: 'var(--sp-2)' }}>
+            <div className="badge-group" style={{ marginTop: 'var(--sp-2)' }}>
               <button className="btn btn-primary btn-sm" onClick={async () => {
                 if (!rootForm.name.trim() || !rootForm.path.trim()) return toast('名称与路径都要填', 'warn');
                 try {
@@ -563,7 +563,7 @@ export default function FileHub() {
             : <img src={prev.url} alt={prev.row?.name} style={{ maxWidth: '100%', maxHeight: '70vh', display: 'block', margin: '0 auto' }} />
         ) : prev?.data ? (
           <div className="card card-pad">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <div className="badge-group" style={{ marginBottom: 8 }}>
               <Info size={18} style={{ color: 'var(--warn)' }} />
               <b>{prev.data.reason === 'missing' ? '文件已失效' : prev.data.reason === 'cloud' ? '云占位文件' : prev.data.reason === 'office' ? 'Office 文档不内嵌预览' : '暂不支持内嵌预览'}</b>
             </div>

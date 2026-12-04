@@ -57,7 +57,7 @@ function SeqCalc({ sequence }: { sequence: string }) {
         ? <div style={{ color: 'var(--danger)', fontSize: 'var(--fs-xs)' }}>⚠️ 序列含非法字符（只允许 ACGTU 与简并码 RYSWKMBDHVN），提交会被拦截</div>
         : seq.length === 0
           ? <div className="muted" style={{ fontSize: 'var(--fs-xs)' }}>输入序列后这里实时显示计算值</div>
-          : <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap', fontSize: 'var(--fs-sm)' }}>
+          : <div className="toolbar-row" style={{ gap: 'var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
               <span className="num">长度 <b>{seq.length}</b></span>
               <span className="num">GC% <b>{(gcFraction(seq) * 100).toFixed(0)}%</b></span>
               <span className="num">Tm ≈ <b>{f1(tm)}</b> ℃</span>
@@ -209,7 +209,7 @@ export default function Primers() {
           <Toolbar>
             <div className="field" style={{ minWidth: 260 }}>
               <span className="label">搜索</span>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <div className="badge-group">
                 <Search size={15} className="muted" />
                 <input className="input" placeholder="名称 / 序列 / 位置 / 供应商 / 备注" value={q}
                   onChange={(e) => { setQ(e.target.value); setPage(1); }} />
@@ -267,7 +267,7 @@ export default function Primers() {
           <Toolbar>
             <div className="field" style={{ minWidth: 240 }}>
               <span className="label">搜索</span>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <div className="badge-group">
                 <Search size={15} className="muted" />
                 <input className="input" placeholder="名称 / 目标 / marker" value={pairQ} onChange={(e) => setPairQ(e.target.value)} />
               </div>
@@ -316,7 +316,7 @@ export default function Primers() {
       {/* ---- 引物编辑 Modal：两列网格 + 白话说明 + 序列即时计算 ---- */}
       <Modal open={!!editing} onClose={() => setEditing(null)} title={editing === 'new' ? '新增引物' : `编辑引物：${editing?.name}`} wide
         footer={<><button className="btn btn-ghost" onClick={() => setEditing(null)}>取消</button><button className="btn btn-primary" disabled={saving} onClick={save}>{saving ? '保存中…' : '保存'}</button></>}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+        <div className="grid-2" style={{ gap: 'var(--sp-3)' }}>
           <div className="field"><span className="label">名称 *</span>
             <input className="input" value={form.name} onChange={ef('name')} placeholder="如 Pi02_1_F" />
             <span className="muted" style={hintStyle}>给这条引物起个名字。建议格式：位点编号_序号_F/R（F=正向、R=反向），方便跟引物对对应。</span>
@@ -367,14 +367,14 @@ export default function Primers() {
             <span className="muted" style={hintStyle}>单链 DNA 分子量。同 Tm：留空自动算，填数=手改，清空=回自动。</span>
           </div>
           <div className="field"><span className="label">溶解浓度 + 单位</span>
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div className="badge-group">
               <input className="input" type="number" value={form.conc} onChange={ef('conc')} placeholder="如 100" />
               <input className="input" value={form.conc_unit} onChange={ef('conc_unit')} placeholder="μM" style={{ width: 90 }} />
             </div>
             <span className="muted" style={hintStyle}>引物干粉溶解后的工作液浓度。</span>
           </div>
           <div className="field"><span className="label">剩余量 + 单位</span>
-            <div style={{ display: 'flex', gap: 6 }}>
+            <div className="badge-group">
               <input className="input" type="number" value={form.remaining} onChange={ef('remaining')} placeholder="如 45" />
               <input className="input" value={form.remaining_unit} onChange={ef('remaining_unit')} placeholder="μl" style={{ width: 90 }} />
             </div>
@@ -410,7 +410,7 @@ export default function Primers() {
       {/* ---- 引物对编辑 Modal ---- */}
       <Modal open={!!editingPair} onClose={() => setEditingPair(null)} title={editingPair === 'new' ? '新增引物对' : `编辑引物对：${editingPair?.name}`}
         footer={<><button className="btn btn-ghost" onClick={() => setEditingPair(null)}>取消</button><button className="btn btn-primary" disabled={saving} onClick={savePair}>{saving ? '保存中…' : '保存'}</button></>}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+        <div className="grid-2" style={{ gap: 'var(--sp-3)' }}>
           <div className="field"><span className="label">名称 *</span>
             <input className="input" value={pairForm.name} onChange={pf('name')} placeholder="如 Pi02_1" />
             <span className="muted" style={hintStyle}>这对引物扩哪个目标的编号，一般取位点编号。</span>

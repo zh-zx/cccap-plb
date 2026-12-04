@@ -90,13 +90,13 @@ export default function SamplingImport() {
   const pairs = needsPrep ? Math.max(needsPrep.form_card_nos.length, needsPrep.system_cards.length) : 0;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
+    <div className="stack-md">
       <SectionCard eyebrow="采样信息" title="上传采样信息表（AsiaBlight Sampling Form）">
         <p className="muted" style={{ margin: '0 0 var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
           合作方随 FTA 卡寄回的 21 列采样 Excel（开头几行是列名/类型/示例说明，系统自动跳过）。
           上传后系统先识别编号、对齐样品并给出对照预览——<b>点确认之前不会改动任何样品</b>。
         </p>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-5)', alignItems: 'flex-start' }}>
+        <div className="toolbar-row" style={{ gap: 'var(--sp-5)', alignItems: 'flex-start' }}>
           <div className="field" style={{ minWidth: 260 }}>
             <span className="label">Excel 文件（.xlsx）</span>
             <input type="file" accept=".xlsx,.xls" onChange={onFile} disabled={busy} style={{ marginTop: 4 }} />
@@ -213,7 +213,7 @@ export default function SamplingImport() {
           {Object.keys(preview.country_map).length > 0 && (
             <div style={{ marginBottom: 'var(--sp-3)' }}>
               <span className="label">地区代码自动归一</span>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+              <div className="badge-group" style={{ marginTop: 6 }}>
                 {Object.entries(preview.country_map).map(([from, to]) => (
                   <span key={from} className="pill ok mono">{from} → {to}</span>
                 ))}
@@ -223,7 +223,7 @@ export default function SamplingImport() {
           <p className="muted" style={{ fontSize: 'var(--fs-xs)' }}>
             预览只是对照演算；点「确认写入」才更新样品，同时整行 21 列原值会存档到样品的采样信息存档（sampling_json）。
           </p>
-          <div style={{ display: 'flex', gap: 8, marginTop: 'var(--sp-4)', alignItems: 'center' }}>
+          <div className="toolbar-row" style={{ marginTop: 'var(--sp-4)' }}>
             <button className="btn btn-primary" onClick={confirmWrite} disabled={busy || preview.matched.length === 0}>
               {busy ? '写入中…' : `确认写入（${MODE_LABEL[mode]}）`}
             </button>

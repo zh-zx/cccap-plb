@@ -137,9 +137,9 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
+    <div className="stack-md">
       {/* 筛选行 */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+      <div className="toolbar-row">
         <input className="input" style={{ width: 230 }} placeholder="搜索：寄件人 / 快递单号 / 地区"
           value={q} onChange={e => setQ(e.target.value)} />
         <select className="select" style={{ width: 140 }} title="按样品来源地区筛选（登记时填的地区）"
@@ -155,7 +155,7 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
         <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
           {loading ? '加载中…' : rows.length >= LIMIT ? `共 ${rows.length}+ 条（仅显示前 ${LIMIT} 条，请用筛选缩小范围）` : `共 ${rows.length} 条`}
         </span>
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
+        <div className="badge-group" style={{ marginLeft: 'auto' }}>
           <button className="btn btn-primary btn-sm" title="补录历史收样：把系统上线之前收到的样品批次记进台账（不分配新编号）"
             onClick={openAdd}>
             <History size={16} />补录历史收样
@@ -231,7 +231,7 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
           <button className="btn btn-primary" onClick={saveEdit} disabled={saving}>{saving ? '保存中…' : '保存'}</button>
         </>}>
         {editing && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-4)' }}>
+          <div className="toolbar-row" style={{ alignItems: 'flex-start' }}>
             <Field label="收样日期" hint="卡片寄到的日期，台账按它排序展示；可后补。">
               <input className="input" type="date" value={editForm.return_date} onChange={ef('return_date')} />
             </Field>

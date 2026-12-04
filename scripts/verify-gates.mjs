@@ -110,19 +110,16 @@ function runStaticGates() {
   }
 
   // 12) 页面/组件禁止新增硬编码颜色（颜色只来自令牌）。
-  //     LEGACY_COLOR_ALLOW = 指令包 C 清理前的存量基线，清理完成后必须收紧为空。
-  const LEGACY_COLOR_ALLOW = new Set([
-    'client/src/pages/Login.tsx',            // 色板 swatch 需具体 hex（与 ACCENT_HEX 同步）
-    'client/src/components/Scan.tsx',        // 扫码取景底色，存量
-    'client/src/pages/ScanRegister.tsx',     // CSS 变量 fallback，存量
-    'client/src/pages/analytics/MapView.tsx',// ECharts 地图/系列色板，存量
-    'client/src/pages/print/Designer.tsx',   // 画布手柄阴影，存量
-    'client/src/pages/settings/Basic.tsx',   // 管理员色板预览，存量
-    'client/src/components/chart.tsx',       // 图表系列 fallback 色，存量
+  //     指令包 36f8 §5 收口：白名单仅保留三类合法例外——ECharts 系列/地图色板、
+  //     标签打印画布的纸面色。其余全站页面/组件必须 0 硬编码颜色（颜色统一进 theme.css 令牌）。
+  const COLOR_ALLOW = new Set([
+    'client/src/pages/analytics/MapView.tsx',// ECharts 地图/系列色板（图表引擎需要具体色值）
+    'client/src/components/chart.tsx',       // ECharts 图表系列调色板
+    'client/src/pages/print/Designer.tsx',   // 标签打印画布底色（WYSIWYG 必须呈现真实纸面色）
   ]);
   const COLOR_RE = /#[0-9a-fA-F]{3,8}(?![0-9a-zA-Z_-])|\brgba?\s*\(/;
   for (const f of [...pageFiles, ...compFiles]) {
-    if (LEGACY_COLOR_ALLOW.has(rel(f))) continue;
+    if (COLOR_ALLOW.has(rel(f))) continue;
     const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
     lines.forEach((line, idx) => {
       if (COLOR_RE.test(line)) failures.push(`${rel(f)}:${idx + 1} — 禁止硬编码颜色（改用 theme.css 令牌 / CSS 变量）`);

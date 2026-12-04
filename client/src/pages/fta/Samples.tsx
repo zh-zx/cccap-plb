@@ -336,7 +336,7 @@ export default function Samples() {
     let arr: any[] = [];
     try { const p = JSON.parse(j || 'null'); if (Array.isArray(p)) arr = p; } catch { arr = []; }
     if (!arr.length) return null;
-    return <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>{arr.map((g: any, i: number) => <span key={i} className="pill mono" style={{ fontSize: 'var(--fs-xs)' }}>{g.marker}: {(g.alleles || []).join(',')}</span>)}</div>;
+    return <div className="badge-group">{arr.map((g: any, i: number) => <span key={i} className="pill mono" style={{ fontSize: 'var(--fs-xs)' }}>{g.marker}: {(g.alleles || []).join(',')}</span>)}</div>;
   };
 
   // F2 采样信息导入时把原表整行（21+ 列）原值无损存进 sampling_json——这里对照中文标签只读展示，
@@ -389,7 +389,7 @@ export default function Samples() {
     };
     return (
       <div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div className="toolbar-row">
           <button type="button" className="btn btn-ghost btn-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
             onClick={toggle} aria-expanded={open}
             title={open ? '收起原始采样表（下次打开默认收起）' : '展开原始采样表（下次打开默认展开）'}>
@@ -414,7 +414,7 @@ export default function Samples() {
   return (
     <div>
       {/* 工具栏：行1 = 视图 + 搜索 + 高频动作；行2 = 胶囊筛选带（ghost 筛选器，激活亮起为 accent chip） */}
-      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 'var(--sp-2)' }}>
+      <div className="toolbar-row" style={{ marginBottom: 'var(--sp-2)' }}>
         <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-pill)', overflow: 'hidden', background: 'var(--surface)' }}>
           {VIEWS.map(([v, label]) => {
             const on = view === v;
@@ -487,7 +487,7 @@ export default function Samples() {
               <b>批量更新 {checked.length} 个样品</b>
               <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>勾选只对当前列表页生效；翻页、改筛选或更新成功后自动清空。</span>
             </div>
-            <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap', alignItems: 'flex-start' }}>
+            <div className="toolbar-row" style={{ alignItems: 'flex-start', gap: 'var(--sp-4)' }}>
               <div className="field" style={{ minWidth: 200 }}>
                 <span className="label">阶段</span>
                 <div style={{ display: 'inline-flex', border: '1px solid var(--border)', borderRadius: 'var(--radius-pill)', overflow: 'hidden', background: 'var(--surface)' }}>
@@ -526,7 +526,7 @@ export default function Samples() {
                   <span />
                 </div>
               )}
-              <div style={{ marginLeft: 'auto', alignSelf: 'flex-end', display: 'flex', gap: 8 }}>
+              <div className="badge-group" style={{ marginLeft: 'auto', alignSelf: 'flex-end' }}>
                 {(role === 'admin' || role === 'editor') && (
                   <>
                     <button className="btn btn-ghost" onClick={openSeqModal} title="把勾选样品编入一个送测批次（结果回来后在「送测」页绑结果文件路径）">
@@ -584,7 +584,7 @@ export default function Samples() {
       </>}
 
       {view === 'card' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(240px,1fr))', gap: 'var(--sp-4)' }}>
+        <div className="grid-auto">
           {cardRows.map(s => (
             <div key={s.id} className="card card-pad card-hover" style={{ cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 'var(--sp-3)' }} onClick={() => open(s)}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -619,7 +619,7 @@ export default function Samples() {
       <Drawer open={!!sel} onClose={() => setSel(null)} title={`样品 ${sel?.sample_no || ''}`}
         footer={<><button className="btn btn-ghost" onClick={() => setSel(null)}>关闭</button><button className="btn btn-primary" onClick={save}>保存补录</button></>}>
         {sel && (
-          <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="stack-md">
             {/* 样品档案卡：先一眼看清这份样品是什么、在哪；检测进度与补录在下方 */}
             <div className="card card-pad" style={{ background: 'var(--surface-2)' }}>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
@@ -641,7 +641,7 @@ export default function Samples() {
                   </div>
                 ))}
               </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 'var(--sp-3)' }}>
+              <div className="badge-group" style={{ marginTop: 'var(--sp-3)' }}>
                 {draft.card && <span className="pill">卡 {draft.card.card_no}{sel.well_no ? ` · 孔 ${sel.well_no}` : ''}</span>}
                 {sel.dna_location_node_id && <span className="pill ok">DNA 保存 {dnaPath || `${sel.dna_box || ''}${sel.dna_well ? ' / ' + sel.dna_well : ''}` || '已入盒'}</span>}
                 {seqBatchLabel && <span className="pill">送测 {seqBatchLabel}</span>}
@@ -658,7 +658,7 @@ export default function Samples() {
               <span className="muted" style={{ display: 'block', fontSize: 'var(--fs-xs)', lineHeight: 1.5, margin: '2px 0 4px' }}>收样→提取→PCR→测序→结果，按业务日期回看；收样日期来自卡片回收登记，其余环节在下方补录后点「保存补录」。</span>
               <StageTimeline d={draft} />
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div className="grid-2">
               <div className="field"><span className="label">基因型（逗号分隔，可多值）</span><input className="input mono" value={draft.genotype} onChange={e => d('genotype', e.target.value)} /></div>
               <div className="field"><span className="label">结果状态</span>
                 <select className="select" value={draft.result_status} onChange={e => d('result_status', e.target.value)}>{(dict.result_status || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
@@ -720,7 +720,7 @@ export default function Samples() {
               {isoMatches.length > 0 && (
                 <div className="card" style={{ marginTop: 4, maxHeight: 180, overflow: 'auto' }}>
                   {isoMatches.map((m: any) => (
-                    <div key={m.id} style={{ padding: '6px 10px', cursor: 'pointer', fontSize: 'var(--fs-sm)' }}
+                    <div key={m.id} className="list-row" style={{ cursor: 'pointer', fontSize: 'var(--fs-sm)' }}
                       onClick={() => { d('isolate_id', m.id); setIsoLabel(m.isolate_no); setIsoQuery(''); setIsoMatches([]); }}>
                       <span className="mono">{m.isolate_no}</span>{m.country && <span className="muted"> · {m.country}</span>}
                     </div>
@@ -736,7 +736,7 @@ export default function Samples() {
 
       <Modal open={addOpen} onClose={() => setAddOpen(false)} title="新增样品"
         footer={<><button className="btn btn-ghost" onClick={() => setAddOpen(false)}>取消</button><button className="btn btn-primary" onClick={create}>保存</button></>}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-4)' }}>
+        <div className="grid-2">
           <div className="field"><span className="label">样品编号</span><input className="input" value={add.sample_no} onChange={e => setAdd((s: any) => ({ ...s, sample_no: e.target.value }))} /></div>
           <div className="field"><span className="label">地区</span><select className="select" value={add.country} onChange={e => setAdd((s: any) => ({ ...s, country: e.target.value }))}><option value="">选择…</option>{(dict.country || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh} {o.code}</option>)}</select></div>
           <div className="field"><span className="label">寄主</span><select className="select" value={add.host} onChange={e => setAdd((s: any) => ({ ...s, host: e.target.value }))}><option value="">选择…</option>{(dict.host || []).map((o: any) => <option key={o.id} value={o.code}>{o.title_zh}</option>)}</select></div>
@@ -751,7 +751,7 @@ export default function Samples() {
       {/* F5 批量入 DNA 盒：选盒（带剩余空孔）→ 可选起始孔 → 确认；服务端自动找空孔连续排、占用孔跳过 */}
       <Modal open={dnaOpen} onClose={() => setDnaOpen(false)} title={`入 DNA 盒（${checked.length} 个样品）`}
         footer={<><button className="btn btn-ghost" onClick={() => setDnaOpen(false)}>取消</button><button className="btn btn-primary" onClick={submitDnaLoad} disabled={dnaBusy || !dnaBoxId || !dnaGrid || (dnaGrid.free ?? 0) < checked.length}>{dnaBusy ? '入盒中…' : `确认入盒 ${checked.length} 个`}</button></>}>
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>
             入盒：把提取好的 DNA 放进 96 孔盒的一个孔里，系统自动从所选盒里找空孔连续排；没提取完的样品也能先入盒占位。
           </div>
@@ -792,7 +792,7 @@ export default function Samples() {
       {/* F6 批量送测：选批次 → 确认入批；无批次时空态引导先去「送测」页建批 */}
       <Modal open={seqOpen} onClose={() => setSeqOpen(false)} title={`送测（${checked.length} 个样品）`}
         footer={<><button className="btn btn-ghost" onClick={() => setSeqOpen(false)}>取消</button><button className="btn btn-primary" onClick={submitSeqAdd} disabled={seqBusy || !seqBatchId}>{seqBusy ? '入批中…' : `加入批次 ${checked.length} 个`}</button></>}>
-        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="stack-md">
           <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.6 }}>
             送测：把勾选样品编入同一个送测批次（一次寄出测序的样品组）。已属其他批次的样品会改挂到本批，原批次号保留在审计日志里可追溯。
           </div>

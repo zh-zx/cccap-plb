@@ -152,7 +152,7 @@ export default function Charts() {
   if (!s) {
     return (
       <div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: 'var(--sp-4)', marginBottom: 'var(--sp-5)' }}>
+        <div className="kpi-grid" style={{ marginBottom: 'var(--sp-5)' }}>
           {[0, 1, 2, 3].map(i => <div key={i} className="skeleton skeleton-card" style={{ height: 104 }} />)}
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(330px,1fr))', gap: 'var(--sp-4)' }}>
@@ -171,7 +171,7 @@ export default function Charts() {
 
   return (
     <div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(200px,1fr))', gap: 'var(--sp-4)', marginBottom: 'var(--sp-5)' }}>
+      <div className="kpi-grid" style={{ marginBottom: 'var(--sp-5)' }}>
         <StatCard label="FTA 样品" value={s.samples_total} hint="累计登记样品" tone="accent" />
         <StatCard label="菌株" value={s.isolates_total} hint="分离培养入库" />
         <StatCard label="逾期传代" value={s.due_overdue} hint="需立即处理" tone="danger" />

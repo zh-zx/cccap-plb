@@ -341,9 +341,9 @@ export default function PrintCenter() {
   return (
     <div className="print-layout">
       {/* 主区：选择记录 + 打印队列 */}
-      <div style={{ display: 'grid', gap: 'var(--sp-4)', minWidth: 0 }}>
+      <div className="stack-md" style={{ minWidth: 0 }}>
         <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <div style={{ padding: 'var(--sp-3) var(--sp-4)', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderBottom: '1px solid var(--border)' }}>
+          <div className="toolbar-row" style={{ padding: 'var(--sp-3) var(--sp-4)', borderBottom: '1px solid var(--border)' }}>
             <div className="seg" role="tablist" aria-label="数据源">
               <button className={kind === 'culture' ? 'on' : ''} onClick={() => changeKind('culture')}>菌株·培养物</button>
               <button className={kind === 'host' ? 'on' : ''} onClick={() => changeKind('host')}>菌株·寄主接种</button>
@@ -380,7 +380,7 @@ export default function PrintCenter() {
         </div>
 
         <div className="card" style={{ overflow: 'hidden' }}>
-          <div style={{ padding: 'var(--sp-4) var(--sp-5) var(--sp-2)', display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="toolbar-row" style={{ padding: 'var(--sp-4) var(--sp-5) var(--sp-2)' }}>
             <span className="label">打印队列 / 状态（{queue.length}）</span>
             {queue.length > QUEUE_PREVIEW && (
               <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setQueueAll(v => !v)}>
@@ -407,7 +407,7 @@ export default function PrintCenter() {
                       <td><StatusPill status={j.status} error={j.error} stale={j.stale_queued} /></td>
                       <td>
                         {CANCELABLE.has(j.status) ? (
-                          <div style={{ display: 'flex', gap: 4, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                          <div className="badge-group" style={{ justifyContent: 'flex-end', gap: 4 }}>
                             {(j.stale_queued || j.status === 'error' || j.status === 'pending') && (
                               <button className="btn btn-ghost btn-sm" disabled={cancelling === j.id} onClick={() => reprintJob(j.id)} title="确认打印机未出纸后重新派发：默认只回原打印代理，原代理不在线时由你决定是否改派">补打</button>
                             )}
@@ -430,7 +430,7 @@ export default function PrintCenter() {
       {/* 侧栏：打印设置 + 预览 + 提交 */}
       <div className="print-side">
         {!hasAgent && (
-          <div className="card card-pad" style={{ display: 'grid', gap: 6 }}>
+          <div className="card card-pad stack-sm">
             <span style={{ fontSize: 'var(--fs-sm)', display: 'inline-flex', alignItems: 'center', gap: 8 }}>
               <span className="agent-dot off" aria-hidden /> 打印代理离线：任务会先排队，代理上线后自动补发。
             </span>
@@ -441,7 +441,7 @@ export default function PrintCenter() {
           </div>
         )}
 
-        <div className="card card-pad" style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+        <div className="card card-pad stack-md">
           <div className="field">
             <span className="label">模板</span>
             <select className="select" value={templateId} onChange={e => setTemplateId(e.target.value)}>
@@ -450,7 +450,7 @@ export default function PrintCenter() {
             </select>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--sp-3)' }}>
+          <div className="grid-2" style={{ gap: 'var(--sp-3)' }}>
             <div className="field">
               <span className="label">打印代理</span>
               <select className="select" value={agentId} onChange={e => setAgentId(e.target.value)} title={AGENT_HINT}>
@@ -524,7 +524,7 @@ export default function PrintCenter() {
           <div className="label" style={{ marginBottom: -6 }}>预览</div>
           <iframe title="预览" sandbox="" srcDoc={preview} style={{ width: '100%', height: 240, border: '1px solid var(--border)', borderRadius: 8, background: 'var(--label-paper)' }} />
 
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div className="badge-group">
             <button className="btn btn-ghost" onClick={doPreview} disabled={!ready || busy}>预览</button>
             <button className="btn btn-primary" style={{ flex: 1 }} onClick={doPrint} disabled={!ready || busy}>
               {busy ? '处理中…' : `打印${ids.length ? `（${ids.length} 条）` : ''}`}
@@ -542,7 +542,7 @@ export default function PrintCenter() {
           <button className="btn btn-primary" disabled={!reassignTo} onClick={confirmReassign}>改派并补打</button>
         </>}
       >
-        <div style={{ display: 'grid', gap: 'var(--sp-3)' }}>
+        <div className="stack-sm">
           <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>{reassignHint}</div>
           <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
             原目标：{reassignFor?.printer_name || '默认打印机'}

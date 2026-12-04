@@ -129,10 +129,10 @@ export default function ArchiveBoxes() {
 
       {/* 搜索定位（本页主入口）：卡号/样品号都行，有无连字符均可 */}
       <div className="card card-pad" style={{ marginBottom: 'var(--sp-4)' }}>
-        <div style={{ display: 'flex', gap: 'var(--sp-3)', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <div className="toolbar-row" style={{ alignItems: 'flex-end' }}>
           <div className="field" style={{ flex: '1 1 320px', minWidth: 280 }}>
             <span className="label">搜索定位 · 卡号 / 样品号</span>
-            <div style={{ display: 'flex', gap: 8 }}>
+            <div className="badge-group">
               <input className="input" value={q} onChange={e => setQ(e.target.value)}
                 placeholder="输入卡号或样品号，如 BD-2024-01 / BD202401"
                 onKeyDown={e => { if (e.key === 'Enter') doLocate(); }} />
@@ -157,7 +157,7 @@ export default function ArchiveBoxes() {
         </div>
       ) : (
         <>
-          <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 'var(--sp-4)' }}>
+          <div className="toolbar-row" style={{ alignItems: 'flex-end', marginBottom: 'var(--sp-4)' }}>
             <div className="field" style={{ minWidth: 320 }}>
               <span className="label">选择归档盒</span>
               <select className="select" value={boxId} onChange={e => { setBoxId(e.target.value); setHighlight(null); }}>
@@ -214,7 +214,7 @@ export default function ArchiveBoxes() {
                     <div className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5, marginBottom: 8 }}>
                       这些卡直接挂在整个盒上、没指定具体孔位（历史数据常见）。需要精确定位时，在存储模块把卡改挂到具体孔位。
                     </div>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <div className="badge-group">
                       {grid.unpositioned.map(c => (
                         <button key={c.card_id} className="btn btn-ghost btn-sm"
                           title={`${c.card_no} · ${c.sample_count} 样品 · 点击看卡上样品`}
@@ -235,14 +235,14 @@ export default function ArchiveBoxes() {
       <Drawer open={!!openCard} onClose={() => setOpenCard(null)}
         title={`卡 ${openCard?.card.card_no || ''}${openCard?.well ? ` · 孔位 ${openCard.well}` : '（整盒挂卡）'}`}
         footer={
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div className="badge-group">
             <button className="btn btn-ghost" onClick={() => setOpenCard(null)}>关闭</button>
             <button className="btn btn-primary" onClick={() => { location.hash = '#/fta?tab=samples'; }}>在样品列表打开 →</button>
           </div>
         }>
         {openCard && (
-          <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div className="stack-md">
+            <div className="grid-2" style={{ gap: 12 }}>
               <div><div className="label">卡号</div><div className="mono" style={{ fontWeight: 600 }}>{openCard.card.card_no}</div></div>
               <div><div className="label">样品数</div><div className="num">{detail?.card.sample_count ?? openCard.card.sample_count}</div></div>
               <div><div className="label">归档位置</div><div>{grid?.box.title || '—'}{openCard.well ? ` / ${openCard.well}` : ''}</div></div>

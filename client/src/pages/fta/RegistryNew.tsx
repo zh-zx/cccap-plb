@@ -119,7 +119,7 @@ export default function RegistryNew() {
           回收流水号 <span className="mono">{result.return_id}</span>。
           样品目前只有编号——下一步补采样信息（寄主、地点、采样人等），可去样品管理逐个补录，或在「收样 → 采样信息」页按 Excel 批量导入。
         </p>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 'var(--sp-3)' }}>
+        <div className="badge-group" style={{ marginTop: 'var(--sp-3)' }}>
           <button className="btn btn-primary" title="打开收样台账：这批登记会作为一行出现在台账里，可查看编号段与补采样进度"
             onClick={() => { setResult(null); setView('ledger'); }}>查看收样台账</button>
           <a className="btn btn-ghost" href={samplesLink()} title="打开样品列表，并按本次登记的地区 / 样品年份预填筛选">去样品管理</a>
@@ -130,7 +130,7 @@ export default function RegistryNew() {
 
   const per = Number(form.sample_count) || 2;
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--sp-4)' }}>
+    <div className="stack-md">
       {/* 登记表单 / 收样台账 页内切换（样式与 FtaHub 组签一致，带白话 title） */}
       <div className="tabs" role="tablist" aria-label="收样登记 / 收样台账切换">
         <button type="button" role="tab" aria-selected={view === 'form'} className={`tab${view === 'form' ? ' active' : ''}`}
@@ -149,7 +149,7 @@ export default function RegistryNew() {
           在这里登记寄回的卡片，系统会自动、连续地分配样品编号。规则：地区码-年份-序号（如 TH-2026-01）；
           中国样品带省码（如 CN-2019-5320 = 云南 20 号）。
         </p>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-4)' }}>
+        <div className="toolbar-row" style={{ alignItems: 'flex-start' }}>
           <Field label="收样日期" hint="卡片寄到的日期，会记入回收流水；留空不影响编号。">
             <input className="input" type="date" value={form.received_date} onChange={set('received_date')} />
           </Field>
@@ -200,7 +200,7 @@ export default function RegistryNew() {
             <input className="input" value={form.note} onChange={set('note')} />
           </Field>
         </div>
-        <div style={{ display: 'flex', gap: 8, marginTop: 'var(--sp-4)', alignItems: 'center', flexWrap: 'wrap' }}>
+        <div className="toolbar-row" style={{ marginTop: 'var(--sp-4)' }}>
           <button className="btn btn-ghost" onClick={doPreview}><Eye size={16} />预览编号</button>
           <button className="btn btn-primary" onClick={submit} disabled={busy}>{busy ? '登记中…' : '确认登记'}</button>
           <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>建议先「预览编号」核对无误，再「确认登记」写入系统。</span>
@@ -209,7 +209,7 @@ export default function RegistryNew() {
 
       {preview && (
         <SectionCard eyebrow="编号预览" title={`将生成 ${preview.card_nos.length} 张卡 · ${preview.total_samples} 个样品`}>
-          <div style={{ display: 'flex', gap: 'var(--sp-5)', flexWrap: 'wrap', marginBottom: 'var(--sp-3)' }}>
+          <div className="toolbar-row" style={{ gap: 'var(--sp-5)', marginBottom: 'var(--sp-3)' }}>
             <div><span className="label">首卡号</span><div className="mono" style={{ fontSize: 'var(--fs-lg)' }}>{preview.card_nos[0]}</div></div>
             <div><span className="label">末卡号</span><div className="mono" style={{ fontSize: 'var(--fs-lg)' }}>{preview.card_nos[preview.card_nos.length - 1]}</div></div>
             <div><span className="label">样品总数</span><div className="num" style={{ fontSize: 'var(--fs-lg)' }}>{preview.total_samples}</div></div>

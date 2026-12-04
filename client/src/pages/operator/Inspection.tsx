@@ -401,7 +401,7 @@ export default function Inspection() {
         {batch ? (
           /* ② 有进行中的批次：横幅 + 提交 / 放弃 */
           <div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--sp-4)', alignItems: 'center' }}>
+            <div className="toolbar-row">
               <div>
                 <div className="label">检查范围</div>
                 <div style={{ fontWeight: 600 }}>{scopeLabel(batch)}</div>
@@ -489,7 +489,7 @@ export default function Inspection() {
               </div>
             )}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--sp-4)' }}>
+            <div className="toolbar-row" style={{ justifyContent: 'flex-end', marginTop: 'var(--sp-4)' }}>
               <button className="btn btn-primary" disabled={batchBusy} onClick={startBatch}>
                 <Play size={16} /> {batchBusy ? '创建中…' : '开始巡检'}
               </button>
@@ -504,7 +504,7 @@ export default function Inspection() {
           {/* ① 收集编号（双模式，v1.20.13 需求 4）：
               扫码模式 = 纯摄像头弹窗（无输入框、不弹平板输入法），收集后在页面列表确认/修改/删除再统一提交；
               手动模式 = 下面这个输入框（键盘打字或扫码枪打码+回车），两种模式最终都汇入同一个列表 */}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <div className="toolbar-row" style={{ alignItems: 'flex-end' }}>
             <button className="btn btn-primary" onClick={() => { setScanLog([]); setScanOpen(true); }}>
               <ScanLine size={18} /> 扫码模式
             </button>
@@ -529,7 +529,7 @@ export default function Inspection() {
           {items.length > 0 ? (
             <div className="card" style={{ marginTop: 'var(--sp-3)', padding: 'var(--sp-3) var(--sp-4)' }}>
               <div className="label" style={{ marginBottom: 8 }}>已收集 {items.length} 个编号（重复自动去重）</div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <div className="badge-group">
                 {items.map(i => (
                   <span key={i.id} className="pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 8px 6px 12px' }}>
                     <span className="mono" style={{ fontWeight: 600 }}>{i.isolate_no}</span>
@@ -579,7 +579,7 @@ export default function Inspection() {
           </div>
 
           {/* ④ 统一提交 */}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 'var(--sp-5)' }}>
+          <div className="toolbar-row" style={{ justifyContent: 'flex-end', marginTop: 'var(--sp-5)' }}>
             {items.length > 0 && (
               <button className="btn btn-ghost" disabled={submitting} onClick={clearItems}>清空列表</button>
             )}
@@ -605,7 +605,7 @@ export default function Inspection() {
               </div>
 
               {/* 模式 + 放回位置 */}
-              <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 'var(--sp-4)' }}>
+              <div className="toolbar-row" style={{ alignItems: 'flex-end', gap: 'var(--sp-4)', marginBottom: 'var(--sp-4)' }}>
                 <div className="field" style={{ flex: '0 0 auto' }}>
                   <span className="label">放回方式</span>
                   <div className="seg" role="tablist" aria-label="放回方式">
@@ -629,7 +629,7 @@ export default function Inspection() {
               </div>
 
               {/* 扫码输入 + 摄像头 */}
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              <div className="toolbar-row" style={{ alignItems: 'flex-end' }}>
                 <div className="field" style={{ flex: '1 1 320px', minWidth: 240 }}
                   title="扫码枪对准盒上的条码打码后回车；没有条码就直接输入盒名。精确匹配，重复扫码自动去重。">
                   <span className="label">扫码 / 输入盒名或编码，回车{pbMode === 'collect' ? '加入待放回' : '立即放回'}</span>
@@ -653,7 +653,7 @@ export default function Inspection() {
               </div>
 
               {/* 筛选 / 全选 / 已选计数 */}
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: 'var(--sp-4) 0 var(--sp-2)' }}>
+              <div className="toolbar-row" style={{ margin: 'var(--sp-4) 0 var(--sp-2)' }}>
                 <input className="input" style={{ flex: '1 1 200px', maxWidth: 320 }} placeholder="筛选：盒名 / 编码 / 设备"
                   value={pbFilter} onChange={e => setPbFilter(e.target.value)} aria-label="筛选冻存盒" />
                 {pbMode === 'collect' ? (
@@ -674,7 +674,7 @@ export default function Inspection() {
               {pbMode === 'collect' && pbSel.size > 0 && (
                 <div className="card" style={{ padding: 'var(--sp-3) var(--sp-4)', marginBottom: 'var(--sp-2)' }}>
                   <div className="label" style={{ marginBottom: 8 }}>待放回 {pbSel.size} 个（重复扫码自动去重）</div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  <div className="badge-group">
                     {[...pbSel].map(id => {
                       const b = pbBoxOpts.find(x => x.id === id);
                       return (
@@ -744,7 +744,7 @@ export default function Inspection() {
 
               {/* 批量放回 */}
               {pbMode === 'collect' && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 'var(--sp-4)' }}>
+                <div className="toolbar-row" style={{ justifyContent: 'space-between', marginTop: 'var(--sp-4)' }}>
                   <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
                     {pbTarget ? `放回到：${pbTargetLabel}` : '还没选放回位置 — 选好后才能批量放回'}
                   </span>
@@ -762,7 +762,7 @@ export default function Inspection() {
             </>
           )}
           {batch && (
-            <div style={{ borderTop: '1px solid var(--border)', marginTop: 'var(--sp-4)', paddingTop: 'var(--sp-4)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div className="toolbar-row" style={{ borderTop: '1px solid var(--border)', marginTop: 'var(--sp-4)', paddingTop: 'var(--sp-4)', justifyContent: 'space-between' }}>
               <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
                 异常上报完、盒子放回后，点「完成巡检」收尾——范围内未上报异常的菌株会自动记为「正常」。
               </span>
