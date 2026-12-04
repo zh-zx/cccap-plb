@@ -254,6 +254,11 @@ textarea.input{ min-height:96px; resize:vertical; }
 .table thead th{ position:sticky; top:56px; z-index:1; background:var(--surface-2);
   font-family:var(--font-ui); font-size:12px; font-weight:600;
   color:var(--text-dim); text-align:left; padding:11px 14px; border-bottom:1px solid var(--border-strong); }
+/* 表格位于局部滚动容器（卡片/抽屉/弹窗里 overflow:auto 的包裹层）时，sticky 相对的
+   滚动口就是容器本身：56px 是给页面级滚动避开顶栏用的，在这里会把表头往下压、盖住首行。
+   给包裹层（或表格自身）加 .table-scroll 即把偏移归零；页面级表格保持 56px 不变。 */
+.table-scroll .table thead th,
+.table.table-scroll thead th{ top:0; }
 .table td{ padding:12px 14px; border-bottom:1px solid var(--border); vertical-align:middle; }
 .table tbody tr:last-child td{ border-bottom:none; }
 .table tbody tr{ transition:background var(--t-fast) var(--ease); }

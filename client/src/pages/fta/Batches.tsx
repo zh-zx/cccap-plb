@@ -68,7 +68,7 @@ export default function Batches() {
         </div>
       </div>
 
-      <div className="card" style={{ overflow: 'auto' }}>
+      <div className="card table-scroll" style={{ overflow: 'auto' }}>
         <table className="table">
           <thead><tr>
             <SortTh label="编号段" col="card_no_start" sort={sort} onSort={(c) => { setPage(1); setSort(flipSort(sort, c)); }} />

@@ -296,7 +296,7 @@ export default function FileHub() {
 
       <SectionCard title={`文件索引（${total}）`} bleed>
         {loading ? <SkeletonLines rows={6} /> : (
-          <table className="table">
+          <table className="table table-scroll">
             <thead><tr>
               <th>名称</th><th>分类</th><th className="num">大小</th><th>修改时间</th>
               <th>来源</th><th>状态</th><th>备注</th><th className="ta-r">操作</th>
@@ -520,7 +520,7 @@ export default function FileHub() {
             </div>
           </div>
         )}
-        <table className="table">
+        <table className="table table-scroll">
           <thead><tr><th>名称</th><th>路径</th><th className="num">索引数</th><th>备注</th><th className="ta-r">操作</th></tr></thead>
           <tbody>
             {roots.map((r) => (

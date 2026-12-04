@@ -256,7 +256,7 @@ export default function ArchiveBoxes() {
                 detail.samples.length === 0 ? (
                   <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>这张卡还没有登记样品。</div>
                 ) : (
-                  <table className="table" style={{ width: '100%' }}>
+                  <table className="table table-scroll" style={{ width: '100%' }}>
                     <thead>
                       <tr><th>孔</th><th>样品号</th><th>寄主 / 品种</th><th>结果状态</th><th>采样日期</th></tr>
                     </thead>

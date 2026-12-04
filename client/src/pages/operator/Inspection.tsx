@@ -787,7 +787,7 @@ export default function Inspection() {
           ) : rows.length === 0 ? (
             <EmptyState icon={<ShieldCheck size={20} />} title="暂无未解决异常" hint="上报的异常解决后会从此列表移除" />
           ) : (
-            <div style={{ overflow: 'auto' }}>
+            <div className="table-scroll" style={{ overflow: 'auto' }}>
               <table className="table">
                 <thead><tr><th>菌株号</th><th>类别</th><th>问题</th><th>操作人</th><th className="num">时间</th><th className="ta-r" style={{ width: 100 }}>操作</th></tr></thead>
                 <tbody>
@@ -822,7 +822,7 @@ export default function Inspection() {
             <EmptyState icon={<ClipboardList size={20} />} title="还没有巡检批次"
               hint="点上方「开始巡检」创建第一批：之后每次巡检（含自动补记的正常菌株）都会在这里留一条记录" />
           ) : (
-            <div style={{ overflow: 'auto' }}>
+            <div className="table-scroll" style={{ overflow: 'auto' }}>
               <table className="table">
                 <thead><tr><th>巡检日期</th><th>范围</th><th>类别</th><th>状态</th><th>汇总</th><th>操作人</th><th className="num">提交时间</th></tr></thead>
                 <tbody>

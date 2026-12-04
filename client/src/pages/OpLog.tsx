@@ -37,7 +37,7 @@ export default function OpLog() {
         <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>共 {rows.length} 条</span>
       </div>
 
-      <div className="card" style={{ overflow: 'auto' }}>
+      <div className="card table-scroll" style={{ overflow: 'auto' }}>
         <table className="table">
           <thead><tr><th className="num">时间</th><th>菌株号</th><th>操作</th><th>操作人</th><th className="num">日期</th></tr></thead>
           <tbody>

@@ -64,7 +64,7 @@ export default function Dict() {
         {addErr && <span style={{ color: 'var(--danger)', fontSize: 'var(--fs-xs)', alignSelf: 'center' }}>⚠️ {addErr}</span>}
       </div>
 
-      <div className="card" style={{ overflow: 'hidden' }}>
+      <div className="card table-scroll" style={{ overflow: 'hidden' }}>
         {loading ? (
           <div style={{ padding: 'var(--sp-5)' }}><SkeletonLines rows={6} /></div>
         ) : (

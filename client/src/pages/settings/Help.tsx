@@ -97,7 +97,7 @@ export default function Help() {
 
           <div>
             <SubTitle>四种角色</SubTitle>
-            <table className="table">
+            <table className="table table-scroll">
               <thead><tr><th style={{ width: 110 }}>角色</th><th>能做什么</th></tr></thead>
               <tbody>
                 <tr><td><span className="pill">只读</span></td><td>查询 / 看 / 统计 / 地图；不能改任何数据</td></tr>
@@ -203,7 +203,7 @@ export default function Help() {
 
           <div>
             <SubTitle>打印队列与状态</SubTitle>
-            <table className="table">
+            <table className="table table-scroll">
               <thead><tr><th style={{ width: 100 }}>状态</th><th>含义</th><th style={{ width: 150 }}>能否取消</th></tr></thead>
               <tbody>
                 <tr><td><span className="pill">待派发</span></td><td>代理不在线，任务先排队；代理上线自动补发</td><td>可取消</td></tr>

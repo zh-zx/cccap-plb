@@ -176,7 +176,7 @@ export default function Todos({ user }: { user?: any }) {
                   {needsResourcing.length > 0 && (
                     <div>
                       <div className="label" style={{ marginBottom: 6 }}>已停保 · 建议向原保存单位重新索要（{needsResourcing.length} 株；日后重新录入活化/转管自动恢复「在保」）</div>
-                      <div style={{ overflow: 'auto', maxHeight: 280 }}>
+                      <div className="table-scroll" style={{ overflow: 'auto', maxHeight: 280 }}>
                         <table className="table">
                           <thead><tr><th>菌株号</th><th>保藏状态</th><th>来源院所（原保存单位）</th><th>地区 / 年份</th><th>备注</th></tr></thead>
                           <tbody>
@@ -198,7 +198,7 @@ export default function Todos({ user }: { user?: any }) {
                   {poorHealth.length > 0 && (
                     <div>
                       <div className="label" style={{ marginBottom: 6 }}>仍在保 · 状态差 / 长势不良预警（{poorHealth.length} 株，需优先关注或提前联系备份）</div>
-                      <div style={{ overflow: 'auto', maxHeight: 280 }}>
+                      <div className="table-scroll" style={{ overflow: 'auto', maxHeight: 280 }}>
                         <table className="table">
                           <thead><tr><th>菌株号</th><th>状态</th><th>预警原因</th><th>来源院所</th><th className="num">最近活化</th></tr></thead>
                           <tbody>

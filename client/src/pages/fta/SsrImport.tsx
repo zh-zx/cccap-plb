@@ -216,7 +216,7 @@ export default function SsrImport() {
             </div>
           )}
           {preview.matched.length > 0 && (
-            <div className="card" style={{ overflow: 'auto', marginBottom: 'var(--sp-4)' }}>
+            <div className="card table-scroll" style={{ overflow: 'auto', marginBottom: 'var(--sp-4)' }}>
               <table className="table">
                 <thead><tr><th>样品号</th><th>卡号</th><th>Excel 行</th><th>基因型（旧 → 新）</th><th>等位数据</th><th>将写入</th></tr></thead>
                 <tbody>
@@ -268,7 +268,7 @@ export default function SsrImport() {
           <p className="muted" style={{ margin: '0 0 var(--sp-3)', fontSize: 'var(--fs-sm)' }}>
             写入模式 {MODE_LABEL[(result.mode as Mode)] || result.mode}；原表已归档（导入档案 <span className="mono">{result.import_id}</span>）。
           </p>
-          <div className="card" style={{ overflow: 'auto' }}>
+          <div className="card table-scroll" style={{ overflow: 'auto' }}>
             <table className="table">
               <thead><tr><th>样品号</th><th>卡号</th><th>更新的字段</th><th>仅补空跳过</th></tr></thead>
               <tbody>

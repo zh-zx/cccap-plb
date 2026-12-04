@@ -159,7 +159,7 @@ export default function AiAccess() {
         ) : tokens.length === 0 ? (
           <EmptyState icon={<KeyRound size={20} />} title="还没有发过钥匙" hint="点右上「+ 发一把钥匙」给某个人开通 AI 接入" />
         ) : (
-          <table className="table">
+          <table className="table table-scroll">
             <thead><tr>
               <th>给谁</th><th>权限</th><th>状态</th><th>最近用</th><th className="num">次数</th><th className="ta-r">操作</th>
             </tr></thead>
@@ -216,7 +216,7 @@ export default function AiAccess() {
         ) : audit.length === 0 ? (
           <EmptyState icon={<ScrollText size={20} />} title="还没有 AI 调用记录" hint="发钥匙并让 AI 接入调用后，这里会逐条留痕" />
         ) : (
-          <table className="table">
+          <table className="table table-scroll">
             <thead><tr><th style={{ width: 170 }}>时间</th><th>令牌名</th><th>工具</th><th className="ta-r">结果</th></tr></thead>
             <tbody>
               {audit.map(r => {

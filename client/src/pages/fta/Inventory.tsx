@@ -227,7 +227,7 @@ export default function Inventory() {
           stats && typeRows.length > 0 ? (
             <>
               <div className="muted" style={{ fontSize: 'var(--fs-xs)', padding: '0 0 var(--sp-3)' }}>点列头可按该列排序（多维表格用法）。</div>
-              <div style={{ overflow: 'auto' }}>
+              <div className="table-scroll" style={{ overflow: 'auto' }}>
                 <table className="table">
                   <thead><tr>
                     <SortTh label="卡类型" col="title_zh" sort={typeSort} onSort={sortType} />
@@ -269,7 +269,7 @@ export default function Inventory() {
                 <InventoryChart byYear={stats.byYear} />
               </Suspense>
               <div className="muted" style={{ fontSize: 'var(--fs-xs)', padding: 'var(--sp-3) 0 var(--sp-2)' }}>点列头可按该列排序（多维表格用法）。</div>
-              <div style={{ overflow: 'auto' }}>
+              <div className="table-scroll" style={{ overflow: 'auto' }}>
                 <table className="table">
                   <thead><tr>
                     <SortTh label="年份" col="year" sort={yearSort} onSort={sortYear} />
@@ -311,7 +311,7 @@ export default function Inventory() {
             <EmptyState icon={<Package size={20} />} title="还没有采购记录"
               hint={canWrite ? '先补录历史采购，库存数字才能对上。点右上「新建采购」开始；不知道规格可选「未记类型」。' : '采购记录由管理员/编辑登记，登记后这里可查看。'} />
           ) : (
-            <div style={{ overflow: 'auto' }}>
+            <div className="table-scroll" style={{ overflow: 'auto' }}>
               <table className="table">
                 <thead><tr>
                   <th>卡类型</th><th className="num">数量</th><th>采购日期</th><th>供应商</th><th>备注</th>
@@ -368,7 +368,7 @@ export default function Inventory() {
             <EmptyState icon={<Wrench size={20} />} title="还没有损耗记录"
               hint={canWrite ? '没有损耗就不用登记，库存不受影响；发生破损/过期/写废时点右上「登记损耗」记一笔。' : '损耗记录由管理员/编辑登记，登记后这里可查看。'} />
           ) : (
-            <div style={{ overflow: 'auto' }}>
+            <div className="table-scroll" style={{ overflow: 'auto' }}>
               <table className="table">
                 <thead><tr>
                   <th>卡类型</th><th className="num">数量</th><th>损耗日期</th><th>原因</th><th>备注</th>

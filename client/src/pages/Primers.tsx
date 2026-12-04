@@ -228,7 +228,7 @@ export default function Primers() {
           </Toolbar>
           <SectionCard title={`引物台账（${total}）`} bleed>
             {loading ? <SkeletonLines rows={6} /> : (
-              <table className="table">
+              <table className="table table-scroll">
                 <thead><tr>
                   <th>名称</th><th>序列</th><th>5' 修饰</th><th>3' 修饰</th><th>纯度</th>
                   <th className="num">Tm ℃</th><th className="num">余量</th><th>位置</th><th>供应商</th><th className="ta-r">操作</th>
@@ -279,7 +279,7 @@ export default function Primers() {
           </Toolbar>
           <SectionCard title={`引物对（${pairs.length}）`} bleed>
             {pairLoading ? <SkeletonLines rows={4} /> : (
-              <table className="table">
+              <table className="table table-scroll">
                 <thead><tr>
                   <th>名称</th><th>正向 → 反向</th><th>目标</th><th>Marker</th><th className="num">预期产物 bp</th><th className="ta-r">操作</th>
                 </tr></thead>

@@ -89,6 +89,12 @@ docs/plans/          phase0–phase5 + phaseN 实施计划
 
 ## 设计硬标准（§17/§18/§19）
 
+> **【强制规约】**（v1.29.1 起，用户定稿，任何 UI 改动前必须逐条遵守）：
+> 1. 所有颜色、间距、圆角、阴影、动效必须只用 `client/src/styles/theme.css` 令牌与工具类，严禁硬编码颜色或写组件内联动画；
+> 2. 页面标题/区块卡/页签/弹窗/抽屉/空态/骨架屏/状态徽标必须复用 `client/src/components/ui.tsx` 原语，严禁另起炉灶；
+> 3. 必须同时兼容 4 种权限（admin/editor/viewer/operator）、3 种设备（桌面/平板/手机≤640px）与亮暗双模 + 5 套主题色；
+> 4. 禁止修改无关功能；完成后必须运行 `npm run verify`（含 Gate 1 安全与视觉门禁）并贴出全绿输出。
+
 - **设计宪法**：[docs/specs/ui-design-constitution.md](docs/specs/ui-design-constitution.md)（v1.27.0 起）。令牌表、组件原语、动效表、角色×设备验收矩阵都在那里；改动任何页面/组件/主题/动效前先读它。旧的 [统一界面、动效与性能规约](docs/specs/2026-12-03-ui-motion-performance-standard.md) 仍作为性能与验收背景保留。
 - **基调**：白底科研工作台（浅灰绿 `#F5F7F6` 底 + 四阶梯表面 + 深墨文字 + 苔绿 accent），不是通用后台模板。每块 UI 完成后走「截图自检 → 挑刺 → 迭代」回路。
 - **颜色只能来自令牌**：`client/src/styles/theme.css` 的 CSS 变量（`--bg/--rail/--surface/--surface-2/--surface-hover/--surface-elevated/--topbar-bg/--text/--text-dim/--text-mute/--border/--border-strong`、`--accent/--accent-strong/--accent-contrast`、`--ok/--warn/--danger/--info`、`--label-*`；`--ash-0..900` 与 `--paper/--accent-2` 为兼容保留）。派生色用 `color-mix`（`--accent-soft/--accent-ring/--accent-hover-row`）。**禁止硬编码颜色**。

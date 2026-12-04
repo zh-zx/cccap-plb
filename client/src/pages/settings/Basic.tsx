@@ -613,7 +613,7 @@ export default function Basic() {
         ) : backups.length === 0 ? (
           <EmptyState icon={<Database size={20} />} title="还没有备份" hint="点右上「立即备份」生成第一份快照" />
         ) : (
-          <table className="table">
+          <table className="table table-scroll">
             <thead><tr><th>文件名</th><th className="num">大小</th><th className="num">时间</th><th className="ta-r">操作</th></tr></thead>
             <tbody>
               {backups.map(b => (
@@ -711,7 +711,7 @@ function DataAuditSection() {
             </span>
             <span className="muted">扫描时间：{fmtTime(Date.parse(report.scanned_at))}</span>
           </div>
-          <table className="table">
+          <table className="table table-scroll">
             <thead><tr><th>巡检项</th><th className="num">异常数</th><th className="ta-r">明细</th></tr></thead>
             <tbody>
               {report.checks.map(c => (

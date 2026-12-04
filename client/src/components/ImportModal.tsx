@@ -72,7 +72,7 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
       {rows.length > 0 && (
         <div style={{ marginBottom: 'var(--sp-4)' }}>
           <div className="label" style={{ marginBottom: 8 }}>② 预览（前 5 行）</div>
-          <div className="card" style={{ overflow: 'auto' }}>
+          <div className="card table-scroll" style={{ overflow: 'auto' }}>
             <table className="table"><thead><tr>{headers.map(h => <th key={h}>{h}</th>)}</tr></thead>
             <tbody>{rows.slice(0, 5).map((r: any, i: number) => <tr key={i}>{headers.map(h => <td key={h} className="mono">{String(r[h] ?? '')}</td>)}</tr>)}</tbody></table>
           </div>
@@ -95,7 +95,7 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
                 {(() => { const hidden = rows.length - (res.updated || 0) - (res.skipped || 0) - res.errors.length; return hidden > 0 ? `，另有 ${hidden} 行错误未逐条列出` : ''; })()}
                 ）
               </div>
-              <div className="card" style={{ overflow: 'auto', maxHeight: 240 }}>
+              <div className="card table-scroll" style={{ overflow: 'auto', maxHeight: 240 }}>
                 <table className="table">
                   <thead><tr><th style={{ width: 90 }}>Excel 行号</th><th style={{ width: 160 }}>样品/批次编号</th><th>问题</th></tr></thead>
                   <tbody>{res.errors.slice(0, 50).map((e: any, i: number) => (

@@ -211,7 +211,7 @@ export default function Isolates() {
         </div>
       </div>
       {view==='list' && <>
-      <div className="card" style={{overflow:'auto'}}>
+      <div className="card table-scroll" style={{overflow:'auto'}}>
         <table className="table"><thead><tr><th style={{width:36}}><input type="checkbox" checked={allSel} onChange={toggleAll} title="全选本页"/></th><th>菌株号</th><th>状态</th><th className="num">分离年</th><th>地区</th><th>省/州</th><th>寄主</th><th>来源院所</th><th className="num">最近活化</th><th>巡检</th><th>到期</th></tr></thead>
         <tbody>{rows.map(iso=>{
           const isStopped = STOPPED_SET.has(iso.status||'');
@@ -325,7 +325,7 @@ export default function Isolates() {
             {detail.tubes.length === 0 ? (
               <div style={{ padding: 'var(--sp-5)' }}><EmptyState title="尚无冻存管" hint="登记传代并转回冻存管后会出现在这里" /></div>
             ) : (
-              <div style={{ overflow: 'auto' }}>
+              <div className="table-scroll" style={{ overflow: 'auto' }}>
                 <table className="table"><thead><tr><th>介质</th><th>装管日期</th><th>状态</th><th style={{ minWidth: 160 }}>位置</th></tr></thead>
                 <tbody>{detail.tubes.map((t:any)=><tr key={t.id}><td>{t.medium||'—'}</td><td className="num">{t.filled_date||'—'}</td><td><span className={`pill ${t.status==='在存'?'ok':''}`}>{t.status}</span></td><td className="muted" style={{ fontSize:'var(--fs-sm)' }}>{t.storage_path||'—'}</td></tr>)}</tbody></table>
               </div>
@@ -456,7 +456,7 @@ export default function Isolates() {
         {impRows.length>0 && (
           <div style={{marginBottom:'var(--sp-4)'}}>
             <div className="label" style={{marginBottom:8}}>② 预览（前 5 行）</div>
-            <div className="card" style={{overflow:'auto'}}>
+            <div className="card table-scroll" style={{overflow:'auto'}}>
               <table className="table"><thead><tr>{impHeaders.map(h=><th key={h}>{h}</th>)}</tr></thead>
               <tbody>{impRows.slice(0,5).map((r:any,i:number)=><tr key={i}>{impHeaders.map(h=><td key={h} className="mono">{String(r[h]??'')}</td>)}</tr>)}</tbody></table>
             </div>

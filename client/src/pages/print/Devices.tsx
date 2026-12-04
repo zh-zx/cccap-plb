@@ -137,7 +137,7 @@ export default function Devices() {
             eyebrow={online ? '代理在线' : '代理离线'}
             title={<span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}><ShieldCheck size={16} /> {list[0]?.agentName || aid}</span>}
           >
-            <div style={{ overflowX: 'auto' }}>
+            <div className="table-scroll" style={{ overflowX: 'auto' }}>
               <table className="table dev-table">
                 <thead>
                   <tr>

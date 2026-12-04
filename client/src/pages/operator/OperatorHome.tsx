@@ -176,7 +176,7 @@ export default function OperatorHome({ user }: { user?: any }) {
             {rows.length === 0 ? (
               <EmptyState icon={<CheckCircle2 size={20} />} title="该分类下暂无待处理项" hint="切换上方分类查看其它待办；处理完成后这里会自动消失" />
             ) : (
-              <div style={{ overflow: 'auto', maxHeight: 340 }}>
+              <div className="table-scroll" style={{ overflow: 'auto', maxHeight: 340 }}>
                 <table className="table">
                   <thead>
                     <tr>

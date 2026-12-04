@@ -16,6 +16,24 @@
 
 ---
 
+## [1.29.1] - 2026-12-04
+### 修复 Fixed — 全站表格表头压住首行（菌种库发现 → 全站扫尾）
+
+> 根因：`.table thead th` 的 `position:sticky; top:56px` 是给**页面级滚动**避开固定顶栏（56px）用的；当表格处于**局部滚动容器**（卡片 `overflow:auto/hidden`、抽屉 body、弹窗 body）内时，sticky 相对的滚动口变成容器本身，56px 偏移把表头往下压、盖住首行数据（实测重叠 49px）。全站 44 张表格全部位于 SectionCard / 卡片内联 overflow / modal·drawer body 等裁剪容器内，即全站同病。
+
+- **theme.css 新增工具类规则** `.table-scroll .table thead th, .table.table-scroll thead th{ top:0 }`：滚动包裹层加 `table-scroll`（或 SectionCard/抽屉宿主里给表格自身加）即把偏移归零；页面级表格（文档滚动）保持 56px 不变，视觉零回归。
+- **全站扫尾：27 个文件 / 44 张表 1:1 覆盖**（每个含表文件内 `table-scroll` 与 `<table` 计数逐一相等）：
+  - 包裹层加类：`OpLog`、`Dict`、`Todos`×2、`ImportModal`×2、`fta/Batches`、`fta/Inventory`×4、`fta/Ledger`、`fta/RegistryNew`、`fta/Samples`、`fta/SamplingImport`×3、`fta/SeqBatches`×2、`fta/SsrImport`×2、`operator/BatchRecord`、`operator/Inspection`×2、`operator/OperatorHome`、`print/Devices`、`print/PrintCenter`、`settings/Users`；
+  - SectionCard / 抽屉宿主内给表格自身加类：`FileHub`×2、`Primers`×2、`settings/AiAccess`×2、`settings/Basic`×2、`settings/Help`×2、`settings/Thresholds`、`fta/ArchiveBoxes`；
+  - 菌种库页面族（首轮已修，本版合并交付）：`isolate/Isolates`×3、`isolate/Due`。
+  - 未改动任何业务逻辑与无关功能；4 处不含表格的 overflow 元素逐一排除，零误伤。
+
+#### 强制验收记录
+- **`npm run verify` 全绿（EXIT=0）**：`[PASS] Gate 1/3 静态安全、UI 风格与卫生扫描` · 后端 `tests 265 / pass 265 / fail 0` · `[PASS] Gate 2/3` · `[PASS] Gate 3a/3 tsc` · `[PASS] Gate 3b/3 build`。日志 `C:/tmp/verify-1291-sweep.log`。
+- **浏览器 E2E（预览 7802，dist 产物，DOM 几何测量）**：遍历 20+ 路由/页签 + 导入弹窗，累计 35 次表格渲染采样（去重约 24 张），**全部 `th` 计算样式 `top:0px`、表头底与首行顶重叠 0px、异常 0**——含操作记录、菌种库、FTA（批次/库存/样品/台账）、设置 5 页签、文件库、字典、引物、操作员巡检/待办、打印中心/设备、弹窗内表。暗色复测（操作记录、设置-帮助）同 0px；375×812 移动端复测 0px 且页面无横向溢出。验收后已复位亮色 + 桌面视口。
+
+---
+
 ## [1.29.0] - 2026-12-04
 ### 在线底图接入：设置里 9 家服务商全部真正可用（P0–P4 一次性交付）
 

@@ -94,7 +94,7 @@ export default function Thresholds() {
       ) : rules.length === 0 ? (
         <EmptyState icon={<TimerReset size={20} />} title="还没有阈值规则" hint="点右上「新增规则」创建第一条" />
       ) : (
-        <table className="table">
+        <table className="table table-scroll">
           <thead>
             <tr>
               <th>规则（key）</th>

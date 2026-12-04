@@ -87,7 +87,7 @@ export default function Users() {
         </>
       } />
 
-      <div className="card" style={{ overflow: 'hidden' }}>
+      <div className="card table-scroll" style={{ overflow: 'hidden' }}>
         {loading ? (
           <div style={{ padding: 'var(--sp-5)' }}><SkeletonLines rows={4} /></div>
         ) : users.length === 0 ? (

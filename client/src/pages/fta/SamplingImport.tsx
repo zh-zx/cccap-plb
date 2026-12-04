@@ -148,7 +148,7 @@ export default function SamplingImport() {
             <b>请在 Excel 里加一列</b>（列名随意，如 System Sample No.），每行填入对应的系统样品编号（或直接填系统卡号，系统会把信息下发给该卡上全部样品），保存后重新上传。
             {needsPrep.year_mode || needsPrep.country_mode ? ` 本次对照范围：样品年份 ${needsPrep.year_mode || '—'} · 地区 ${needsPrep.country_mode || '—'}。` : ''}
           </p>
-          <div className="card" style={{ overflow: 'auto' }}>
+          <div className="card table-scroll" style={{ overflow: 'auto' }}>
             <table className="table">
               <thead><tr><th>表内「FTA Card No.」原值</th><th>系统现有卡号（同国同年）</th></tr></thead>
               <tbody>
@@ -176,7 +176,7 @@ export default function SamplingImport() {
             。写入模式：<b>{MODE_LABEL[mode]}</b>。
           </p>
           {preview.matched.length > 0 && (
-            <div className="card" style={{ overflow: 'auto', marginBottom: 'var(--sp-4)' }}>
+            <div className="card table-scroll" style={{ overflow: 'auto', marginBottom: 'var(--sp-4)' }}>
               <table className="table">
                 <thead><tr><th>样品号</th><th>卡号</th><th>Excel 行</th><th>将更新（旧 → 新）</th></tr></thead>
                 <tbody>
@@ -238,7 +238,7 @@ export default function SamplingImport() {
             写入模式 {MODE_LABEL[(result.mode as Mode)] || result.mode}；原表已归档（导入档案 <span className="mono">{result.import_id}</span>）。
             每个样品整行原值已存入采样信息存档。
           </p>
-          <div className="card" style={{ overflow: 'auto' }}>
+          <div className="card table-scroll" style={{ overflow: 'auto' }}>
             <table className="table">
               <thead><tr><th>样品号</th><th>卡号</th><th>更新的字段</th><th>仅补空跳过</th></tr></thead>
               <tbody>

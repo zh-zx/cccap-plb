@@ -336,7 +336,7 @@ export default function BatchRecord() {
           ) : recent.length === 0 ? (
             <EmptyState icon={<ClipboardList size={20} />} title="暂无工作记录" hint="提交本页录入后，记录会显示在这里" />
           ) : (
-            <div style={{ overflow: 'auto' }}>
+            <div className="table-scroll" style={{ overflow: 'auto' }}>
               <table className="table">
                 <thead><tr><th>日期</th><th>操作</th><th className="num">株数</th><th>操作人</th></tr></thead>
                 <tbody>

@@ -102,7 +102,7 @@ export default function RegistryNew() {
         <p style={{ margin: '0 0 var(--sp-3)' }}>
           本次共登记 <b className="num">{result.card_count}</b> 张卡、<b className="num">{result.sample_count_total}</b> 个样品，编号已连续分配：
         </p>
-        <div className="card" style={{ overflow: 'auto' }}>
+        <div className="card table-scroll" style={{ overflow: 'auto' }}>
           <table className="table">
             <thead><tr><th>卡号</th><th>该卡的样品编号</th></tr></thead>
             <tbody>

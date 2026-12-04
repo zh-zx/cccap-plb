@@ -393,7 +393,7 @@ export default function PrintCenter() {
               {hasAgent ? '暂无打印任务 — 提交打印后会在此显示状态。' : NO_AGENT_HINT}
             </div>
           ) : (
-            <div style={{ overflowX: 'auto', ...(queueAll ? { maxHeight: '48vh', overflowY: 'auto' as const } : {}) }}>
+            <div className="table-scroll" style={{ overflowX: 'auto', ...(queueAll ? { maxHeight: '48vh', overflowY: 'auto' as const } : {}) }}>
               <table className="table">
                 <thead><tr><th className="num">时间</th><th>模板</th><th className="num">数量</th><th>目标</th><th>方式</th><th>状态</th><th className="ta-r">操作</th></tr></thead>
                 <tbody>

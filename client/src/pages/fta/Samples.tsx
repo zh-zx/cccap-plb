@@ -545,7 +545,7 @@ export default function Samples() {
         <div className="muted" style={{ fontSize: 'var(--fs-sm)', margin: '0 0 var(--sp-2) 2px' }}>
           看某个样品的完整信息：<b>点它那一行</b>（或行尾「详情」）——寄主 / 采样人 / 检测进度 / 基因型与结果 / DNA 保存位置都在详情里。
         </div>
-        <div className="card" style={{ overflow: 'auto' }}>
+        <div className="card table-scroll" style={{ overflow: 'auto' }}>
           <table className="table">
             <thead><tr>
               <th style={{ width: 36 }}><input type="checkbox" style={{ accentColor: 'var(--accent)', cursor: 'pointer' }} checked={allChecked} onChange={toggleAll} title="全选 / 取消本页" /></th>

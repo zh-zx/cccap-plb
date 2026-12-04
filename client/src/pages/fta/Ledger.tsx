@@ -177,7 +177,7 @@ export default function Ledger({ onGoRegister }: { onGoRegister: () => void }) {
           </div>
         </div>
       ) : (
-        <div className="card" style={{ overflow: 'auto' }}>
+        <div className="card table-scroll" style={{ overflow: 'auto' }}>
           {loading ? <div style={{ padding: 'var(--sp-4)' }}><SkeletonLines rows={6} /></div> : (
             <table className="table">
               <thead><tr>

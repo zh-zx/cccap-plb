@@ -191,7 +191,7 @@ export default function SeqBatches() {
             hint={q ? '换个关键词，或清空搜索看全部批次。' : canWrite ? '点右上「新建批次」创建第一个送测批次，再到「样品」页勾选样品加入批次。' : '请让管理员/编辑先创建送测批次；创建后可在这里查看批次与结果文件路径。'} />
         </div>
       ) : (
-        <div className="card" style={{ overflow: 'auto' }}>
+        <div className="card table-scroll" style={{ overflow: 'auto' }}>
           <table className="table">
             <thead><tr>
               <th>批次号</th><th className="num">送测日期</th><th>实验室</th><th className="num">样品数</th><th>备注</th><th className="ta-r">操作</th>
@@ -318,7 +318,7 @@ export default function SeqBatches() {
                     hint={canWrite ? '用上面的搜索把样品加入本批；或到「样品」页勾选多个样品点「送测」整批加入。' : '样品由管理员/编辑在「样品」页或本页加入。'} />
                 </div>
               ) : (
-                <div className="card" style={{ marginTop: 6, overflow: 'auto' }}>
+                <div className="card table-scroll" style={{ marginTop: 6, overflow: 'auto' }}>
                   <table className="table">
                     <thead><tr>
                       <th>样品号</th><th>地区</th><th>寄主</th><th>结果</th><th>结果文件路径</th>
