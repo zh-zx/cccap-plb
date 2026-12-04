@@ -323,6 +323,7 @@ export function runMigrations() {
   cleanTrailingWs(); // 脏编号清洗必须在计数器播种之前（播种按清洗后的值解析）
   seedCounters();
   seedLabelPresets();
+  seedBoxLabelPreset();
   seedSettings();
   seedDict();
   seedStatus();
@@ -376,6 +377,21 @@ function seedLabelPresets() {
     { type: 'text', bind: 'batch', x: 2, y: 13, fontSize: 7 },
     { type: 'barcode', symbology: 'code128', bind: 'code', x: 2, y: 18, w: 34, h: 8 },
   ]);
+}
+
+// 冻存盒标签预设（v1.26.0）：独立幂等种入——存量库已有其它模板时也能补上；
+// 预设不可改删（标签路由统一拦截），因此 guard 只需判断「这个类型的预设是否已存在」。
+function seedBoxLabelPreset() {
+  const c = get("SELECT COUNT(*) c FROM label_template WHERE is_preset=1 AND type='box'");
+  if (c && c.c > 0) return;
+  const elements = [
+    { type: 'text', bind: 'name', x: 2, y: 1.5, fontSize: 10 },
+    { type: 'text', bind: 'path', x: 2, y: 7, fontSize: 6.5 },
+    { type: 'text', bind: 'capacity', x: 2, y: 11, fontSize: 6 },
+    { type: 'barcode', symbology: 'code128', bind: 'code', x: 2, y: 15, w: 34, h: 8 },
+  ];
+  run('INSERT INTO label_template (id,name,type,width,height,shape,dpi,output_kind,elements_json,is_preset) VALUES (?,?,?,?,?,?,?,?,?,1)',
+    [crypto.randomUUID(), '冻存盒标签·预设', 'box', 50, 25, 'rounded', 203, 'html', JSON.stringify(elements)]);
 }
 
 function seedSettings() {

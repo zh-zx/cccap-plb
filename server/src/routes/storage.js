@@ -53,7 +53,7 @@ function overviewBoxStats() {
   };
 }
 function boxRow(box, level, statsFor) {
-  return { id: box.id, name: box.name, ...statsFor(box.id), level: level ?? null };
+  return { id: box.id, name: box.name, code: box.code || '', ...statsFor(box.id), level: level ?? null };
 }
 
 // 阶段N（操作员工作流）B2：存储总览（设备 → 盒）。
@@ -94,5 +94,50 @@ export default async function storageRoutes(fastify) {
       };
     });
     return { tree };
+  });
+
+  // v1.26.0：冻存盒清单（打印中心「冻存盒」类别 / 巡检批量放回的数据源）。
+  // ?q= 按盒名、编码、设备/层路径模糊过滤（不区分大小写）；?limit= 默认 100、最多 500；
+  // ?domain= 可选 isolate / fta_dna（operator 固定菌域，且显式请求 fta_dna 一律 403）。
+  // 一次性把整棵树读进内存再组路径，避免逐盒回溯造成 N+1（与 v1.25.5 加固同思路）。
+  fastify.get('/api/storage/boxes', { preHandler: [authMiddleware] }, async (req, reply) => {
+    const isOp = req.user.role === 'operator';
+    if (isOp && req.query.domain === 'fta_dna') {
+      return reply.status(403).send({ error: 'FTA 卡管理不向操作员开放，请联系管理员' });
+    }
+    const dom = isOp ? 'isolate' : (['isolate', 'fta_dna'].includes(req.query.domain) ? req.query.domain : null);
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const limit = Math.max(1, Math.min(500, parseInt(req.query.limit, 10) || 100));
+    const nodes = all('SELECT id, parent_id, kind, code, name, meta_json, domain FROM storage_node');
+    const byId = new Map(nodes.map(n => [n.id, n]));
+    const pathOf = (box) => {
+      const segs = [];
+      let cur = box.parent_id ? byId.get(box.parent_id) : null;
+      let depth = 0;
+      while (cur && ++depth <= 16) {
+        segs.unshift(cur.name || cur.code || '');
+        cur = cur.parent_id ? byId.get(cur.parent_id) : null;
+      }
+      return segs.filter(Boolean);
+    };
+    const statsFor = overviewBoxStats();
+    const rows = [];
+    for (const b of nodes) {
+      if (b.kind !== 'box') continue;
+      const bDomain = b.domain || 'isolate';
+      if (dom && bDomain !== dom) continue;
+      const segs = pathOf(b);
+      const path = segs.join(' / ');
+      if (q && !`${b.name || ''} ${b.code || ''} ${path}`.toLowerCase().includes(q)) continue;
+      const meta = safeMeta(b.meta_json);
+      rows.push({
+        id: b.id, name: b.name || '', code: b.code || '', domain: bDomain,
+        device: segs[0] || '', level: segs.slice(1).join(' / '), path,
+        rows: meta.rows || null, cols: meta.cols || null,
+        ...statsFor(b.id),
+      });
+    }
+    rows.sort((a, b) => (a.path || '').localeCompare(b.path || '', 'zh') || (a.name || '').localeCompare(b.name || '', 'zh'));
+    return { rows: rows.slice(0, limit), total: rows.length, domain: dom };
   });
 }

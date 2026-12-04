@@ -45,7 +45,7 @@ export default async function labelRoutes(fastify) {
     }
     const t = get('SELECT * FROM label_template WHERE id=?', [req.query.template]);
     if (!t) return reply.status(404).send({ error: '无模板' });
-    const items = await previewItems(kind, req.query.ids);
+    const items = await previewItems(kind, req.query.ids, { isolateOnly: req.user.role === 'operator' });
     const { labelsHtml } = await renderHtml(t, items);
     return { labelsHtml, count: items.length };
   });

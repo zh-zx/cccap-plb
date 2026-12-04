@@ -158,6 +158,9 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
   box-shadow:var(--shadow-1); transition:box-shadow var(--t-base) var(--ease), transform var(--t-base) var(--ease), border-color var(--t-base) var(--ease); }
 .card-pad{ padding:var(--sp-5); }
 .card-hover:hover{ box-shadow:var(--shadow-2); border-color:var(--border-strong); transform:translateY(-1px); }
+/* 通用图标位：卡片/导航左侧的语义图标。刻意与 .empty-ico（空态专用灰圆）区分 */
+.icon-tile{ width:36px; height:36px; border-radius:var(--radius-sm); display:grid; place-items:center;
+  background:var(--accent-soft); color:var(--accent-strong); flex:0 0 auto; }
 
 /* ---- 表单 ---- */
 .input,.select{ font-family:var(--font-ui); font-size:var(--fs-md); color:var(--text);
@@ -247,7 +250,7 @@ body::before{ content:''; position:fixed; inset:0; pointer-events:none; z-index:
 .pick-row:last-child{ border-bottom:none; }
 .pick-row:hover{ background:var(--surface-2); }
 .pick-row[data-sel="1"]{ background:var(--accent-soft); }
-.pick-meta{ margin-left:auto; color:var(--text-dim); font-size:var(--fs-sm); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.pick-meta{ margin-left:auto; min-width:0; color:var(--text-dim); font-size:var(--fs-sm); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
 /* 渠道选择：紧凑 2×2 格 */
 .tile-grid{ display:grid; grid-template-columns:1fr 1fr; gap:var(--sp-2); }

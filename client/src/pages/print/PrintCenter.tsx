@@ -9,6 +9,27 @@ type Printer = { id: string; name: string };
 type Agent = { agentId: string; name: string; printers?: Printer[]; transports?: string[]; bartenderTemplates?: string[] };
 type Template = { id: string; name: string; type?: string; width?: number; height?: number; output_kind?: string };
 type Iso = { id: string; isolate_no: string; country?: string; host?: string; isolation_year?: string };
+type Kind = 'culture' | 'host' | 'fta_sample' | 'storage_box';
+type BoxRow = { id: string; name: string; code: string; domain: string; device: string; level: string; path: string; rows?: number | null; cols?: number | null; totalSlots?: number; occupied?: number };
+// 数据源 → 预设模板类型：切数据源时自动挑同类模板，避免拿培养物模板去印冻存盒
+const KIND_TPL: Record<string, string> = { culture: 'culture', host: 'host', storage_box: 'box' };
+function pickTemplateFor(k: string, list: Template[]): string {
+  const want = KIND_TPL[k];
+  const hit = want ? list.find(t => t.type === want) : undefined;
+  return (hit || list[0])?.id || '';
+}
+// v1.26.0：「储存位置」盒页右上「打印盒标签」= #/print?kind=storage_box&box_ids=<盒id,...>，
+// 进打印中心后自动切到冻存盒数据源并勾好这盒；一次性预填，之后用户手动改选不受影响。
+function readPrintPrefill(): { kind: Kind; boxIds: string[] } {
+  const h = window.location.hash || '';
+  const qi = h.indexOf('?');
+  if (qi < 0) return { kind: 'culture', boxIds: [] };
+  const sp = new URLSearchParams(h.slice(qi + 1));
+  const k = sp.get('kind') || '';
+  const kind = (['culture', 'host', 'fta_sample', 'storage_box'].includes(k) ? k : 'culture') as Kind;
+  const boxIds = (sp.get('box_ids') || '').split(',').map(s => s.trim()).filter(Boolean);
+  return { kind, boxIds };
+}
 type Job = {
   id: string; status: string; template_id?: string; printer_name?: string; agent_id?: string;
   transport?: string; dispatched?: number; dispatched_at?: string | null; stale_queued?: boolean;
@@ -42,9 +63,12 @@ function StatusPill({ status, error, stale }: { status: string; error?: string |
 }
 
 export default function PrintCenter() {
-  const [kind, setKind] = useState<'culture' | 'host' | 'fta_sample'>('culture');
+  const prefill = useMemo(readPrintPrefill, []);
+  const [kind, setKind] = useState<Kind>(prefill.kind);
   const [isolates, setIsolates] = useState<Iso[]>([]);
   const [samples, setSamples] = useState<any[]>([]);
+  const [boxes, setBoxes] = useState<BoxRow[]>([]);
+  const [prefillPending, setPrefillPending] = useState(prefill.boxIds.length > 0); // 盒标签入口带来的待勾选清单
   const [totalCount, setTotalCount] = useState(0);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -82,7 +106,8 @@ export default function PrintCenter() {
         const t = await api('/api/labels/templates');
         const tpl: Template[] = t.templates || [];
         setTemplates(tpl);
-        if (tpl.length) setTemplateId(tpl[0].id);
+        // 预填入口（如盒页「打印盒标签」）进来时直接选中同类模板（冻存盒 → type=box 预设）
+        if (tpl.length) setTemplateId(pickTemplateFor(prefill.kind, tpl));
       } catch (e: any) { toast(e?.message || '加载失败', 'danger'); }
       await Promise.all([loadPrinters(), loadJobs()]);
     })();
@@ -108,7 +133,13 @@ export default function PrintCenter() {
     const kw = q.trim();
     const t = setTimeout(async () => {
       try {
-        if (kind === 'fta_sample') {
+        if (kind === 'storage_box') {
+          // 冻存盒清单（v1.26.0）：路径已由服务端拼好，搜索按盒名/编码/设备路径模糊匹配
+          const r = await api('/api/storage/boxes' + qs({ q: kw, limit: 200 }));
+          if (!alive) return;
+          setBoxes(r.rows || []);
+          setTotalCount(r.total ?? (r.rows || []).length);
+        } else if (kind === 'fta_sample') {
           const r = await api('/api/fta/samples' + qs({ q: kw, limit: 100 }));
           if (!alive) return;
           setSamples(r.rows || []);
@@ -123,12 +154,27 @@ export default function PrintCenter() {
     }, kw ? 220 : 0);
     return () => { alive = false; clearTimeout(t); };
   }, [kind, q]);
-  // 切换数据源时清空已选（菌株 id 与样品 id 不混用）
+  // 切换数据源时清空已选（菌株 id 与样品/盒 id 不混用）
   useEffect(() => { setSel(new Set()); }, [kind]);
+  // 盒页「打印盒标签」预填：盒清单到货后把目标盒勾上（只做一次，之后用户手动改选不受影响）
+  useEffect(() => {
+    if (!prefillPending || kind !== 'storage_box' || boxes.length === 0) return;
+    const known = new Set(boxes.map(b => b.id));
+    const hit = prefill.boxIds.filter(id => known.has(id));
+    if (hit.length) setSel(new Set(hit));
+    setPrefillPending(false);
+  }, [prefillPending, kind, boxes, prefill.boxIds]);
 
   const genoText = (j?: string) => { try { const a = JSON.parse(j || '[]'); return Array.isArray(a) && a.length ? a.join(', ') : '—'; } catch { return '—'; } };
 
-  const filtered = useMemo<any[]>(() => (kind === 'fta_sample' ? samples : isolates), [kind, isolates, samples]);
+  const filtered = useMemo<any[]>(() => (kind === 'storage_box' ? boxes : kind === 'fta_sample' ? samples : isolates), [kind, isolates, samples, boxes]);
+
+  // 切数据源时自动换到同类模板（冻存盒 → 「冻存盒标签·预设」）；用户之后仍可手动改
+  function changeKind(k: Kind) {
+    setKind(k);
+    const t = pickTemplateFor(k, templates);
+    if (t) setTemplateId(t);
+  }
 
   const selectedAgent = agents.find(a => a.agentId === agentId);
   const printers: Printer[] = selectedAgent ? (selectedAgent.printers || []) : agents.flatMap(a => a.printers || []);
@@ -299,26 +345,34 @@ export default function PrintCenter() {
         <div className="card" style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <div style={{ padding: 'var(--sp-3) var(--sp-4)', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', borderBottom: '1px solid var(--border)' }}>
             <div className="seg" role="tablist" aria-label="数据源">
-              <button className={kind === 'culture' ? 'on' : ''} onClick={() => setKind('culture')}>菌株·培养物</button>
-              <button className={kind === 'host' ? 'on' : ''} onClick={() => setKind('host')}>菌株·寄主接种</button>
-              <button className={kind === 'fta_sample' ? 'on' : ''} onClick={() => setKind('fta_sample')}>FTA 样品</button>
+              <button className={kind === 'culture' ? 'on' : ''} onClick={() => changeKind('culture')}>菌株·培养物</button>
+              <button className={kind === 'host' ? 'on' : ''} onClick={() => changeKind('host')}>菌株·寄主接种</button>
+              <button className={kind === 'fta_sample' ? 'on' : ''} onClick={() => changeKind('fta_sample')}>FTA 样品</button>
+              <button className={kind === 'storage_box' ? 'on' : ''} onClick={() => changeKind('storage_box')} title="给冻存盒打印盒标签：盒名 + 储存路径 + 条码">冻存盒</button>
             </div>
-            <input className="input input-sm" style={{ flex: '1 1 160px', width: 'auto' }} placeholder="搜索 编号/地区/寄主" value={q} onChange={e => setQ(e.target.value)} />
+            <input className="input input-sm" style={{ flex: '1 1 160px', width: 'auto' }}
+              placeholder={kind === 'storage_box' ? '搜索 盒名/编码/设备' : '搜索 编号/地区/寄主'}
+              value={q} onChange={e => setQ(e.target.value)} />
             <button className="btn btn-ghost btn-sm" onClick={toggleAll}>{allVisibleSelected ? '取消全选' : '全选'}</button>
           </div>
           <div className="pick-list">
             {filtered.map((rec: any) => (
               <label key={rec.id} className="pick-row" data-sel={sel.has(rec.id) ? '1' : '0'}>
                 <input type="checkbox" checked={sel.has(rec.id)} onChange={() => toggle(rec.id)} />
-                <span className="mono" style={{ fontWeight: 600 }}>{kind === 'fta_sample' ? rec.sample_no : rec.isolate_no}</span>
+                <span className="mono" style={{ fontWeight: 600 }}>{kind === 'fta_sample' ? rec.sample_no : kind === 'storage_box' ? (rec.name || rec.code || rec.id) : rec.isolate_no}</span>
+                {kind === 'storage_box' && rec.code && rec.code !== rec.name && (
+                  <span className="muted mono" style={{ fontSize: 'var(--fs-xs)', whiteSpace: 'nowrap' }}>{rec.code}</span>
+                )}
                 <span className="pick-meta">
-                  {kind === 'fta_sample'
-                    ? `${rec.country || '—'} · ${genoText(rec.genotype_json)} · ${rec.result_status || '—'}`
-                    : `${rec.country || '—'}${rec.isolation_year ? ` · ${rec.isolation_year}` : ''}`}
+                  {kind === 'storage_box'
+                    ? `${rec.path || '未定位'}${typeof rec.totalSlots === 'number' && rec.totalSlots ? ` · ${rec.occupied ?? 0}/${rec.totalSlots} 孔` : ''}`
+                    : kind === 'fta_sample'
+                      ? `${rec.country || '—'} · ${genoText(rec.genotype_json)} · ${rec.result_status || '—'}`
+                      : `${rec.country || '—'}${rec.isolation_year ? ` · ${rec.isolation_year}` : ''}`}
                 </span>
               </label>
             ))}
-            {filtered.length === 0 && <EmptyState icon={<Printer size={20} />} title="没有匹配记录" hint={kind === 'fta_sample' ? '调整搜索词或先在样品库录入/回收样品' : '调整搜索词或先录入菌株'} />}
+            {filtered.length === 0 && <EmptyState icon={<Printer size={20} />} title="没有匹配记录" hint={kind === 'storage_box' ? '调整搜索词，或先到「储存位置」建设备和冻存盒' : kind === 'fta_sample' ? '调整搜索词或先在样品库录入/回收样品' : '调整搜索词或先录入菌株'} />}
           </div>
           <div className="muted" style={{ padding: '10px var(--sp-4)', fontSize: 'var(--fs-sm)', borderTop: '1px solid var(--border)' }}>
             已选 {ids.length} / 当前显示 {filtered.length} 条{totalCount > filtered.length ? `（共匹配 ${totalCount} 条，请细化搜索词）` : ''}

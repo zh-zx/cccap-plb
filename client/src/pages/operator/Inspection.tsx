@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ScanLine, Search, X, ShieldCheck, Play, CheckCheck, Ban, ClipboardList, ArchiveRestore, Boxes } from 'lucide-react';
+import { ScanLine, Search, X, ShieldCheck, Play, CheckCheck, Ban, ClipboardList, ArchiveRestore, Boxes, Camera, Plus } from 'lucide-react';
 import { api, qs } from '../../api';
 import { PageHeader, SectionCard, EmptyState, SkeletonLines, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan, type ScanLogEntry } from '../../components/Scan';
@@ -62,14 +62,25 @@ export default function Inspection() {
   const [dev, setDev] = useState(''); const [lvl, setLvl] = useState(''); const [box, setBox] = useState('');
   const [hist, setHist] = useState<InspBatch[]>([]);
 
-  // —— 巡检后放回冻存盒（v1.20.11 窄特例：operator 仅可把盒放回设备/层）——
-  type PutBackBoxOpt = { id: string; name: string; device: string; current: string };
+  // —— 巡检后放回冻存盒（v1.20.11 窄特例；v1.26.0 支持批量 + 扫码）——
+  // 两种模式共用「先选放回位置」：collect = 扫/勾收集多个后一次批量放回；
+  // live = 选好位置后，扫一个立刻放回一个（也可以点列表里的「放回」）。
+  type PutBackBoxOpt = { id: string; name: string; code: string; device: string; current: string };
   type PutBackTargetOpt = { id: string; label: string };
   const [pbBoxOpts, setPbBoxOpts] = useState<PutBackBoxOpt[]>([]);
   const [pbTargets, setPbTargets] = useState<PutBackTargetOpt[]>([]);
-  const [pbBox, setPbBox] = useState('');
+  const [pbMode, setPbMode] = useState<'collect' | 'live'>('collect');
+  const [pbSel, setPbSel] = useState<Set<string>>(new Set());
   const [pbTarget, setPbTarget] = useState('');
+  const [pbFilter, setPbFilter] = useState('');
+  const [pbScan, setPbScan] = useState('');
   const [pbBusy, setPbBusy] = useState(false);
+  const [boxScanOpen, setBoxScanOpen] = useState(false);
+  const [boxScanLog, setBoxScanLog] = useState<ScanLogEntry[]>([]);
+  const [pbMoves, setPbMoves] = useState<{ name: string; ok: boolean; note: string }[]>([]); // 连续扫放回记录
+
+  const pushBoxScanLog = (code: string, ok: boolean, note?: string) =>
+    setBoxScanLog(l => [{ code, ok, note }, ...l].slice(0, 30));
 
   async function loadPutBack() {
     try {
@@ -82,28 +93,118 @@ export default function Inspection() {
         for (const lv of t.levels || []) targets.push({ id: lv.id, label: `${devName} └ ${lv.label}` });
         for (const b of t.boxes || []) {
           const current = b.level ? `${devName} · ${b.level}` : devName;
-          boxOpts.push({ id: b.id, name: b.name, device: devName, current });
+          boxOpts.push({ id: b.id, name: b.name, code: b.code || '', device: devName, current });
         }
       }
       setPbBoxOpts(boxOpts); setPbTargets(targets);
+      // 放回后选项会刷新：把已不存在的盒从待放回集合里剔掉，避免批量按钮带着幽灵 id
+      setPbSel(prev => {
+        const alive = new Set(boxOpts.map(b => b.id));
+        return new Set([...prev].filter(id => alive.has(id)));
+      });
+      // 目标位置被删掉时清空选择
+      setPbTarget(prev => (prev && !targets.some(t => t.id === prev) ? '' : prev));
     } catch { /* 下拉为空态即可 */ }
   }
   useEffect(() => { void loadPutBack(); }, []);
 
-  async function putBack() {
-    if (!pbBox || !pbTarget) { toast('请先选择冻存盒和放回位置', 'warn'); return; }
+  // 扫码/输入匹配：盒编码、盒名、id 三选一，精确匹配（不区分大小写）。
+  function matchBoxes(term: string): PutBackBoxOpt[] {
+    const t = term.trim().toLowerCase();
+    if (!t) return [];
+    return pbBoxOpts.filter(b =>
+      b.id.toLowerCase() === t || (b.code || '').toLowerCase() === t || b.name.toLowerCase() === t);
+  }
+
+  async function moveBoxes(ids: string[], live: boolean): Promise<boolean> {
+    if (!ids.length) { toast('请先选择冻存盒', 'warn'); return false; }
+    if (!pbTarget) { toast('请先选择放回位置（设备 / 层·侧）', 'warn'); return false; }
+    const targetLabel = pbTargets.find(t => t.id === pbTarget)?.label || '';
+    const names = ids.map(id => pbBoxOpts.find(b => b.id === id)?.name || id).join('、');
     setPbBusy(true);
     try {
-      const b = pbBoxOpts.find(x => x.id === pbBox);
-      await api(`/api/locations/${pbBox}`, { method: 'PATCH', body: JSON.stringify({ parent_id: pbTarget }) });
-      toast(`已放回「${b?.name || '冻存盒'}」`, 'ok');
-      setPbBox(''); setPbTarget('');
-      void loadPutBack(); // 选项里的「当前位置」恢复最新
+      const r = await api<{ moved: number; unchanged: number; total: number }>('/api/locations/put-back', {
+        method: 'POST',
+        body: JSON.stringify({ box_ids: ids, parent_id: pbTarget }),
+      });
+      const suffix = r.unchanged ? `，${r.unchanged} 个原本就在该位置` : '';
+      toast(`已放回 ${r.moved} 个冻存盒${suffix}`, 'ok');
+      if (live) setPbMoves(l => [{ name: names, ok: true, note: `→ ${targetLabel}` }, ...l].slice(0, 8));
+      else setPbSel(new Set());
+      await loadPutBack(); // 选项里的「当前位置」恢复最新
+      return true;
     } catch (e: any) {
+      if (live) setPbMoves(l => [{ name: names, ok: false, note: e.message || '放回失败' }, ...l].slice(0, 8));
       toast(e.message || '放回失败', 'danger');
+      return false;
     } finally { setPbBusy(false); }
   }
-  const pbDevices = Array.from(new Set(pbBoxOpts.map(b => b.device)));
+
+  function handleBoxScan(raw: string) {
+    const term = (raw || '').trim();
+    if (!term) return;
+    const found = matchBoxes(term);
+    if (found.length === 0) {
+      pushBoxScanLog(term, false, '未找到这个盒（按盒名 / 编码精确匹配）');
+      toast(`未找到冻存盒：${term}`, 'danger');
+      return;
+    }
+    if (found.length > 1) {
+      pushBoxScanLog(term, false, `匹配到 ${found.length} 个同编号的盒，请在列表里点选`);
+      setPbFilter(term);
+      toast(`「${term}」匹配到 ${found.length} 个盒（可能在不同设备），请在列表里点选`, 'warn');
+      return;
+    }
+    const b = found[0];
+    if (pbMode === 'collect') {
+      const already = pbSel.has(b.id);
+      setPbSel(prev => new Set(prev).add(b.id));
+      pushBoxScanLog(term, true, already ? `${b.name}（已在待放回列表）` : `已加入：${b.name}`);
+      toast(already ? `${b.name} 已在待放回列表` : `已加入：${b.name}`, already ? 'info' : 'ok');
+      return;
+    }
+    // 连续扫放回：必须先选好位置，扫到即放回
+    if (!pbTarget) {
+      pushBoxScanLog(term, false, '请先选择放回位置');
+      toast('连续扫放回：请先在上方选择放回位置', 'warn');
+      return;
+    }
+    pushBoxScanLog(term, true, `${b.name} 识别成功，正在放回…`);
+    void moveBoxes([b.id], true).then(ok => pushBoxScanLog(term, ok, `${b.name} ${ok ? '已放回' : '放回失败'}`));
+  }
+
+  function submitBoxScan() {
+    const term = pbScan.trim();
+    if (!term) return;
+    handleBoxScan(term);
+    setPbScan('');
+  }
+
+  function toggleBox(id: string) {
+    setPbSel(prev => {
+      const n = new Set(prev);
+      if (n.has(id)) n.delete(id); else n.add(id);
+      return n;
+    });
+  }
+
+  const pbFilterTerm = pbFilter.trim().toLowerCase();
+  const pbFiltered = pbBoxOpts.filter(b => !pbFilterTerm
+    || b.name.toLowerCase().includes(pbFilterTerm)
+    || (b.code || '').toLowerCase().includes(pbFilterTerm)
+    || b.device.toLowerCase().includes(pbFilterTerm)
+    || b.current.toLowerCase().includes(pbFilterTerm));
+  const pbDevices = Array.from(new Set(pbFiltered.map(b => b.device)));
+  const pbAllSelected = pbFiltered.length > 0 && pbFiltered.every(b => pbSel.has(b.id));
+  function toggleAllBoxes() {
+    setPbSel(prev => {
+      const n = new Set(prev);
+      if (pbAllSelected) pbFiltered.forEach(b => n.delete(b.id));
+      else pbFiltered.forEach(b => n.add(b.id));
+      return n;
+    });
+  }
+  const pbTargetLabel = pbTargets.find(t => t.id === pbTarget)?.label || '';
 
   async function load() {
     try {
@@ -229,7 +330,10 @@ export default function Inspection() {
       setQ(code); setScanOpen(false); toast(`「${code}」模糊匹配 ${found.length} 条，从下方点选加入`, 'warn');
     }
   }
-  useUsbScan(onScan, true); // 弹窗开着也监听：扫码窗内无输入框（不弹平板输入法），扫码枪靠全局键盘监听
+  // 两个扫码枪监听互斥：盒扫码弹窗打开时键盘扫码归「放回冻存盒」，否则归菌株上报。
+  // 页面上的盒输入框聚焦时由 useUsbScan 自动忽略键盘输入、交给输入框自己的回车处理。
+  useUsbScan(onScan, !boxScanOpen);
+  useUsbScan(handleBoxScan, boxScanOpen);
 
   function submitSearch() {
     const term = q.trim();
@@ -495,36 +599,166 @@ export default function Inspection() {
             <EmptyState icon={<Boxes size={20} />} title="暂无冻存盒" hint="管理员建好设备和冻存盒后，这里可以把巡检取出的盒子放回去" />
           ) : (
             <>
-              <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 'var(--sp-3)' }}>
-                巡检时把冻存盒从设备取出来了？检查完放回来：先选盒子，再选放回哪里，点「放回」。放回原位置也可以，等于重新确认一遍位置；改名、新建设备等请联系管理员。
+              <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 'var(--sp-4)' }}>
+                巡检时取出的冻存盒可以一次放回多个：先选好「放回到」，再勾选 / 扫码收集，最后点「批量放回」；
+                也可以切到「连续扫放回」，扫一个立刻放回一个。放回原位置等于重新确认位置；改名、新建设备等请联系管理员。
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 'var(--sp-4)' }}>
-                <div className="field" title="手里正在放回的是哪个冻存盒；括号里是系统记录的当前位置。">
-                  <span className="label">冻存盒（手里这个）</span>
-                  <select className="select" value={pbBox} onChange={e => setPbBox(e.target.value)}>
-                    <option value="">请选择冻存盒…</option>
-                    {pbDevices.map(d => (
-                      <optgroup key={d} label={d}>
-                        {pbBoxOpts.filter(b => b.device === d).map(b => (
-                          <option key={b.id} value={b.id}>{b.name}（当前在：{b.current}）</option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
+
+              {/* 模式 + 放回位置 */}
+              <div style={{ display: 'flex', gap: 'var(--sp-4)', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 'var(--sp-4)' }}>
+                <div className="field" style={{ flex: '0 0 auto' }}>
+                  <span className="label">放回方式</span>
+                  <div className="seg" role="tablist" aria-label="放回方式">
+                    <button type="button" role="tab" aria-selected={pbMode === 'collect'} className={pbMode === 'collect' ? 'on' : ''}
+                      onClick={() => setPbMode('collect')} title="扫 / 勾选多个盒，最后一次性放回">
+                      收集后批量放回
+                    </button>
+                    <button type="button" role="tab" aria-selected={pbMode === 'live'} className={pbMode === 'live' ? 'on' : ''}
+                      onClick={() => setPbMode('live')} title="先选放回位置，之后每扫一个盒立刻放回">
+                      连续扫放回
+                    </button>
+                  </div>
                 </div>
-                <div className="field" title="放回哪台设备（或设备下的哪一层 / 哪一侧）。">
-                  <span className="label">放回到（设备 / 层·侧）</span>
+                <div className="field" style={{ flex: '1 1 280px', minWidth: 230 }} title="所有盒都会放回到这里；批量模式先选它再勾选/扫码，连续模式必须先选它才能扫。">
+                  <span className="label">放回到（设备 / 层·侧）{pbMode === 'live' && <span style={{ color: 'var(--accent)' }}> · 连续模式必选</span>}</span>
                   <select className="select" value={pbTarget} onChange={e => setPbTarget(e.target.value)}>
                     <option value="">请选择位置…</option>
                     {pbTargets.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
                   </select>
                 </div>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 'var(--sp-4)' }}>
-                <button className="btn btn-primary" disabled={pbBusy || !pbBox || !pbTarget} onClick={putBack}>
-                  <ArchiveRestore size={16} /> {pbBusy ? '放回中…' : '放回'}
-                </button>
+
+              {/* 扫码输入 + 摄像头 */}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                <div className="field" style={{ flex: '1 1 320px', minWidth: 240 }}
+                  title="扫码枪对准盒上的条码打码后回车；没有条码就直接输入盒名。精确匹配，重复扫码自动去重。">
+                  <span className="label">扫码 / 输入盒名或编码，回车{pbMode === 'collect' ? '加入待放回' : '立即放回'}</span>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input className="input mono" value={pbScan} placeholder="扫码枪打码，或输入盒名 / 编码"
+                      onChange={e => setPbScan(e.target.value)}
+                      onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); submitBoxScan(); } }} />
+                    <button className="btn btn-ghost" disabled={!pbScan.trim() || pbBusy} onClick={submitBoxScan}>
+                      {pbMode === 'collect' ? <Plus size={16} /> : <ArchiveRestore size={16} />}
+                      {pbMode === 'collect' ? '加入' : '放回'}
+                    </button>
+                    <button className="btn btn-ghost" onClick={() => { setBoxScanLog([]); setBoxScanOpen(true); }}
+                      title="用平板 / 手机摄像头连续扫盒标签">
+                      <Camera size={16} /> 摄像头
+                    </button>
+                  </div>
+                  <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
+                    盒上没有条码时，直接扫/输盒名也可以；管理员可在「储存位置」给盒补编码并打印盒标签。
+                  </span>
+                </div>
               </div>
+
+              {/* 筛选 / 全选 / 已选计数 */}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: 'var(--sp-4) 0 var(--sp-2)' }}>
+                <input className="input" style={{ flex: '1 1 200px', maxWidth: 320 }} placeholder="筛选：盒名 / 编码 / 设备"
+                  value={pbFilter} onChange={e => setPbFilter(e.target.value)} aria-label="筛选冻存盒" />
+                {pbMode === 'collect' ? (
+                  <>
+                    <button className="btn btn-ghost btn-sm" onClick={toggleAllBoxes} disabled={pbFiltered.length === 0}>
+                      {pbAllSelected ? '取消全选' : '全选当前'}
+                    </button>
+                    <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>已选 {pbSel.size} 个 · 列表共 {pbBoxOpts.length} 个</span>
+                  </>
+                ) : (
+                  <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>
+                    {pbTarget ? `扫到盒立即放回到：${pbTargetLabel}` : '请先选放回位置；也可以点列表里单个盒的「放回」'}
+                  </span>
+                )}
+              </div>
+
+              {/* 待放回 chips（批量模式） */}
+              {pbMode === 'collect' && pbSel.size > 0 && (
+                <div className="card" style={{ padding: 'var(--sp-3) var(--sp-4)', marginBottom: 'var(--sp-2)' }}>
+                  <div className="label" style={{ marginBottom: 8 }}>待放回 {pbSel.size} 个（重复扫码自动去重）</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {[...pbSel].map(id => {
+                      const b = pbBoxOpts.find(x => x.id === id);
+                      return (
+                        <span key={id} className="pill" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '6px 8px 6px 12px' }}>
+                          <span className="mono" style={{ fontWeight: 600 }}>{b?.name || id}</span>
+                          {b?.code && b.code !== b.name && <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>{b.code}</span>}
+                          <button type="button" title="从待放回列表移除" aria-label={`移除 ${b?.name || id}`}
+                            onClick={() => toggleBox(id)}
+                            style={{ display: 'inline-flex', alignItems: 'center', background: 'transparent', border: 0, color: 'inherit', cursor: 'pointer', padding: 0, lineHeight: 1 }}>
+                            <X size={13} />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* 盒列表：按设备分组；批量模式勾选，连续模式逐行放回 */}
+              <div className="pick-list" style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)' }}>
+                {pbFiltered.length === 0 ? (
+                  <div className="muted" style={{ padding: 'var(--sp-4)', fontSize: 'var(--fs-sm)' }}>
+                    没有匹配的冻存盒 — 清空筛选或换个关键词；列表为空说明管理员还没建盒。
+                  </div>
+                ) : pbDevices.map(d => (
+                  <div key={d}>
+                    <div className="label" style={{ padding: '8px 14px 4px', background: 'var(--surface-2)' }}>{d}</div>
+                    {pbFiltered.filter(b => b.device === d).map(b => {
+                      const sel = pbSel.has(b.id);
+                      return (
+                        <div key={b.id} className="pick-row" data-sel={sel ? '1' : '0'}
+                          style={{ cursor: pbMode === 'collect' ? 'pointer' : 'default' }}
+                          onClick={pbMode === 'collect' ? () => toggleBox(b.id) : undefined}>
+                          {pbMode === 'collect' ? (
+                            <input type="checkbox" checked={sel} onChange={() => toggleBox(b.id)} onClick={e => e.stopPropagation()}
+                              aria-label={`选择 ${b.name}`} style={{ cursor: 'pointer' }} />
+                          ) : (
+                            <button className="btn btn-ghost btn-sm" disabled={pbBusy || !pbTarget}
+                              title={pbTarget ? `放回到 ${pbTargetLabel}` : '请先选择放回位置'}
+                              onClick={e => { e.stopPropagation(); void moveBoxes([b.id], true); }}>放回</button>
+                          )}
+                          <span className="mono" style={{ fontWeight: 600 }}>{b.name}</span>
+                          {b.code && b.code !== b.name && <span className="muted mono" style={{ fontSize: 'var(--fs-xs)', whiteSpace: 'nowrap' }}>编码 {b.code}</span>}
+                          <span className="pick-meta">当前：{b.current}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+
+              {/* 连续模式记录 */}
+              {pbMode === 'live' && pbMoves.length > 0 && (
+                <div className="card" style={{ marginTop: 'var(--sp-3)', padding: 'var(--sp-3) var(--sp-4)' }}>
+                  <div className="label" style={{ marginBottom: 6 }}>最近放回（连续扫描记录，新的在上）</div>
+                  <div style={{ display: 'grid', gap: 4 }}>
+                    {pbMoves.map((m, i) => (
+                      <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'baseline', fontSize: 'var(--fs-sm)' }}>
+                        <span style={{ color: m.ok ? 'var(--ok)' : 'var(--danger)', fontWeight: 700, flex: '0 0 auto' }}>{m.ok ? '✓' : '✗'}</span>
+                        <span className="mono" style={{ fontWeight: 600 }}>{m.name}</span>
+                        <span className="muted">{m.note}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 批量放回 */}
+              {pbMode === 'collect' && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 'var(--sp-4)' }}>
+                  <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+                    {pbTarget ? `放回到：${pbTargetLabel}` : '还没选放回位置 — 选好后才能批量放回'}
+                  </span>
+                  <span style={{ display: 'inline-flex', gap: 8, flex: '0 0 auto' }}>
+                    {pbSel.size > 0 && (
+                      <button className="btn btn-ghost" disabled={pbBusy} onClick={() => setPbSel(new Set())}>清空已选</button>
+                    )}
+                    <button className="btn btn-primary" disabled={pbBusy || pbSel.size === 0 || !pbTarget}
+                      onClick={() => void moveBoxes([...pbSel], false)}>
+                      <ArchiveRestore size={16} /> {pbBusy ? '放回中…' : `批量放回 ${pbSel.size} 个`}
+                    </button>
+                  </span>
+                </div>
+              )}
             </>
           )}
           {batch && (
@@ -619,6 +853,8 @@ export default function Inspection() {
       </div>
 
       <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码模式：连续扫码收集编号" noInput log={scanLog} />
+      <ScanDialog open={boxScanOpen} onClose={() => setBoxScanOpen(false)} onCode={handleBoxScan}
+        title={pbMode === 'collect' ? '扫码冻存盒：连续扫，加入待放回列表' : '扫码冻存盒：扫一个立即放回'} noInput log={boxScanLog} />
     </div>
   );
 }

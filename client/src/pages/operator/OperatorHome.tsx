@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
   Sprout, ArrowRightLeft, Snowflake, ClipboardCheck, Boxes, ScanLine, ArrowRight, ListTodo,
-  AlertTriangle, CheckCircle2, RefreshCw,
+  AlertTriangle, CheckCircle2, RefreshCw, ChevronRight,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { api } from '../../api';
-import { PageHeader, SectionCard } from '../../components/ui';
+import { PageHeader, SectionCard, SubHeader, SkeletonLines, EmptyState } from '../../components/ui';
 import { localToday as todayISO } from '../../time';
 
 // v1.20.13 需求 6：批量录入已包含活化 / 转板 / 转冻存管（页面内可切换类型），
@@ -45,14 +45,12 @@ const TODO_TABS: Array<{ key: TodoTab; label: string; tone: string; jump: string
   { key: 'pending_activate', label: '待转冻存管', tone: 'warn', jump: '#/operator/record?type=tube', jumpLabel: '去转冻存管' },
 ];
 
-const chipStyle = { display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 999, border: '1px solid var(--border-strong)', background: 'var(--surface-2)', color: 'inherit', textDecoration: 'none', fontSize: 'var(--fs-sm)', fontWeight: 600 } as const;
-
 export default function OperatorHome({ user }: { user?: any }) {
   const name = user?.display_name || user?.username || '操作员';
   const [todayCount, setTodayCount] = useState<number | null>(null);
   const [todo, setTodo] = useState<TodoData | null>(null);
   const [tab, setTab] = useState<TodoTab>('overdue');
-  const [todoBusy, setTodoBusy] = useState(false);
+  const [todoBusy, setTodoBusy] = useState(true);
 
   async function loadTodo() {
     setTodoBusy(true);
@@ -87,52 +85,48 @@ export default function OperatorHome({ user }: { user?: any }) {
         actions={todayCount != null ? <span className="pill ok">今天已完成 {todayCount} 次录入</span> : undefined}
       />
 
-      <div>
-        <div className="subhead">
-          <div className="subhead-main">
-            <h2 className="section-title">常用操作</h2>
-            <div className="subhead-hint">扫码 / 搜索菌株后批量或单株录入</div>
+      <section>
+        <SubHeader title="常用操作" hint="扫码 / 搜索菌株后批量或单株录入" />
+        {/* 主卡：批量录入（含全部操作类型；常用类型给快捷跳转，点卡片进入后可任意切换） */}
+        <div className="card card-pad" style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)', flexWrap: 'wrap' }}>
+            <span className="icon-tile"><ScanLine size={18} /></span>
+            <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+              <div style={{ fontWeight: 700 }}>批量录入</div>
+              <div className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 2 }}>活化 / 转板 / 转冻存管等全部类型都在这里：连续扫码或搜索，一次录多株</div>
+            </div>
+            <a className="btn btn-primary btn-sm" href="#/operator/record" style={{ flex: '0 0 auto' }}>进入录入 <ArrowRight size={14} /></a>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', paddingTop: 'var(--sp-4)', borderTop: '1px solid var(--border)' }}>
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>常用类型直达</span>
+            {QUICK_TYPES.map(c => {
+              const Icon = c.icon;
+              return (
+                <a key={c.href} href={c.href} className="btn btn-ghost btn-sm" title={`直接以「${c.label}」开始批量录入`}>
+                  <Icon size={14} /> {c.label}
+                </a>
+              );
+            })}
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>其他类型进入后可选</span>
           </div>
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 'var(--sp-4)' }}>
-          {/* 主卡：批量录入（含全部操作类型；常用类型给快捷跳转，点卡片进入后可任意切换） */}
-          <div className="card card-pad card-hover" style={{ gridColumn: '1 / -1', display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-              <span className="empty-ico" style={{ margin: 0, width: 38, height: 38, flex: '0 0 38px' }}><ScanLine size={19} /></span>
-              <div style={{ flex: '1 1 200px', minWidth: 0 }}>
-                <div style={{ fontWeight: 700 }}>批量录入</div>
-                <div className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 2 }}>活化 / 转板 / 转冻存管等全部类型都在这里：连续扫码或搜索，一次录多株</div>
-              </div>
-              <a className="btn btn-primary btn-sm" href="#/operator/record" style={{ flex: '0 0 auto' }}>进入录入 <ArrowRight size={14} /></a>
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-              <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>常用类型直达：</span>
-              {QUICK_TYPES.map(c => {
-                const Icon = c.icon;
-                return (
-                  <a key={c.href} href={c.href} className="pill" style={chipStyle} title={`直接以「${c.label}」开始批量录入`}>
-                    <Icon size={14} /> {c.label}
-                  </a>
-                );
-              })}
-              <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>其他类型进入后可选</span>
-            </div>
-          </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 'var(--sp-4)', marginTop: 'var(--sp-4)' }}>
           {SECONDARY.map(a => {
             const Icon = a.icon;
             return (
               <a key={a.href} href={a.href} className="card card-pad card-hover"
-                style={{ display: 'flex', flexDirection: 'column', gap: 10, color: 'inherit', textDecoration: 'none', minHeight: 138 }}>
-                <span className="empty-ico" style={{ margin: 0, width: 38, height: 38, flex: '0 0 38px' }}><Icon size={19} /></span>
-                <div style={{ marginTop: 'auto' }}>
-                  <div style={{ fontWeight: 700 }}>{a.label}</div>
-                  <div className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 2 }}>{a.desc}</div>
-                </div>
+                style={{ display: 'flex', alignItems: 'center', gap: 'var(--sp-3)', color: 'inherit', textDecoration: 'none' }}>
+                <span className="icon-tile"><Icon size={18} /></span>
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ fontWeight: 700, display: 'block' }}>{a.label}</span>
+                  <span className="muted" style={{ fontSize: 'var(--fs-xs)', display: 'block', marginTop: 2 }}>{a.desc}</span>
+                </span>
+                <ChevronRight size={16} style={{ color: 'var(--text-mute)', flex: '0 0 auto' }} />
               </a>
             );
           })}
         </div>
-      </div>
+      </section>
 
       <SectionCard
         eyebrow="今日待办"
@@ -147,7 +141,9 @@ export default function OperatorHome({ user }: { user?: any }) {
         }
       >
         {!todo ? (
-          <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{todoBusy ? '加载中…' : '暂无待办数据'}</div>
+          todoBusy ? <SkeletonLines rows={4} /> : (
+            <EmptyState icon={<ListTodo size={20} />} title="暂无待办数据" hint="数据加载失败或还没有记录；点右上角「刷新」重试" />
+          )
         ) : totalTodo === 0 ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: 'var(--ok)' }}>
             <CheckCircle2 size={18} />
@@ -155,25 +151,30 @@ export default function OperatorHome({ user }: { user?: any }) {
           </div>
         ) : (
           <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              {TODO_TABS.map(t => {
-                const cnt = todo.counts?.[t.key] || 0;
-                const active = tab === t.key;
-                return (
-                  <button
-                    key={t.key}
-                    type="button"
-                    className={`btn btn-sm ${active ? 'btn-primary' : 'btn-ghost'}`}
-                    onClick={() => setTab(t.key)}
-                  >
-                    {t.label} <span className={`pill ${cnt > 0 ? t.tone : ''}`} style={{ marginLeft: 4 }}>{cnt}</span>
-                  </button>
-                );
-              })}
+            <div style={{ overflowX: 'auto' }}>
+              <div className="tabs" role="tablist" aria-label="今日待办分类" style={{ margin: 0, width: 'max-content' }}>
+                {TODO_TABS.map(t => {
+                  const cnt = todo.counts?.[t.key] || 0;
+                  const active = tab === t.key;
+                  return (
+                    <button
+                      key={t.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      className={`tab${active ? ' active' : ''}`}
+                      onClick={() => setTab(t.key)}
+                    >
+                      {t.label}
+                      <span className="num" style={{ marginLeft: 6, fontSize: 'var(--fs-xs)', opacity: .75 }}>{cnt}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {rows.length === 0 ? (
-              <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>该分类下暂无待处理项。</div>
+              <EmptyState icon={<CheckCircle2 size={20} />} title="该分类下暂无待处理项" hint="切换上方分类查看其它待办；处理完成后这里会自动消失" />
             ) : (
               <div style={{ overflow: 'auto', maxHeight: 340 }}>
                 <table className="table">

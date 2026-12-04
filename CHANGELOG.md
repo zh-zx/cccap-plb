@@ -16,6 +16,39 @@
 
 ---
 
+## [1.26.0] - 2026-12-04
+### 巡检收尾支持批量放回冻存盒（勾选 + 扫码，两种模式）；冻存盒增加可维护编码与盒标签打印
+
+#### 新增 Added
+- **操作员巡检收尾 · 批量放回冻存盒**（`client/src/pages/operator/Inspection.tsx`）：原来的「选一个盒 → 选设备 → 放回」重复点击改为一条完整工作流，且一个页面提供两种模式，随时切换：
+  - **收集后批量放回**（默认）：先选「放回到（设备 / 层·侧）」，再勾选列表或扫码收集多个盒（重复扫码自动去重），最后点「批量放回 N 个」一次提交。
+  - **连续扫放回**：选好目标后，扫一个立即放回一个；每行也有「放回」按钮，右侧记录最近 8 次放回结果（成功/失败与去向）。
+  - **扫码/输入**：支持扫码枪键盘输入与摄像头 `ScanDialog`；匹配键为盒编码、盒名、盒 id（三选一，精确匹配、不区分大小写），盒上没有条码时直接扫/输盒名也可以。摄像头不可用（无设备、非 HTTPS）时弹窗内降级提示，不阻塞扫码枪。
+  - 列表按设备分组，带筛选（盒名/编码/设备）、全选当前、已选计数；空态给出下一步引导；每次放回后自动刷新「当前位置」。
+- **冻存盒可维护编码**（`client/src/pages/isolate/Locations.tsx`）：管理员/编辑在盒页可「编辑名称/编码」（`PATCH /api/locations/:id` 支持 `code`）；新建设备/层/盒表单增加「盒编码（可选，打印 / 扫码用）」；盒页面包屑与瓦片显示编码，并有「打印盒标签」入口（`#/print?kind=storage_box&box_ids=…`）。
+- **打印中心「冻存盒」类别**（`client/src/pages/print/PrintCenter.tsx`）：新增第 4 类数据源，走 `GET /api/storage/boxes`（搜索盒名/编码/设备）；支持 hash 预填（`kind=storage_box&box_ids=`）自动勾选；切类别时自动选匹配模板。新增预设模板「冻存盒标签·预设」（50×25mm 圆角，名称/路径/容量文本 + Code128 条码绑定 `code`，无编码时回落盒名），幂等种入、不可删除。
+- **后端**：
+  - `POST /api/locations/put-back` 批量放回接口（`server/src/routes/locations.js`）：只改 `parent_id`、目标必须是设备/层、同父视为未变（幂等）、禁止跨域；操作员走精确形状守卫 `canBatchPutBackBox`（`server/src/middleware/permissions.js`），真实移动才写 `put_back_box` 审计；全有或全无事务。
+  - `GET /api/storage/boxes`（`server/src/routes/storage.js`）：分页盒列表，带编码/设备/层/路径/孔位统计与 `q` 搜索；操作员只见 isolate 域。
+  - 存储总览树节点补 `code`；`previewItems('storage_box')` 与 `fieldOf` 编码回落（`server/src/services/label-render.js`）。
+
+#### 变更 Changed
+- **非管理员工作台风格统一**（`client/src/pages/operator/OperatorHome.tsx`、`client/src/styles/theme.css`）：常用操作与今日待办改用统一的 `SubHeader` / `SectionCard` / 图标位（新增 `.icon-tile`），去掉手写内联 chip 样式；加载与空态改用 `SkeletonLines` / `EmptyState`。入口、数据与权限不变。
+
+#### 验证
+- `cd server && npm test` → **265/265 通过**（新增 `location-putback.test.js` 批量/幂等/混合/越权/跨域/全有或全无/审计用例，`box-label.test.js` 盒列表/搜索/域名/编码回落/预设/预览用例；`labels.test.js` 预设数量改为 3）。
+- `cd client && npx tsc --noEmit` → 退出码 0；`npm run build` → 构建成功（仅 chunk 体积提示）。
+- **浏览器端到端（临时快照库 + 独立 7802 端口，未触碰 `server/data/` 生产数据）**：
+  - 管理员：盒页编辑编码 `E2E-BOX-01` → 面包屑显示；「打印盒标签」进入打印中心 → 「冻存盒」类别激活、盒自动勾选、模板自动匹配「冻存盒标签·预设（50×25mm）」→ 点「预览」真实渲染盒名/路径/Code128 条码（仅预览，未提交打印任务）。
+  - 操作员：目标「摇床2」+ 扫盒名 `HAAS1113LB` + 扫编码 `E2E-BOX-01` → 已选 2 个 → 批量放回成功，两盒「当前位置」变为摇床2；重复放回同一盒走幂等（未变）；切「连续扫放回」后回车扫 `HAAS1114LB` 立即放回并写入放回记录；摄像头弹窗标题随模式变化，无摄像头时降级提示。
+- **生产进程已重启**：`https://0.0.0.0:8443` 重新监听，`/api/health` → `ok:true, db_ok:true, print_agents_online:1`；未登录访问 `GET /api/storage/boxes` 返回 401（新路由已生效且有鉴权）。全程未向任何真实打印机提交任务。
+
+#### 待办 TODO
+- **生产 51 个冻存盒当前编码全为空**：管理员需在盒页补编码后才能按码扫；未编码时按盒名扫/输可用（条码回落印盒名）。
+- 预设盒标签只印条码、无人读编码文本；需要时可在「模板设计」里加一个 `text` 元素绑定 `code`，或后续增强预设。
+
+---
+
 ## [1.25.4] - 2026-12-03
 ### P1-04 按业务拍板落地：补录停保不覆盖更晚作业；记录同日与手动改状态的拍板结论
 

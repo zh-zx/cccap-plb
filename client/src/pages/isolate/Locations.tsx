@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import { Drawer, Modal, EmptyState, toast, SubHeader } from '../../components/ui';
-import { ArrowLeft, Boxes, Plus, Layers, Move, Grid3x3, Trash2 } from 'lucide-react';
+import { ArrowLeft, Boxes, Plus, Layers, Move, Grid3x3, Trash2, Pencil, Printer } from 'lucide-react';
 
 type Cell = { slotId: string; name: string; code?: string; occupancy: any };
 function layoutCells(cells: Cell[], rows?: number | null, cols?: number | null) {
@@ -43,7 +43,7 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
   const [data, setData] = useState<any>(null);
   const [openIso, setOpenIso] = useState<any>(null);
   const [addOpen, setAddOpen] = useState(false);
-  const [nf, setNf] = useState<any>({ kind: 'device', name: '', rows: '', cols: '' });
+  const [nf, setNf] = useState<any>({ kind: 'device', name: '', code: '', rows: '', cols: '' });
   // 角色感知（v1.20.11）：admin/editor 可管理；operator 只能「放回设备…」（后端窄特例），其余按钮隐藏
   const [role, setRole] = useState('');
   const canWrite = role === 'admin' || role === 'editor';
@@ -62,6 +62,9 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
   const [moveOpen, setMoveOpen] = useState(false);
   const [moveOpts, setMoveOpts] = useState<{ id: string; label: string }[]>([]);
   const [moveTarget, setMoveTarget] = useState('');
+  // 编辑冻存盒名称/编码（v1.26.0）：盒编码进冻存盒标签与扫码放回
+  const [editOpen, setEditOpen] = useState(false);
+  const [editForm, setEditForm] = useState<any>({ name: '', code: '' });
   const current = trail.length ? trail[trail.length - 1].id : null;
 
   async function load() {
@@ -91,15 +94,22 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
   async function openAdd() {
     const kinds = allowedKinds();
     if (!kinds) { toast('盒内孔位由「容量/孔位」按行列自动生成，不用手工建', 'warn'); return; }
-    setNf({ kind: kinds[0][0], name: '', rows: '', cols: '' });
+    setNf({ kind: kinds[0][0], name: '', code: '', rows: '', cols: '' });
     setAddOpen(true);
   }
   async function add() {
     const meta: any = {}; if (nf.kind === 'box' && nf.rows && nf.cols) { meta.rows = +nf.rows; meta.cols = +nf.cols; }
     // 根级建设备带上本页固定域；子节点不传——后端强制继承父域
     const topDomain = current ? null : domain;
-    await api('/api/locations', { method: 'POST', body: JSON.stringify({ kind: nf.kind, name: nf.name, parent_id: current, meta, ...(topDomain ? { domain: topDomain } : {}) }) });
-    setAddOpen(false); setNf({ kind: 'device', name: '', rows: '', cols: '' }); load(); toast('已创建', 'ok');
+    await api('/api/locations', { method: 'POST', body: JSON.stringify({ kind: nf.kind, name: nf.name, ...(nf.kind === 'box' && nf.code.trim() ? { code: nf.code.trim() } : {}), parent_id: current, meta, ...(topDomain ? { domain: topDomain } : {}) }) });
+    setAddOpen(false); setNf({ kind: 'device', name: '', code: '', rows: '', cols: '' }); load(); toast('已创建', 'ok');
+  }
+  async function saveBoxInfo() {
+    if (!editForm.name.trim()) { toast('盒名不能为空', 'warn'); return; }
+    try {
+      await api(`/api/locations/${current}`, { method: 'PATCH', body: JSON.stringify({ name: editForm.name.trim(), code: editForm.code.trim() || null }) });
+      setEditOpen(false); load(); toast('已保存', 'ok');
+    } catch (e: any) { toast(e.message || '保存失败', 'danger'); }
   }
   async function saveLevels() {
     try {
@@ -150,6 +160,8 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
           {isAdmin && current && <button className="btn btn-ghost btn-sm" onClick={() => setDelOpen(true)} style={{ color: 'var(--danger)' }}><Trash2 size={16} />删除</button>}
           {canWrite && nodeKind === 'device' && <button className="btn btn-ghost btn-sm" onClick={() => { setLvForm({ count: 1, doubleDoor: false }); setLvOpen(true); }}><Layers size={16} />设置层数/双开门</button>}
           {canWrite && isBox && <button className="btn btn-ghost btn-sm" onClick={() => { setCapForm({ rows: data?.rows || '', cols: data?.cols || '' }); setCapOpen(true); }}><Grid3x3 size={16} />容量/孔位</button>}
+          {canWrite && isBox && <button className="btn btn-ghost btn-sm" onClick={() => { setEditForm({ name: data?.node?.name || '', code: data?.node?.code || '' }); setEditOpen(true); }}><Pencil size={16} />编辑名称/编码</button>}
+          {canWrite && isBox && <a className="btn btn-ghost btn-sm" href={`#/print?kind=storage_box&box_ids=${current}`}><Printer size={16} />打印盒标签</a>}
           {canWrite && isBox && <button className="btn btn-ghost btn-sm" onClick={openMove}><Move size={16} />移动到…</button>}
           {isOperator && domain === 'isolate' && isBox && <button className="btn btn-ghost btn-sm" onClick={openMove}><Move size={16} />放回设备…</button>}
           {canWrite && kinds && <button className="btn btn-primary btn-sm" onClick={openAdd}><Plus size={16} />新建{newLabel}</button>}
@@ -157,6 +169,7 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
 
       <div className="muted" style={{ marginBottom: 'var(--sp-4)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <span>{trail.length ? trail.map(t => t.name).join(' / ') : '根目录 · 设备'}</span>
+        {isBox && data?.node?.code && <span className="pill mono">编码 {data.node.code}</span>}
       </div>
 
       {!data ? <div className="skeleton skeleton-card" style={{ height: 200 }} /> : data.view === 'tiles' ? (
@@ -171,6 +184,7 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
                     <span className="label">{kindZh(t.kind)}</span>
                   </div>
                   <div style={{ fontWeight: 600, fontSize: 'var(--fs-lg)', marginTop: 4 }}>{t.name || t.code}</div>
+                  {t.code && t.code !== t.name && <div className="muted mono" style={{ fontSize: 'var(--fs-xs)', marginTop: 2 }}>编码 {t.code}</div>}
                   {cap && <div className="muted num" style={{ fontSize: 'var(--fs-xs)', marginTop: 4 }}>容量 {cap}</div>}
                   {typeof t.occupied === 'number' && <>
                     <div className="muted num" style={{ fontSize: 'var(--fs-sm)', marginTop: 6 }}>{t.occupied}/{t.total || 0} 占用</div>
@@ -232,11 +246,32 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
             </span>
           </div>
           <div className="field"><span className="label">名称</span><input className="input" value={nf.name} onChange={e => setNf((s: any) => ({ ...s, name: e.target.value }))} placeholder={nf.kind === 'box' ? '如 st001' : nf.kind === 'level' ? '如 1层·左' : '如 冰箱1 / 摇床1 / 培养箱1'} /></div>
+          {nf.kind === 'box' && <div className="field" title="盒外面贴的条码编号，用来扫码放回和打印盒标签；可以留空，之后在盒页里补。">
+            <span className="label">盒编码（可选，打印 / 扫码用）</span>
+            <input className="input mono" value={nf.code} onChange={e => setNf((s: any) => ({ ...s, code: e.target.value }))} placeholder="如 HAAS0001；留空则条码印盒名" />
+          </div>}
           {nf.kind === 'box' && <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <div className="field"><span className="label">行数(rows)</span><input className="input" type="number" value={nf.rows} onChange={e => setNf((s: any) => ({ ...s, rows: e.target.value }))} placeholder="如 8" /></div>
             <div className="field"><span className="label">列数(cols)</span><input className="input" type="number" value={nf.cols} onChange={e => setNf((s: any) => ({ ...s, cols: e.target.value }))} placeholder="如 12" /></div>
             <div className="muted" style={{ gridColumn: '1 / -1', fontSize: 'var(--fs-xs)' }}>填写行列将自动生成 A1.. 孔位。</div>
           </div>}
+        </div>
+      </Modal>
+
+      <Modal open={editOpen} onClose={() => setEditOpen(false)} title="编辑冻存盒名称 / 编码"
+        footer={<><button className="btn btn-ghost" onClick={() => setEditOpen(false)}>取消</button><button className="btn btn-primary" onClick={saveBoxInfo}>保存</button></>}>
+        <div style={{ display: 'grid', gap: 'var(--sp-4)' }}>
+          <div className="field" title="列表、放回、标签上显示的盒名；改名不影响盒里的冻存管。">
+            <span className="label">盒名</span>
+            <input className="input" value={editForm.name} onChange={e => setEditForm((s: any) => ({ ...s, name: e.target.value }))} placeholder="如 st001" />
+          </div>
+          <div className="field" title="贴在盒外面的条码编号：扫码枪扫它就能在巡检收尾里直接放回；打印盒标签时条码也用它。留空则条码印盒名。">
+            <span className="label">盒编码（扫码 / 打印用）</span>
+            <input className="input mono" value={editForm.code} onChange={e => setEditForm((s: any) => ({ ...s, code: e.target.value }))} placeholder="如 HAAS0001；留空则条码印盒名" />
+            <span className="muted" style={{ fontSize: 'var(--fs-xs)', marginTop: 4, display: 'block' }}>
+              建议和盒名一致或按实验室规则编号（字母+数字）；改完可在右上「打印盒标签」打一张贴到盒上。
+            </span>
+          </div>
         </div>
       </Modal>
 

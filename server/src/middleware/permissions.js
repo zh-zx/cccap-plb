@@ -36,3 +36,23 @@ export async function canPutBackBox(request, reply) {
     return reply.status(403).send({ error: '操作员仅可移动冻存盒（菌域）' });
   }
 }
+
+// v1.26.0：巡检收尾「批量放回」窄特例（POST /api/locations/put-back）。
+// operator 只放行这一种请求形状：body 恰好只有 box_ids（1–200 个非空字符串）与
+// parent_id（非空字符串）；每个盒是否属于菌域、目标是否设备/层由路由处理器逐条校验。
+// 其余角色交给处理器做业务校验；viewer 等只读角色一律 403。
+export async function canBatchPutBackBox(request, reply) {
+  const role = request.user?.role;
+  if (role === 'admin' || role === 'editor') return;
+  if (role !== 'operator') return reply.status(403).send({ error: '权限不足' });
+  const body = request.body || {};
+  const keys = Object.keys(body);
+  const ids = body.box_ids;
+  const shapeOk = keys.length === 2 && keys.includes('box_ids') && keys.includes('parent_id')
+    && Array.isArray(ids) && ids.length >= 1 && ids.length <= 200
+    && ids.every(x => typeof x === 'string' && x)
+    && typeof body.parent_id === 'string' && !!body.parent_id;
+  if (!shapeOk) {
+    return reply.status(403).send({ error: '操作员仅可批量放回冻存盒（不能修改名称、容量等其他信息）' });
+  }
+}

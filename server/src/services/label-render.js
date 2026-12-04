@@ -27,7 +27,9 @@ function num(v, def, min, max) {
 
 function fieldOf(item, key) {
   if (!item || typeof key !== 'string' || !key) return '';
-  if (key === 'code') return item.isolate_no || item.sample_no || '';
+  // storage_box 数据源自带 code（盒编码，空则回退盒名）；isolate 没有 code 列、fta_sample 补了 sample_no。
+  // 用 || 而非 ??：空字符串也要回退到编号字段，避免打印出空白条码。
+  if (key === 'code') return item.code || item.isolate_no || item.sample_no || '';
   return Object.hasOwn(item, key) ? (item[key] ?? '') : '';
 }
 
@@ -50,9 +52,11 @@ function nodePath(id) {
 
 const MAX_PREVIEW_IDS = 500;
 
-// 取真实/示例数据并补 medium/location/generation 等派生字段
-export async function previewItems(kind = 'culture', idsCsv) {
+// 取真实/示例数据并补 medium/location/generation 等派生字段。
+// opts.isolateOnly：operator 走标签预览时只允许菌域数据（storage_box 同理）。
+export async function previewItems(kind = 'culture', idsCsv, opts = {}) {
   if (kind === 'fta_sample') return previewSampleItems(idsCsv);
+  if (kind === 'storage_box') return previewBoxItems(idsCsv, !!opts.isolateOnly);
   let rows;
   if (idsCsv) {
     const ids = String(idsCsv).split(',').map(s => s.trim()).filter(Boolean).slice(0, MAX_PREVIEW_IDS);
@@ -81,6 +85,30 @@ function previewSampleItems(idsCsv) {
     let genotype = '';
     try { genotype = JSON.parse(r.genotype_json || '[]').join(', '); } catch { genotype = ''; }
     return { ...r, code: r.sample_no, genotype, card_no: card?.card_no || '' };
+  });
+}
+
+// 冻存盒数据源（v1.26.0）：按 id 取盒（无 id 取最近 3 个）。
+// 补 code（空则回退盒名，供条码绑定）、完整路径、设备/层、行列/容量等可绑定字段。
+function previewBoxItems(idsCsv, isolateOnly) {
+  const domCond = isolateOnly ? " AND (domain='isolate' OR domain IS NULL)" : '';
+  let rows;
+  if (idsCsv) {
+    const ids = String(idsCsv).split(',').map(s => s.trim()).filter(Boolean).slice(0, MAX_PREVIEW_IDS);
+    rows = ids.length ? all(`SELECT * FROM storage_node WHERE kind='box'${domCond} AND id IN (${ids.map(() => '?').join(',')})`, ids) : [];
+  } else {
+    rows = all(`SELECT * FROM storage_node WHERE kind='box'${domCond} ORDER BY name LIMIT 3`);
+  }
+  return rows.map(r => {
+    let meta = {};
+    try { meta = JSON.parse(r.meta_json) || {}; } catch { meta = {}; }
+    const path = nodePath(r.parent_id);
+    const segs = path ? path.split('/') : [];
+    const rowsN = +meta.rows || 0, colsN = +meta.cols || 0;
+    return {
+      ...r, code: r.code || r.name || '', path, device: segs[0] || '', level: segs.slice(1).join(' / '),
+      rows: rowsN || '', cols: colsN || '', capacity: rowsN && colsN ? `${rowsN}×${colsN}` : '',
+    };
   });
 }
 

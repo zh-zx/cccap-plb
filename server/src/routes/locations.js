@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { all, get, run, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
-import { adminOnly, canEdit, canPutBackBox } from '../middleware/permissions.js';
+import { adminOnly, canEdit, canPutBackBox, canBatchPutBackBox } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { computeIsolateDue } from '../services/isolate.js';
 import { ftaBySlot } from '../services/fta-dna.js';
@@ -170,7 +170,7 @@ export default async function locationsRoutes(fastify) {
         return { slotId: s.id, name: s.name, code: s.code, occupancy: occ };
       });
       const meta = safeMeta(node.meta_json);
-      return { node: { id: node.id, name: node.name, kind: 'box', domain: node.domain }, view: 'cells', rows: meta.rows || null, cols: meta.cols || null, cells };
+      return { node: { id: node.id, name: node.name, code: node.code, kind: 'box', domain: node.domain }, view: 'cells', rows: meta.rows || null, cols: meta.cols || null, cells };
     }
     const kids = all('SELECT * FROM storage_node WHERE parent_id=? ORDER BY kind, name', [node.id]);
     const tiles = kids.map(k => {
@@ -269,6 +269,52 @@ export default async function locationsRoutes(fastify) {
       });
     }
     return { success: true, generatedSlots };
+  });
+  // v1.26.0：巡检收尾「批量放回冻存盒」——一次把多个盒移到同一设备/层·侧。
+  // 与 PATCH 单盒放回同一套语义：只改 parent_id；全部先校验后一次事务落库（要么全成，要么全不动）；
+  // operator 仅菌域、逐盒写 put_back_box 审计（原位不动的跳过）；admin/editor 沿用既有「移动不审计」。
+  fastify.post('/api/locations/put-back', { preHandler: [authMiddleware, canBatchPutBackBox] }, async (req, reply) => {
+    const d = req.body || {};
+    if (!Array.isArray(d.box_ids) || d.box_ids.length < 1 || d.box_ids.length > 200
+      || !d.box_ids.every(x => typeof x === 'string' && x)
+      || typeof d.parent_id !== 'string' || !d.parent_id) {
+      return reply.status(400).send({ error: '参数错误：需要 1–200 个冻存盒 id 和一个目标位置 id' });
+    }
+    const ids = [...new Set(d.box_ids)];
+    const parentId = d.parent_id;
+    const target = get('SELECT id, kind, name, domain FROM storage_node WHERE id=?', [parentId]);
+    if (!target) return reply.status(400).send({ error: '目标位置不存在' });
+    if (!['device', 'level'].includes(target.kind)) return reply.status(400).send({ error: '冻存盒只能放回到设备或层/侧下' });
+    const isOp = req.user?.role === 'operator';
+    const targetDomain = target.domain || 'isolate';
+    if (isOp && targetDomain !== 'isolate') return reply.status(403).send({ error: '操作员仅可把冻存盒放回菌域位置' });
+    const boxes = [];
+    for (const id of ids) {
+      const b = get('SELECT * FROM storage_node WHERE id=?', [id]);
+      if (!b || b.kind !== 'box') return reply.status(400).send({ error: `冻存盒不存在或已删除：${id}` });
+      const bDomain = b.domain || 'isolate';
+      if (isOp && bDomain !== 'isolate') return reply.status(403).send({ error: `操作员仅可放回菌域冻存盒（「${b.name || id}」属 FTA DNA 域）` });
+      if (bDomain !== targetDomain) return reply.status(400).send({ error: `「${b.name || id}」与目标位置的归属域不一致` });
+      if (id === parentId || isDescendant(id, parentId)) return reply.status(400).send({ error: '不能移动到自身或其下级' });
+      boxes.push(b);
+    }
+    let moved = 0, unchanged = 0;
+    tx(() => {
+      for (const b of boxes) {
+        if (b.parent_id === parentId) { unchanged++; continue; }
+        run('UPDATE storage_node SET parent_id=? WHERE id=?', [parentId, b.id]);
+        moved++;
+        if (isOp) {
+          writeAudit({
+            table: 'storage_node', recordId: b.id, action: 'put_back_box',
+            before: { name: b.name, parent_id: b.parent_id },
+            after: { name: b.name, parent_id: parentId },
+            req,
+          });
+        }
+      }
+    });
+    return { success: true, moved, unchanged, total: boxes.length };
   });
   // 为设备生成层节点：count 层；双开门 → 每层左右两侧（L/R）。层节点继承设备的 domain。
   fastify.post('/api/locations/:id/levels', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
