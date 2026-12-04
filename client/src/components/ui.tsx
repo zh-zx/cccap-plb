@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { ReactNode } from 'react';
 
@@ -38,19 +38,73 @@ export function SkeletonLines({ rows = 4 }: { rows?: number }) {
   return <div className="skeleton-rows">{Array.from({ length: rows }).map((_, i) => <div key={i} className="skeleton skeleton-line" />)}</div>;
 }
 
+/* =========================================================================
+   弹层原语：Modal / Drawer
+   - Portal 到 body：避免 .shell 等祖先的 transform 给 fixed 后代当包含块
+   - 进场/退场状态机：mounted → closing → unmounted，退场动画结束才卸载
+   - Esc 只关最上层：全局栈序 = 挂载序
+   - prefers-reduced-motion 时跳过退场延迟，直接卸载
+   ========================================================================= */
+const REDUCED = () =>
+  typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const overlayStack: Array<() => void> = [];
+let escBound = false;
+function bindEscOnce() {
+  if (escBound || typeof document === 'undefined') return;
+  escBound = true;
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || overlayStack.length === 0) return;
+    e.preventDefault();
+    overlayStack[overlayStack.length - 1]();
+  });
+}
+
+/* 退场保留：open 变 false 后先挂着播完退场动画（closing=true），再卸载 */
+function usePresence(open: boolean, exitMs: number) {
+  const [removed, setRemoved] = useState(!open);
+  useEffect(() => {
+    if (open) { setRemoved(false); return; }
+    if (REDUCED()) { setRemoved(true); return; }
+    const t = window.setTimeout(() => setRemoved(true), exitMs);
+    return () => window.clearTimeout(t);
+  }, [open, exitMs]);
+  return { show: open || !removed, closing: !open && !removed };
+}
+
+/* 注册到 Esc 栈（只在完全打开时注册；退场中不再响应 Esc） */
+function useEscClose(open: boolean, onClose: () => void) {
+  const cb = useRef(onClose);
+  cb.current = onClose;
+  useEffect(() => {
+    if (!open) return;
+    const fn = () => cb.current();
+    overlayStack.push(fn);
+    bindEscOnce();
+    return () => {
+      const i = overlayStack.indexOf(fn);
+      if (i >= 0) overlayStack.splice(i, 1);
+    };
+  }, [open]);
+}
+
 export function Modal({ open, onClose, title, children, footer, wide }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
-  if (!open) return null;
-  // Portal 到 body：.shell 的 fade-up 动画（fill-mode both）会给 fixed 后代当包含块，
-  // 遮罩会被困在页面容器里盖不满视口（半黑半亮）；挂到 body 彻底摆脱祖先影响。
+  const { show, closing } = usePresence(open, 150);
+  useEscClose(open, onClose);
+  if (!show) return null;
   return createPortal(
-    <div onClick={onClose} className="anim-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', display: 'grid', placeItems: 'center', zIndex: 50 }}>
-      <div className="card anim-pop modal-panel" onClick={e => e.stopPropagation()} style={{ width: wide ? 'min(920px,94vw)' : 'min(640px,92vw)', maxHeight: '88vh', display: 'flex', flexDirection: 'column' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
-          <b style={{ fontSize: 'var(--fs-xl)' }}>{title}</b>
+    <div className={`modal-overlay ${closing ? 'out' : 'in'}`} onClick={() => { if (!closing) onClose(); }}>
+      <div
+        className={`modal-panel${wide ? ' wide' : ''} ${closing ? 'out' : 'in'}`}
+        role="dialog" aria-modal="true" aria-label={title}
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="modal-head">
+          <b className="modal-title">{title}</b>
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="关闭">✕</button>
         </div>
-        <div style={{ padding: 'var(--sp-5)', overflow: 'auto' }}>{children}</div>
-        {footer && <div style={{ padding: 'var(--sp-4) var(--sp-5)', borderTop: '1px solid var(--border)', display: 'flex', gap: 8, justifyContent: 'flex-end' }}>{footer}</div>}
+        <div className="modal-body">{children}</div>
+        {footer && <div className="modal-foot">{footer}</div>}
       </div>
     </div>,
     document.body
@@ -58,17 +112,22 @@ export function Modal({ open, onClose, title, children, footer, wide }: { open: 
 }
 
 export function Drawer({ open, onClose, title, children, footer }: { open: boolean; onClose: () => void; title: string; children: ReactNode; footer?: ReactNode }) {
-  if (!open) return null;
-  // 同 Modal：Portal 到 body，遮罩真正铺满视口，也不再受底栏 z-index 牵连
+  const { show, closing } = usePresence(open, 180);
+  useEscClose(open, onClose);
+  if (!show) return null;
   return createPortal(
-    <div onClick={onClose} className="anim-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,.4)', zIndex: 50 }}>
-      <div onClick={e => e.stopPropagation()} className="anim-slide-right drawer-panel" style={{ position: 'absolute', right: 0, top: 0, height: '100vh', width: 'min(560px,94vw)', background: 'var(--surface)', borderLeft: '1px solid var(--border)', display: 'flex', flexDirection: 'column', boxShadow: 'var(--shadow-3)' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: 'var(--sp-4) var(--sp-5)', borderBottom: '1px solid var(--border)' }}>
-          <b style={{ fontSize: 'var(--fs-xl)' }}>{title}</b>
+    <div className={`modal-overlay ${closing ? 'out' : 'in'}`} onClick={() => { if (!closing) onClose(); }}>
+      <div
+        className={`drawer-panel ${closing ? 'out' : 'in'}`}
+        role="dialog" aria-modal="true" aria-label={title}
+        onClick={e => e.stopPropagation()}
+      >
+        <div className="drawer-head">
+          <b className="modal-title">{title}</b>
           <button className="btn btn-ghost btn-sm" onClick={onClose} aria-label="关闭">✕</button>
         </div>
-        <div style={{ padding: 'var(--sp-5)', overflow: 'auto', flex: 1 }}>{children}</div>
-        {footer && <div style={{ padding: 'var(--sp-4) var(--sp-5)', borderTop: '1px solid var(--border)', display: 'flex', gap: 8, justifyContent: 'flex-end' }}>{footer}</div>}
+        <div className="drawer-body">{children}</div>
+        {footer && <div className="drawer-foot">{footer}</div>}
       </div>
     </div>,
     document.body
@@ -135,10 +194,38 @@ export function SectionCard({ eyebrow, title, actions, children, id, bleed }: { 
   );
 }
 
-/* ---- 分段标签：hub 内切换 ---- */
+/* ---- 分段标签：hub 内切换；滑块由测宽驱动（transform/width 过渡） ---- */
 export function Tabs({ tabs, value, onChange }: { tabs: [string, string][]; value: string; onChange: (v: string) => void }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [ind, setInd] = useState<{ x: number; w: number } | null>(null);
+
+  const measure = () => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const el = wrap.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
+    if (!el) { setInd(null); return; }
+    setInd(prev => (prev && prev.x === el.offsetLeft && prev.w === el.offsetWidth ? prev : { x: el.offsetLeft, w: el.offsetWidth }));
+  };
+
+  useLayoutEffect(() => { measure(); }, [value, tabs.length]);
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    window.addEventListener('resize', measure);
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measure);
+      ro.observe(wrap);
+    }
+    return () => {
+      window.removeEventListener('resize', measure);
+      ro?.disconnect();
+    };
+  }, []);
+
   return (
-    <div className="tabs" role="tablist">
+    <div className="tabs" role="tablist" ref={wrapRef}>
+      {ind && <span className="tab-indicator" aria-hidden style={{ transform: `translateX(${ind.x}px)`, width: ind.w }} />}
       {tabs.map(([id, label]) => (
         <button key={id} type="button" role="tab" aria-selected={value === id}
           className={`tab${value === id ? ' active' : ''}`} onClick={() => onChange(id)}>{label}</button>
@@ -147,7 +234,7 @@ export function Tabs({ tabs, value, onChange }: { tabs: [string, string][]; valu
   );
 }
 
-/* ---- 统计卡：Fraunces 大数字 + 语义色 ---- */
+/* ---- 统计卡：等宽大数字 + 语义色 ---- */
 export type StatTone = 'ok' | 'warn' | 'danger' | 'accent';
 export function StatCard({ label, value, hint, tone }: { label: string; value: ReactNode; hint?: ReactNode; tone?: StatTone }) {
   return (
@@ -162,6 +249,8 @@ export function StatCard({ label, value, hint, tone }: { label: string; value: R
 /* ---- Toast 事件总线（无外部依赖）---- */
 export type ToastTone = 'ok' | 'warn' | 'danger' | 'info' | 'accent';
 const TOAST_EVT = 'plb:toast';
+const TOAST_MS = 3000;   // 与 theme.css 的 .toast-bar>i 动画时长保持一致
+const TOAST_EXIT_MS = 160;
 let toastSeq = 0;
 export function toast(msg: string, tone: ToastTone = 'accent') {
   const detail = { id: ++toastSeq, msg, tone };
@@ -169,25 +258,75 @@ export function toast(msg: string, tone: ToastTone = 'accent') {
 }
 
 type ToastItem = { id: number; msg: string; tone: ToastTone };
+
+function ToastCard({ item, onDone }: { item: ToastItem; onDone: (id: number) => void }) {
+  const [leaving, setLeaving] = useState(false);
+  const leavingRef = useRef(false);
+  const paused = useRef(false);
+  const remaining = useRef(TOAST_MS);
+  const startedAt = useRef(0);
+  const timer = useRef(0);
+
+  const dismiss = () => {
+    if (leavingRef.current) return;
+    leavingRef.current = true;
+    window.clearTimeout(timer.current);
+    if (REDUCED()) { onDone(item.id); return; }
+    setLeaving(true);
+    window.setTimeout(() => onDone(item.id), TOAST_EXIT_MS);
+  };
+  const arm = (ms: number) => {
+    startedAt.current = Date.now();
+    timer.current = window.setTimeout(dismiss, ms);
+  };
+
+  useEffect(() => {
+    arm(TOAST_MS);
+    return () => window.clearTimeout(timer.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const onEnter = () => {
+    if (leavingRef.current || paused.current) return;
+    paused.current = true;
+    window.clearTimeout(timer.current);
+    remaining.current -= Date.now() - startedAt.current;
+  };
+  const onLeave = () => {
+    if (leavingRef.current || !paused.current) return;
+    paused.current = false;
+    arm(Math.max(remaining.current, 400));
+  };
+
+  return (
+    <div
+      className={`toast ${item.tone === 'accent' ? '' : item.tone}${leaving ? ' leaving' : ''}`}
+      role="status"
+      onClick={dismiss}
+      onMouseEnter={onEnter}
+      onMouseLeave={onLeave}
+    >
+      <span className="toast-dot" aria-hidden />
+      <span>{item.msg}</span>
+      <span className="toast-bar" aria-hidden><i className={item.tone === 'accent' ? '' : item.tone} /></span>
+    </div>
+  );
+}
+
 export function Toaster() {
   const [items, setItems] = useState<ToastItem[]>([]);
   useEffect(() => {
     const h = (e: Event) => {
       const d = (e as CustomEvent<ToastItem>).detail;
       setItems(prev => [...prev, d]);
-      window.setTimeout(() => setItems(prev => prev.filter(x => x.id !== d.id)), 3000);
     };
     window.addEventListener(TOAST_EVT, h);
     return () => window.removeEventListener(TOAST_EVT, h);
   }, []);
+  const done = (id: number) => setItems(prev => prev.filter(x => x.id !== id));
   return (
     <div className="toaster" aria-live="polite">
-      {items.map(t => (
-        <div key={t.id} className={`toast ${t.tone === 'accent' ? '' : t.tone}`}>
-          <span className="toast-dot" />
-          <span>{t.msg}</span>
-        </div>
-      ))}
+      {items.map(t => <ToastCard key={t.id} item={t} onDone={done} />)}
     </div>
   );
 }

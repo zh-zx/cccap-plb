@@ -46,22 +46,21 @@ export function apply() {
   const mode = getMode(), accent = getAccent();
   r.setAttribute('data-theme', mode);
   r.setAttribute('data-accent', accent);
-  // accent==='custom' 且颜色合法 → 内联变量覆盖主题；否则清除内联变量让预设选择器（含 :root 默认）生效
+  // accent==='custom' 且颜色合法 → 内联变量覆盖主题；否则清除内联变量让预设选择器（含 :root 默认）生效。
+  // 只注入 --accent / --accent-strong：soft / ring / hover-row 由 theme.css 的 color-mix 自动派生。
   if (accent === 'custom' && HEX_RE.test(customHex)) {
     if (mode === 'dark') {
       r.style.setProperty('--accent', mix(customHex, '#FFFFFF', 0.3));
       r.style.setProperty('--accent-strong', mix(customHex, '#FFFFFF', 0.52));
-      r.style.setProperty('--accent-soft', mix(customHex, '#0E120E', 0.86));
     } else {
       r.style.setProperty('--accent', customHex);
       r.style.setProperty('--accent-strong', darken(customHex, 0.18));
-      r.style.setProperty('--accent-soft', mix(customHex, '#FFFFFF', 0.88));
     }
   } else {
     r.style.removeProperty('--accent');
     r.style.removeProperty('--accent-strong');
-    r.style.removeProperty('--accent-soft');
   }
+  r.style.removeProperty('--accent-soft');
 }
 export function setMode(m: Mode) { localStorage.setItem(K.mode, m); apply(); }
 export function setAccent(a: Accent) { localStorage.setItem(K.accent, a); apply(); }

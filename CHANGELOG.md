@@ -16,6 +16,46 @@
 
 ---
 
+## [1.27.0] - 2026-12-04
+### 设计系统统一重塑 + 动效规范 + 永久视觉门禁（零功能变更）
+
+> 硬约束：路由 / 按钮 / 表单 / 接口 / 权限 / 业务逻辑零改动；`useUsbScan` 键盘扫码、`data-testid`、ARIA 语义、≤900px 手机底部导航全部保持可用。全端全权限（admin/editor/viewer/operator × 1440/820/390px × 亮/暗 × 5 套色板 + 自定义 + print-agent）共用同一套令牌与动效；零新增 UI/动效库（原生 CSS 变量 + React 状态，100% 离线）。
+
+#### 新增 Added
+- **设计宪法** `docs/specs/ui-design-constitution.md`：令牌表（亮/暗、5 套 accent、color-mix 派生规则）、组件原语、动效表、角色×设备验收矩阵；`CLAUDE.md`「设计硬标准」同步指向它。
+- **外观弹出器**（顶栏「外观」）：亮/暗 + 5 套预设色板 + 自定义色收进弹层，点外部 / Esc 收起；顶栏常驻 5 色点收编，减少视觉噪音。
+- **统一动效原语**（`client/src/components/ui.tsx`）：Modal / Drawer 进退场状态机（180–240ms，退场动画结束后才卸载）、全局 Esc 只关最上层、Toast 3000ms 倒计时条 + 悬停暂停 + 点击即关、Tabs 测宽滑块（`useLayoutEffect` + `ResizeObserver`）、路由切页 200ms 淡入上浮。
+- **语义布局类**：`.kpi-grid / .grid-2 / .grid-auto / .stack-sm|md|lg / .toolbar-row / .badge-group / .list-row / .row-alert-warn|danger / .banner-info|warn|danger`，新页面直接复用。
+- **机器门禁 4 条**（`scripts/verify-gates.mjs` 第 9–12 条）：CSS 禁 React 驼峰属性名；页面/组件禁内联 `animation:` 与 `@keyframes`；页面禁裸 `<h1 className="page-title">`、禁新增独立 `.css`；页面/组件禁硬编码颜色（存量白名单 `LEGACY_COLOR_ALLOW` 7 个文件，指令包 C 收紧为空）。
+
+#### 变更 Changed
+- **`theme.css` 令牌整文件重写**：白底科研工作台基调（`#F5F7F6` 底 + 四阶梯表面 + 深墨文字）；暗色四阶梯 `#0B0F0D → #1E2822`；语义色、`--card-highlight`、三级阴影；字体栈 Inter（UI/标题）+ JetBrains Mono（编号/数字 tabular）+ Fraunces（仅拉丁展示）；圆角 6/8/14/18/pill；控件 36px（小 30px，手机 ≥40px）；`.select` 内联 SVG 箭头；表头 `--surface-2` 12px/600 无大写；行 hover `--accent-hover-row`。
+- **5 套 accent 亮/暗双档** + 派生色全部 `color-mix`（`--accent-soft` 10% / `--accent-ring` 22% / hover 5.5%）；新增 `--accent-contrast`（亮=白，暗=`#0B0F0D`），修掉「暗色模式 accent 是浅色而文字写死白」的不可读问题。
+- **外壳**：侧栏 236px + 28×28 品牌徽标 + 激活项 3px 左指示；56px 毛玻璃吸顶顶栏（`backdrop-filter: blur(10px)`）；≤900px 毛玻璃底部导航（z-index 40，低于弹层 50）。
+- **`App.tsx`**：仅动外壳——外观弹出器、品牌徽标、路由切页过渡（按一级路由 key，`animation-fill-mode` 严格 `backwards`，防 v1.20.13 fixed 底栏被劫持事故回潮）；手机 ≤640px 顶栏单行化（用户名文本收起为头像，完整名称移到 `title`）。
+- **`Login.tsx`**：视觉重绘——左侧纯 CSS 微孔板矩阵（克制不闪烁），亮暗双模、色板切换收进 `.swatches`；登录逻辑与接口未动。
+- **`print-agent/index.html`**：仅 `<style>` 同步主站令牌（离线系统字体栈、亮色单主题、moss accent）；页面结构与 IPC 脚本逐字未动。
+- **`theme.ts`**：自定义主色只注入 `--accent / --accent-strong`（暗色自动提亮 30%/52%），soft/ring 交给 theme.css 的 color-mix 派生，自定义色与 5 套预设行为一致；localStorage 键与 5 个预设 ID 100% 兼容。
+- **Toast / Modal / Drawer 视觉**：遮罩 `rgba(12,16,14,.42)` + `blur(4px)`；`prefers-reduced-motion` 下全部动效中和为 0.01ms，JS 状态机跳过退场等待。
+
+#### 修复 Fixed
+- `.fbar-sep` 误写 `flexShrink`（React 驼峰进 CSS，浏览器忽略）→ `flex-shrink: 0`，筛选条分隔符不再被压缩。
+- 删除 `body::before` 的 `feTurbulence` 噪点层（性能损耗 + 暗色下发灰）。
+- **手写页签条激活项白字配白底不可读**（用户实测反馈）：`FtaHub` / `RegistryNew` / `OperatorHome` 三处页面自行渲染 `.tabs > .tab.active`，没有 `ui.tsx` Tabs 组件的 `.tab-indicator` 滑块提供底色，而 `.tab.active` 的 `--accent-contrast` 文字色（亮=白 / 暗=深）失去背景衬托。theme.css 用 `.tabs:not(:has(.tab-indicator)) .tab.active` 给手写版激活项直接补 `--accent` 底色 + `--shadow-1`，两种形态（组件滑块版 / 手写版）亮暗均实测可读；组件版行为零变化。
+- 手机底部导航横向滚动时不再显示 16px 原生滚动条（`scrollbar-width:none` + `::-webkit-scrollbar`，触摸端标准形态）。
+
+#### 待办 TODO
+- 存量硬编码颜色清理（指令包 C）：`LEGACY_COLOR_ALLOW` 7 个文件（Login/Scan/ScanRegister/MapView/Designer/Basic/chart）清理后把门禁白名单收紧为空。
+- `settings/Basic.tsx` 管理员自定义色板仍是旧 hex 预览，随指令包 C 一并改为读主题令牌。
+- 表格虚拟滚动（历史遗留，见 `TODO-收尾.md`）。
+- 生产库 51 个冻存盒无编码、盒标签预设无人类可读编码文本（v1.26.0 遗留，数据侧补录）。
+
+#### 强制验收记录
+- `npm run verify` 全绿：Gate 1 静态+UI 门禁 · Gate 2 后端 265 例 · Gate 3a tsc 0 错 · Gate 3b build 0 CSS warning（仅历史 chunk-size 提示）。
+- 浏览器 E2E：admin/operator 角色 × 1440/820/390px × 亮/暗 × 5 套色板 + 自定义色全部实测（computed `--accent` 与规格逐值一致）；Modal 进场 `.in` → Esc 后 `.out` → 150ms 卸载；Tabs 滑块 transform/宽度与按钮实测对齐；手机底栏经四段路由切换始终贴底（bottom gap = 0）；390px 顶栏 56px 单行；print-agent 页面视觉同步。
+
+---
+
 ## [1.26.0] - 2026-12-04
 ### 巡检收尾支持批量放回冻存盒（勾选 + 扫码，两种模式）；冻存盒增加可维护编码与盒标签打印
 

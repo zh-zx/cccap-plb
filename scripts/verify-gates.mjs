@@ -89,12 +89,52 @@ function runStaticGates() {
     if (chk.status !== 0) failures.push(`${rel(s)} — 语法检查失败：${(chk.stderr || '').trim().split('\n')[0]}`);
   }
 
+  /* ---------- UI 风格守卫（不可回潮，见 docs/specs/ui-design-constitution.md） ---------- */
+  const pageFiles = walkFiles(path.join(ROOT, 'client/src/pages'), ['.ts', '.tsx']);
+  const compFiles = walkFiles(path.join(ROOT, 'client/src/components'), ['.ts', '.tsx']);
+  const allCss = walkFiles(path.join(ROOT, 'client/src'), ['.css']);
+
+  // 9) CSS 禁止 React 驼峰属性名（零容忍）
+  check(allCss, /\b(flexShrink|fontSize|borderRadius|backgroundColor)\s*:/, 'CSS 中禁止 React 驼峰属性名（应写 flex-shrink / font-size 等 kebab-case）');
+
+  // 10) 页面/组件禁止内联 animation 与自带 @keyframes（动效唯一来源 theme.css）
+  check([...pageFiles, ...compFiles], /\banimation\s*:/, '页面/组件禁止内联 animation（统一挂 theme.css 动效类）');
+  check([...pageFiles, ...compFiles], /@keyframes\b/, '页面/组件禁止自带 @keyframes（统一在 theme.css 定义）');
+
+  // 11) 每页唯一大标题必须走 PageHeader；禁止新增独立 CSS 文件
+  check(pageFiles, /<h1[^>]*className="[^"]*\bpage-title\b/, '页面禁止裸 <h1 className="page-title">（必须使用 PageHeader）');
+  for (const f of allCss) {
+    if (rel(f) !== 'client/src/styles/theme.css') {
+      failures.push(`${rel(f)} — 禁止新增独立 CSS 文件（样式统一进 client/src/styles/theme.css）`);
+    }
+  }
+
+  // 12) 页面/组件禁止新增硬编码颜色（颜色只来自令牌）。
+  //     LEGACY_COLOR_ALLOW = 指令包 C 清理前的存量基线，清理完成后必须收紧为空。
+  const LEGACY_COLOR_ALLOW = new Set([
+    'client/src/pages/Login.tsx',            // 色板 swatch 需具体 hex（与 ACCENT_HEX 同步）
+    'client/src/components/Scan.tsx',        // 扫码取景底色，存量
+    'client/src/pages/ScanRegister.tsx',     // CSS 变量 fallback，存量
+    'client/src/pages/analytics/MapView.tsx',// ECharts 地图/系列色板，存量
+    'client/src/pages/print/Designer.tsx',   // 画布手柄阴影，存量
+    'client/src/pages/settings/Basic.tsx',   // 管理员色板预览，存量
+    'client/src/components/chart.tsx',       // 图表系列 fallback 色，存量
+  ]);
+  const COLOR_RE = /#[0-9a-fA-F]{3,8}(?![0-9a-zA-Z_-])|\brgba?\s*\(/;
+  for (const f of [...pageFiles, ...compFiles]) {
+    if (LEGACY_COLOR_ALLOW.has(rel(f))) continue;
+    const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
+    lines.forEach((line, idx) => {
+      if (COLOR_RE.test(line)) failures.push(`${rel(f)}:${idx + 1} — 禁止硬编码颜色（改用 theme.css 令牌 / CSS 变量）`);
+    });
+  }
+
   if (failures.length) {
-    console.error('\n[FAIL] 静态安全门禁未通过：');
+    console.error('\n[FAIL] 静态安全与 UI 风格门禁未通过：');
     for (const f of failures) console.error('  ✗ ' + f);
     process.exit(1);
   }
-  console.log('[PASS] Gate 1/3 — 静态安全与卫生扫描全部通过');
+  console.log('[PASS] Gate 1/3 — 静态安全、UI 风格与卫生扫描全部通过');
 }
 
 function runCmd(label, cmd, args, cwd) {

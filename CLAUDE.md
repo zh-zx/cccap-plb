@@ -89,14 +89,15 @@ docs/plans/          phase0–phase5 + phaseN 实施计划
 
 ## 设计硬标准（§17/§18/§19）
 
-- **全站一致性和功能保护**：每次修改页面、组件、主题、动效或新增入口，都先查 [统一界面、动效与性能规约](docs/specs/2026-12-03-ui-motion-performance-standard.md)。保留既有功能、权限、设备通道和离线能力；公共样式改动须回归受影响的角色及设备。视觉提案与性能目标按用户批准的批次实施。
-- **Awwwards 级**「编辑 × 精密仪器」设计系统，不是通用后台模板。每块 UI 完成后走「截图自检 → 挑刺 → 迭代」回路。
-- **颜色只能来自令牌**：`client/src/styles/theme.css` 的 CSS 变量（`--ink/--paper/--accent/--accent-2/--ok/--warn/--danger/--info`、`ash-0..900`）。**禁止硬编码颜色**，新样式一律引用变量。
-- 基调：暖纸底 + 深墨 + 苔绿 accent（moss）+ acid 高亮；默认 accent 苔绿，另有 ocean/amber/plum/graphite 预设 + 管理员自定义主色；亮/暗双模（`data-theme` / `data-accent`）。
-- 字体自托管离线（`client/public/fonts/`）：Fraunces（展示/标题/大数字）、Inter（UI/正文）、JetBrains Mono（编号/数字）；数字用 `tabular-nums`；标签 uppercase + 字距。
-- 间距只用 `--sp-1..8`；动效时长只用 `--t-fast/base/slow` 与 `--ease`。
-- 组件走统一原语（`client/src/components/ui.tsx`）：`PageHeader`（eyebrow + 标题 + 副标题）、`SectionCard`、`Tabs`、`EmptyState`、`SkeletonLines`。**一页只保留一个大标题**，不要裸 `<h1 className="page-title">`。
+- **设计宪法**：[docs/specs/ui-design-constitution.md](docs/specs/ui-design-constitution.md)（v1.27.0 起）。令牌表、组件原语、动效表、角色×设备验收矩阵都在那里；改动任何页面/组件/主题/动效前先读它。旧的 [统一界面、动效与性能规约](docs/specs/2026-12-03-ui-motion-performance-standard.md) 仍作为性能与验收背景保留。
+- **基调**：白底科研工作台（浅灰绿 `#F5F7F6` 底 + 四阶梯表面 + 深墨文字 + 苔绿 accent），不是通用后台模板。每块 UI 完成后走「截图自检 → 挑刺 → 迭代」回路。
+- **颜色只能来自令牌**：`client/src/styles/theme.css` 的 CSS 变量（`--bg/--rail/--surface/--surface-2/--surface-hover/--surface-elevated/--topbar-bg/--text/--text-dim/--text-mute/--border/--border-strong`、`--accent/--accent-strong/--accent-contrast`、`--ok/--warn/--danger/--info`、`--label-*`；`--ash-0..900` 与 `--paper/--accent-2` 为兼容保留）。派生色用 `color-mix`（`--accent-soft/--accent-ring/--accent-hover-row`）。**禁止硬编码颜色**。
+- 5 套 accent（moss 苔绿默认 / ocean 海青 / amber 琥珀 / plum 紫红 / graphite 石墨）+ 管理员自定义主色；亮/暗双模（`data-theme` / `data-accent`），accent 上的文字一律 `--accent-contrast`。外观切换收在顶栏「外观」弹出器（点外部 / Esc 收起）。
+- 字体自托管离线（`client/public/fonts/`）：Inter（UI/标题/正文）、JetBrains Mono（编号/数字，`tabular-nums`）、Fraunces（仅拉丁展示字，中文标题不用）；`.label` 与表头 12px/600，不再大写/等宽。
+- 间距只用 `--sp-1..8`；圆角只用 `--radius-xs/sm/radius/lg/pill`；动效只用 `--t-fast/base/slow` 与 `--ease-out/--ease-in/--ease-spring`（`--ease` 为旧别名）。动效只动画 `transform/opacity`；路由/页头容器 `animation-fill-mode` 必须 `backwards`（`both` 会劫持手机端 fixed 底栏，见踩坑点）。
+- 组件走统一原语（`client/src/components/ui.tsx`）：`PageHeader`、`SectionCard`、`Tabs`（测宽滑块）、`Modal`/`Drawer`（进退场状态机 + Esc 只关最上层）、`Toaster`（3000ms 倒计时/悬停暂停/点击即关）、`EmptyState`、`SkeletonLines`。**一页只保留一个大标题**，不要裸 `<h1 className="page-title">`；布局用语义类 `.kpi-grid/.grid-2/.grid-auto/.stack-*/.toolbar-row/.banner-*/.row-alert-*`。
 - 表格数值列加 `.num`（等宽右对齐）；操作列 `.ta-r`；空态/加载/错误三态齐全。
+- **机器门禁**（`scripts/verify-gates.mjs` 第 9–12 条，`npm run verify` 必须全绿）：CSS 禁 React 驼峰属性名；页面/组件禁内联 `animation:` 与 `@keyframes`；页面禁裸 `h1.page-title`、禁新增独立 `.css`；页面/组件禁硬编码颜色（存量基线 `LEGACY_COLOR_ALLOW` 仅限指令包 C 清理前，之后收紧为空）。
 - 性能：列表服务端分页 + 索引；地图点接口只回经纬度，服务端网格聚合（`bucket`）；长列表虚拟滚动尚未实现（见 `TODO-收尾.md`）。
 - 打印引擎：模板存 DB 可共享可设计（`label_template`，元素带 x/y/w/h mm）；渲染双路径 HTML（bwip-js 生成条码 dataURL）/ ZPL（`^XA`…）；三类预设模板（培养物标签、寄主接种标签）；支持多代理多打印机。
 

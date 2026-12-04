@@ -6,7 +6,7 @@ import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent } from
 import type { PresetAccent } from '../theme';
 
 const ACCENT_HEX: Record<PresetAccent, string> = {
-  moss: '#2F7A3A', ocean: '#1F6F78', amber: '#B5651D', plum: '#6B2E5E', graphite: '#3A3F44',
+  moss: '#1F7A4C', ocean: '#0E7490', amber: '#B45309', plum: '#8B3A62', graphite: '#334155',
 };
 
 function LoginTheme() {
@@ -16,25 +16,21 @@ function LoginTheme() {
   const Dark = mode === 'dark';
   return (
     <div className="login-foot" style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-      <div style={{ display: 'flex', gap: 7 }}>
+      <div className="swatches">
         {ACCENTS.map(a => (
-          <button key={a.id} title={a.zh} aria-label={a.zh}
+          <button key={a.id} type="button" title={a.zh} aria-label={a.zh}
+            className={`swatch${accent === a.id ? ' on' : ''}`}
             onClick={() => { setAccent(a.id); setA(a.id); }}
-            style={{ width: 15, height: 15, borderRadius: '50%', cursor: 'pointer', padding: 0,
-              background: ACCENT_HEX[a.id],
-              border: accent === a.id ? '2px solid var(--text)' : '2px solid transparent',
-              boxShadow: '0 0 0 1px var(--border-strong) inset' }} />
+            style={{ background: ACCENT_HEX[a.id] }} />
         ))}
         {customHex && (
-          <button title="自定义" aria-label="自定义"
+          <button type="button" title="自定义" aria-label="自定义"
+            className={`swatch${accent === 'custom' ? ' on' : ''}`}
             onClick={() => { setAccent('custom'); setA('custom'); }}
-            style={{ width: 15, height: 15, borderRadius: '50%', cursor: 'pointer', padding: 0,
-              background: customHex,
-              border: accent === 'custom' ? '2px solid var(--text)' : '2px solid transparent',
-              boxShadow: '0 0 0 1px var(--border-strong) inset' }} />
+            style={{ background: customHex }} />
         )}
       </div>
-      <button className="btn btn-ghost btn-sm"
+      <button type="button" className="btn btn-ghost btn-sm"
         onClick={() => { const m = Dark ? 'light' : 'dark'; setMode(m); setM(m); }}>
         {Dark ? <Moon size={15} /> : <Sun size={15} />} {Dark ? '暗色' : '亮色'}
       </button>
@@ -42,11 +38,11 @@ function LoginTheme() {
   );
 }
 
-// 微孔板井格装饰：12×4，散布若干“已接种”苔绿孔位
-function WellGrid() {
+// 微孔板井格装饰：12×4，散布若干“已接种”孔位（纯 CSS，无图片）
+function Microplate() {
   const on = new Set([14, 15, 16, 27, 28, 39, 40, 41, 26]);
   return (
-    <div className="well-grid" aria-hidden>
+    <div className="microplate" aria-hidden>
       {Array.from({ length: 48 }).map((_, i) => (
         <i key={i} className={on.has(i) ? 'on' : undefined} />
       ))}
@@ -75,14 +71,14 @@ export default function Login({ onOk }: { onOk: (u: any) => void }) {
         </p>
         <div className="hero-rules">
           <div className="label" style={{ marginBottom: 12 }}>Phytophthora infestans · 内网资源管理</div>
-          <WellGrid />
+          <Microplate />
         </div>
         <LoginTheme />
       </section>
 
       <div className="login-form-side">
         <form className="card card-pad login-card fade-up" onSubmit={submit}>
-          <div className="brand" style={{ padding: '0 0 4px' }}>登录</div>
+          <div className="section-title" style={{ fontSize: 20, marginBottom: 2 }}>登录</div>
           <div className="label" style={{ marginBottom: 'var(--sp-5)' }}>进入你的实验台</div>
           <div className="field" style={{ marginBottom: 'var(--sp-4)' }}>
             <span className="label">用户名</span>
