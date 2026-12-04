@@ -16,6 +16,65 @@
 
 ---
 
+## [1.29.0] - 2026-12-04
+### 在线底图接入：设置里 9 家服务商全部真正可用（P0–P4 一次性交付）
+
+> 背景：设置页「地图底图」此前只是存 `app_setting` 的预留槽位，没有任何消费方——填了天地图 key，地图页依旧用离线 `/world.json`，所以「加了 API 没反应」。本版把 offline / osm / carto / tianditu / gaode / baidu / google / here / other 九家全部接到地图页。
+
+#### 新增 Added
+- **客户端直连瓦片层**（`client/src/map/tilelayer.ts`）：DOM `<img>` 垫在 ECharts canvas 之下（`<img>` 不能带鉴权头，故由浏览器直连服务商，服务端不做代理），按视口回收节点、最多 900 张安全阀、逐张 onload/onerror 结算。
+- **坐标预投影管线**（`client/src/map/proj.ts`）：WGS-84 → 服务商基准（WGS-84 / GCJ-02 / BD-09）→ Web Mercator 米制平面；国界 GeoJSON 与点位走同一条链，注册为 `world` / `world:gcj02` / `world:bd09`，换服务商只花一次内存投影。GCJ-02/BD-09 换算借鉴 eviltransform（MIT）。
+- **服务商矩阵**（`client/src/map/basemaps.ts`）：OSM、CARTO、天地图（WMTS 双层底图+注记，TILEMATRIX=标准 z，z≥1，GetCapabilities 实证）、高德（GCJ-02）、百度（自有格网+BD-09，实验性）、Google（可选 lyrs）、HERE（key+style）、其他/自建（自定义模板 + extra JSON：subdomains/maxZoom/coordSys/attribution）。服务商清单与坐标系备注参考 Leaflet.ChineseTmsProviders（MIT）。
+- **像素级仿射同步**：`convertToPixel` 四点标定（±1e6 米）得 ox/sx/oy/sy，`georoam` / `finished` / resize / 主题切换后 rAF 合并同步；choropleth 模式仿射取自 map series，其余取 geo。瓦片级别按「一瓦片 256–512px」公式取整并夹到服务商 min/maxZoom。
+- **设置页底图配置升级**（`settings/Basic.tsx`）：每家服务商的中文白话说明卡（是什么、key 去哪申请、留空会怎样、注意什么）；已保存 key 回显可改；`api_url` 仅「其他/自建」可填；高级参数/备注按服务商给示例；**「测试连接」**用当前表单值实测一张中国境内探测瓦片，区分「可用 / 服务器有响应但不是图片（key 无效/白名单 403）/ 网络不通或超时」三态。
+- **离线自动回退**：瓦片全部失败（ok=0 且无 pending）时隐藏瓦片层、恢复实色离线世界图，出 `.banner-warn` 横幅（含「重试」）并隐藏版权署名；只读用户不开底图也无影响。
+- **深色底图**：暗色主题下瓦片套 `filter: invert/hue-rotate/saturate/brightness/contrast`（纯滤镜，无色值）。
+- **版权署名**：底图生效时右下角显示服务商 attribution 胶囊。
+- **服务端**：`GET /api/settings/map` 回传 `api_key` 明文（地图页拼瓦片地址所需；仅登录用户可取，属**有意安全降级**，头注释已写明；天地图 tk 可配域名白名单+额度限流兜底）。PUT 行为不变（空串保持、`clear_api_key` 清空、adminOnly、写审计）。
+
+#### 变更 Changed
+- **`aspectScale: 1`**：geo 与 map series 由 ECharts 默认 0.75 改为等比例，方与 Web Mercator 瓦片方形格网一致（顺带修正离线图经度方向被压扁 25% 的旧视觉）。世界图与气泡/点位位置因此略有变化，属预期。
+- 设置页区块标题「地图底图（预留配置）」→「地图底图（在线 / 离线）」。
+- 启用在线底图时，国界填充改半透明面纱（亮 34% 白 / 暗 32% 墨绿），choropleth 色阶加 `BF` alpha 让路网透出；离线模式保持原实色，视觉不变。
+
+#### 修复 Fixed
+- **「天地图添加 API 没反应」**：根因即上述预留槽位无消费方；现已真正生效（保存后到「分析 → 地图」刷新即可看到）。
+- 地图页国家/点位/网格数据始终按 WGS-84 经纬度直投墨卡托，GCJ-02/BD-09 底图下会整体偏移几百米；现统一走 `toMerc` 预投影，与瓦片对齐。
+- 瓦片层失败不再「静默白屏」：自动回退 + 横幅 + 重试。
+
+#### 待办 TODO
+- 百度为实验性支持（自有格网按公开公式换算），若发现错位请改用高德；Carto 与 Google 在开发机网络不可达（属网络问题非实现缺陷），可用「测试连接」自检。
+- GCJ-02 底图下国界按算法整体偏移，境外不偏移，国界附近可能有轻微「撕裂」（加密坐标系固有现象）。
+- 地图页暂无导出图片功能；日后若加，需先把 DOM 瓦片合并进 canvas（现架构不能直接导出底图）。
+
+#### 强制验收记录
+- **`npm run verify` 全绿（exit=0）**：`[PASS] Gate 1/3 静态安全、UI 风格与卫生扫描` · 后端 `tests 265 / pass 265 / fail 0` · `[PASS] Gate 2/3` · `[PASS] Gate 3a/3 tsc` · `[PASS] Gate 3b/3 build`。日志 `C:/tmp/verify-1290-final.log`。
+- **浏览器 E2E（预览 7802，dist 产物，admin/editor/viewer/operator 四角色）**：
+  - OSM 实网出图：1440×900 z=1 4/4 瓦片、820×1024 4/4、390×812 z=0 单瓦片全覆盖；pill「底图：OpenStreetMap」、attribution「© OpenStreetMap contributors」、无横幅；4× 点位视图 24/24 加载，合成拖拽平移后瓦片节点按视口回收重建、与矢量层保持对齐。
+  - 高德（GCJ-02）：64/64 瓦片加载，attribution「© 高德地图」，无横幅。
+  - **失败回退**：`other` 指向不可达地址 → 瓦片层隐藏（host display:none）、实色离线图恢复、`.banner-warn` 横幅文案含原因与「重试」、pill 显示「已回退离线图」；点「重试」重新发起后仍失败则横幅保持。
+  - **越界瓦片修复**：z=0/界内视图不再请求负索引瓦片（修复前 24 个 404，修复后 0 个越界请求）。
+  - 设置页「地图底图（在线 / 离线）」：天地图假 key 回显（password + 显示切换）、内置 URL 模板说明、中文白话说明卡；「测试连接」2.5s 返回「服务器有响应，但返回的不是图片…（HTTP 403）」三态诊断 toast。
+  - 深色：瓦片层 `is-dark` 滤镜生效、亮暗切换后类名跟随；5 套 accent（moss/ocean/amber/plum/graphite）逐一点选 `data-accent` 正确、无报错。
+  - 权限：admin/editor/viewer 地图页均正常出图、无横幅；operator 侧边栏无「分析·地图」入口（`#/stats` 重定向到工作台，属既有权限设计，本版未改动）。三终端均无横向溢出；控制台无本轮新增 JS 报错（失败回退测试自身的 400/ERR_UNSAFE_PORT 属预期）。
+  - E2E 结束后已把 e2e 库 `provider` 还原为 `offline`。
+
+---
+
+## [1.28.1] - 2026-12-04
+### 页签条窄屏溢出修复（零业务逻辑改动）
+
+#### 修复 Fixed
+- **`#/settings` 等页签条在 ≤430px 下整页横向溢出约 46px**（v1.27.0 Tabs 既有问题）：`.tabs` 改为**容器内横向滚动**——`max-width:100%` + `overflow-x:auto` + 隐藏滚动条；`.tab` 加 `flex:0 0 auto` 不被压缩。页面本身恢复无横向溢出，桌面端布局不变。自动覆盖全部 Tabs 使用处：设置（5 页签）/ 打印中心 / 菌株库 / 分析 / 引物 hub，以及手写 `.tabs` 的 FTA / 收样登记。
+- **窄屏滚动后激活页签可能不在视野内**：`ui.tsx` 的 Tabs 测宽时若激活页签超出可视范围，自动平滑滚入视野（居中；尊重 `prefers-reduced-motion`，减少动态时瞬时跳转）。
+
+#### 强制验收记录
+- `server/` 零改动；仅改 `client/src/styles/theme.css` 与 `client/src/components/ui.tsx`。
+- `npm run verify` 全绿：Gate 1 静态+UI 门禁 · 后端 265 例全过 · tsc 0 错 · build 成功。
+- 浏览器 E2E（预览 7802，dist 构建产物）：390 / 820 / 1440 下 `#/settings` 五页签、`#/print` 三页签、`#/fta`、`#/isolate`、`#/analytics`、`#/primers` 逐页测量 `main.scrollWidth == main.clientWidth`；390 下切到末位页签（帮助说明）自动滚入视野；亮/暗双模截图核对，零 JS 报错。
+
+---
+
 ## [1.28.0] - 2026-12-04
 ### 全站页面视觉统一对齐与内联样式收口（零业务逻辑改动）
 

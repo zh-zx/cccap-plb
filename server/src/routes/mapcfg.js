@@ -1,6 +1,7 @@
-// 地图底图预留配置：管理员可保存在线底图的服务商/API 地址/key（app_setting.map.*）。
-// 注意：当前系统仍使用离线世界图，此处仅为将来接入在线瓦片预留的 API 槽位。
-// 读取对所有登录用户开放；写入仅 admin。GET 绝不回传原始 api_key（只回传是否已设置）。
+// 地图底图配置（app_setting.map.*）：地图页据此选择在线瓦片底图（v1.29.0 起已接通）。
+// 读取对所有登录用户开放；写入仅 admin。
+// GET 回传 api_key 明文：瓦片由浏览器端 <img> 直连服务商，无法带鉴权头，页面必须拿到 key；
+// 天地图 tk 可域名白名单+额度限流，HERE 为前端可见 key，敏感度可接受（有意安全降级）。
 import { get, run } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { adminOnly } from '../middleware/permissions.js';
@@ -26,11 +27,13 @@ function upsert(key, value) {
 
 export default async function mapCfgRoutes(fastify) {
   fastify.get('/api/settings/map', { preHandler: [authMiddleware] }, async () => {
-    // 直查 DB（绕过 settings.js 缓存，避免 PUT 后读到旧值）；key 只回传存在性
+    // 直查 DB（绕过 settings.js 缓存，避免 PUT 后读到旧值）；api_key 明文回传（见文件头说明）
+    const key = readRow(K_API_KEY);
     return {
       provider: readRow(K_PROVIDER) || 'offline',
       api_url: readRow(K_API_URL),
-      api_key_set: !!readRow(K_API_KEY),
+      api_key: key,
+      api_key_set: !!key,
       extra: readRow(K_EXTRA),
     };
   });

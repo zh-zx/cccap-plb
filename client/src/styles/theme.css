@@ -144,8 +144,11 @@ a{ color:var(--accent); text-decoration:none; }
 
 /* ---- 分段标签（hub 内切换）：指示条由 Tabs 测宽驱动 ---- */
 .tabs{ display:inline-flex; gap:2px; padding:3px; margin:0 0 var(--sp-5); position:relative;
-  background:var(--surface-2); border:1px solid var(--border); border-radius:var(--radius-pill); }
-.tab{ position:relative; z-index:1; height:30px; font-family:var(--font-ui); font-size:var(--fs-sm); font-weight:600;
+  background:var(--surface-2); border:1px solid var(--border); border-radius:var(--radius-pill);
+  max-width:100%; overflow-x:auto; scrollbar-width:none; }
+/* 窄屏（≤430px）页签总宽超过视口时，在页签条内部横向滚动，页面本身不产生横向溢出 */
+.tabs::-webkit-scrollbar{ width:0; height:0; }
+.tab{ position:relative; z-index:1; flex:0 0 auto; height:30px; font-family:var(--font-ui); font-size:var(--fs-sm); font-weight:600;
   color:var(--text-dim); background:transparent; border:none; cursor:pointer; padding:0 16px;
   border-radius:var(--radius-pill); white-space:nowrap;
   transition:color var(--t-fast) var(--ease-out); }
@@ -986,3 +989,11 @@ tr.row-alert-danger > td:first-child{ border-left:3px solid var(--danger); }
   .modal-overlay,.modal-panel,.drawer-panel,.toast,.appearance-pop{ animation:none !important; }
   .toast-bar{ display:none; }
 }
+
+/* ---- 在线底图瓦片层（v1.29.0）：DOM <img> 垫在 ECharts canvas 之下，不参与交互 ---- */
+.map-tiles{ position:absolute; inset:0; overflow:hidden; pointer-events:none; z-index:0; }
+.map-tiles img{ position:absolute; left:0; top:0; width:256px; height:256px; transform-origin:0 0; user-select:none; -webkit-user-drag:none; }
+.map-tiles.is-dark img{ filter:invert(.9) hue-rotate(180deg) saturate(.7) brightness(.9) contrast(.9); }
+.map-attribution{ position:absolute; right:10px; bottom:8px; z-index:2; max-width:70%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  padding:1px 8px; border-radius:var(--radius-pill); font-size:10px; line-height:1.6;
+  color:var(--text-dim); background:color-mix(in srgb, var(--surface) 82%, transparent); border:1px solid var(--border); pointer-events:none; }

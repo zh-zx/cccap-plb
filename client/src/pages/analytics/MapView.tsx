@@ -3,6 +3,11 @@ import type { CSSProperties } from 'react';
 import * as echarts from 'echarts';
 import { api } from '../../api';
 import { useChartTheme } from '../../components/chart';
+import { projectGeoJson, toMerc } from '../../map/proj';
+import type { CoordSys } from '../../map/proj';
+import { effectiveAttribution, effectiveCoordSys, getDef } from '../../map/basemaps';
+import type { MapCfg } from '../../map/basemaps';
+import { TileLayer } from '../../map/tilelayer';
 
 type Th = ReturnType<typeof useChartTheme>;
 type Gen = { g: string; c: number };
@@ -11,8 +16,6 @@ type PointRow = { lng: number; lat: number; country?: string | null; host?: stri
 type ViewSel = 'auto' | 'country' | 'point' | 'choropleth';
 type EffMode = 'country' | 'point' | 'choropleth';
 type CountryCount = { k: string; c: number };
-
-const MAP_NAME = 'world';
 
 // 国别字典 code（server/src/db/schema.js 种子）→ public/world.json 的 feature 名。
 // 名字逐个读自 world.json 的 properties.name，勿凭记忆修改。易错项：
@@ -74,12 +77,17 @@ const MIXED_STRIPE = 'repeating-linear-gradient(135deg,#8E94A6 0 3px,#DDE1E8 3px
 
 const clampZoom = (z: number) => Math.max(0.2, Math.min(80, z || 1));
 
-let worldPromise: Promise<void> | null = null;   // 离线底图只需注册一次
-function ensureWorldMap() {
-  if (!worldPromise) {
-    worldPromise = fetch('/world.json').then(r => r.json()).then(geo => { echarts.registerMap(MAP_NAME, geo as any); });
+// 世界矢量按坐标系预投影后注册（world / world:gcj02 / world:bd09），memoize；
+// world.json 原始数据只 fetch 一次，换坐标系的代价仅是一次内存投影。
+let rawWorldPromise: Promise<any> | null = null;
+const projectedMaps: Partial<Record<CoordSys, Promise<string>>> = {};
+function ensureWorldMap(sys: CoordSys): Promise<string> {
+  const name = sys === 'wgs84' ? 'world' : `world:${sys}`;
+  if (!projectedMaps[sys]) {
+    projectedMaps[sys] = (rawWorldPromise ||= fetch('/world.json').then(r => r.json()))
+      .then(raw => { echarts.registerMap(name, projectGeoJson(raw, sys) as any); return name; });
   }
-  return worldPromise;
+  return projectedMaps[sys]!;
 }
 
 function resultColor(th: Th, r?: string | null): string {
@@ -94,7 +102,11 @@ const swBase: CSSProperties = { width: 12, height: 12, borderRadius: 3, flex: '0
 export default function MapView() {
   const th = useChartTheme();
   const el = useRef<HTMLDivElement>(null);
+  const tileEl = useRef<HTMLDivElement>(null);
   const inst = useRef<echarts.ECharts | null>(null);
+  const tileRef = useRef<TileLayer | null>(null);
+  const tileRaf = useRef(0);
+  const disposedRef = useRef(false);
   const cacheRef = useRef<Record<string, { mode: string; points: PointRow[] }>>({});
   const zoomRef = useRef(1);
   const syncingRef = useRef(false);
@@ -114,30 +126,103 @@ export default function MapView() {
   const [zoomLabel, setZoomLabel] = useState(1);
   const calibRef = useRef<number | null>(null);
 
+  // ---- 在线底图状态（v1.29.0）：fail 时隐藏瓦片层并回退实色离线图 ----
+  const [coordSys, setCoordSys] = useState<CoordSys>('wgs84');
+  const [mapName, setMapName] = useState('world');
+  const [baseActive, setBaseActive] = useState(false);
+  const [baseFail, setBaseFail] = useState(false);
+  const [baseLabel, setBaseLabel] = useState('');
+  const [attribution, setAttribution] = useState('');
+  const baseFailRef = useRef(false);
+  baseFailRef.current = baseFail;
+  const baseActiveRef = useRef(false);
+  baseActiveRef.current = baseActive;
+
   const mode: EffMode = viewSel === 'auto' ? autoMode : viewSel;
   const viewRef = useRef<ViewSel>(viewSel);
   viewRef.current = viewSel;   // georoam 回调里读最新视图，避免闭包过期
 
   // ---- 底图 + 实例 ----
   useEffect(() => {
-    let disposed = false;
+    disposedRef.current = false;
     (async () => {
       try {
-        await ensureWorldMap();
-        if (disposed || !el.current) return;
+        // 底图配置：接口失败（未登录/网络）时按离线处理，不影响地图本身
+        let cfg: MapCfg | null = null;
+        try { cfg = await api<MapCfg>('/api/settings/map'); } catch { cfg = null; }
+        if (disposedRef.current) return;
+        const def = getDef(cfg?.provider || 'offline');
+        const sys = cfg ? effectiveCoordSys(def, cfg) : 'wgs84';
+        const name = await ensureWorldMap(sys);
+        if (disposedRef.current || !el.current) return;
+        setCoordSys(sys);
+        setMapName(name);
+        if (cfg && def.scheme !== 'none' && tileEl.current) {
+          setBaseActive(true);
+          setBaseLabel(def.label);
+          setAttribution(effectiveAttribution(def, cfg));
+          const layer = new TileLayer(tileEl.current, def, cfg);
+          layer.onStatus(s => { if (!disposedRef.current) setBaseFail(s === 'fail'); });
+          tileRef.current = layer;
+        }
         inst.current = echarts.init(el.current, undefined, { renderer: 'canvas' });
         inst.current.on('georoam', onGeoRoam);
+        inst.current.on('georoam', scheduleTileSync);
+        inst.current.on('finished', scheduleTileSync);
         setReady(true);
       } catch (e: any) { setErr('离线底图加载失败：' + (e?.message || e)); }
     })();
-    const ro = el.current ? new ResizeObserver(() => inst.current?.resize()) : null;
+    const ro = el.current ? new ResizeObserver(() => { inst.current?.resize(); scheduleTileSync(); }) : null;
     if (ro && el.current) ro.observe(el.current);
-    return () => { disposed = true; ro?.disconnect(); if (calibRef.current) window.clearTimeout(calibRef.current); inst.current?.dispose(); inst.current = null; };
+    return () => {
+      disposedRef.current = true;
+      ro?.disconnect();
+      if (calibRef.current) window.clearTimeout(calibRef.current);
+      if (tileRaf.current) cancelAnimationFrame(tileRaf.current);
+      tileRef.current?.dispose();
+      tileRef.current = null;
+      inst.current?.dispose();
+      inst.current = null;
+    };
   }, []);
 
   function scheduleCalibrate(delay: number) {
     if (calibRef.current) window.clearTimeout(calibRef.current);
     calibRef.current = window.setTimeout(calibrate, delay);
+  }
+
+  // ---- 瓦片层同步：convertToPixel 两点标定 米→像素 线性仿射，rAF 合并 ----
+  function scheduleTileSync() {
+    if (tileRaf.current) return;
+    tileRaf.current = requestAnimationFrame(() => { tileRaf.current = 0; syncTiles(); });
+  }
+
+  function syncTiles() {
+    const chart = inst.current;
+    const layer = tileRef.current;
+    if (!chart || !layer || baseFailRef.current || !baseActiveRef.current) return;
+    // 填色模式底图由 map series 自绘，仿射取自 seriesIndex；其余模式取 geo
+    const target = viewRef.current === 'choropleth' ? { seriesIndex: 0 } : { geoIndex: 0 };
+    try {
+      const xa = (chart.convertToPixel(target, [-1e6, 0]) as number[])[0];
+      const xb = (chart.convertToPixel(target, [1e6, 0]) as number[])[0];
+      const ya = (chart.convertToPixel(target, [0, -1e6]) as number[])[1];
+      const yb = (chart.convertToPixel(target, [0, 1e6]) as number[])[1];
+      if (![xa, xb, ya, yb].every(Number.isFinite)) return;
+      layer.update({
+        ox: (xa + xb) / 2, sx: (xb - xa) / 2e6,
+        oy: (ya + yb) / 2, sy: (yb - ya) / 2e6,
+        w: chart.getWidth(), h: chart.getHeight(),
+      });
+    } catch { /* 图表尚未完成布局时忽略，下一次 finished 会再同步 */ }
+  }
+
+  function retryBasemap() {
+    const layer = tileRef.current;
+    if (!layer) return;
+    layer.setVisible(true);
+    layer.retry();
+    setBaseFail(false);
   }
 
   // 带滞回：放大到 4× 进点位，缩回 3.2× 以下才回国家，避免阈值附近反复横跳
@@ -264,7 +349,9 @@ export default function MapView() {
   }
 
   // ---- 渲染 ----
-  useEffect(() => { if (ready) render(); }, [th, mode, dim, gridMode, present, countries, points, byCountry, ready]);
+  useEffect(() => {
+    if (ready) render();
+  }, [th, mode, dim, gridMode, present, countries, points, byCountry, ready, coordSys, mapName, baseFail, baseActive]);
 
   function swatch(key: string): CSSProperties {
     if (key === MIXED) return { ...swBase, background: MIXED_STRIPE };
@@ -275,6 +362,12 @@ export default function MapView() {
   function render() {
     const chart = inst.current;
     if (!chart) return;
+    // 经纬度(WGS-84) → 服务商基准 → 墨卡托米；tooltip 仍展示原始经纬度
+    const P = (lng: number, lat: number) => toMerc(lng, lat, coordSys);
+    const tiles = baseActive && !baseFail;
+    // 在线底图上叠半透明面纱：亮色=白雾 34%，暗色=墨绿雾 32%；离线时用原来的实色
+    const baseArea = tiles ? (th.dark ? 'rgba(22,26,21,.32)' : 'rgba(255,255,255,.34)') : (th.dark ? '#161A15' : '#ECEAE0');
+    const ramp = accentRamp(th);
     const tt: any = {
       backgroundColor: th.surface, borderColor: th.border, borderWidth: 1,
       textStyle: { color: th.text, fontSize: 12, fontFamily: MONO }, extraCssText: 'box-shadow:var(--shadow-2);border-radius:8px;',
@@ -290,13 +383,13 @@ export default function MapView() {
     let series: any;
     let visualMap: any = [];
     if (mode === 'choropleth') {
-      // 离线 choropleth：countryCode → world.json feature 名；未收录 code 原样透传（匹配不到即忽略）
+      // choropleth：countryCode → world.json feature 名；未收录 code 原样透传（匹配不到即忽略）
       const rows = byCountry || [];
       const maxC = Math.max(2, ...rows.map(r => r.c));
       const sumC = rows.reduce((s, r) => s + r.c, 0) || 1;
       series = {
-        type: 'map', map: MAP_NAME, roam: true, zlevel: 2, selectedMode: false,
-        itemStyle: { areaColor: th.dark ? '#161A15' : '#ECEAE0', borderColor: th.border, borderWidth: 0.8 },
+        type: 'map', map: mapName, aspectScale: 1, roam: true, zlevel: 2, selectedMode: false,
+        itemStyle: { areaColor: baseArea, borderColor: th.border, borderWidth: 0.8 },
         emphasis: {
           itemStyle: { areaColor: mixHex(th.accent, '#FFFFFF', 0.22), borderColor: th.accent, borderWidth: 1.4 },
           label: { show: false },
@@ -308,7 +401,8 @@ export default function MapView() {
         left: 16, bottom: 18, itemWidth: 12, itemHeight: 110,
         text: ['多', '少'], calculable: false,
         textStyle: { color: th.dim, fontFamily: MONO, fontSize: 11 },
-        inRange: { color: accentRamp(th) },
+        // 在线底图模式给色阶留 25% 透明度，底图路网可透出
+        inRange: { color: tiles ? ramp.map(c => c + 'BF') : ramp },
       }];
       tt.formatter = (p: any) => {
         const c = Number(p.value);
@@ -320,7 +414,7 @@ export default function MapView() {
     } else if (mode === 'country') {
       const data = (countries || []).map(c => {
         const top = c.genotypes[0]?.g || UNTESTED;
-        return { name: c.country, value: [c.lng, c.lat], row: c, itemStyle: top === UNTESTED ? genotypeStyle(UNTESTED) : { color: colorOf(top), opacity: 0.9 } };
+        return { name: c.country, value: P(c.lng, c.lat), row: c, itemStyle: top === UNTESTED ? genotypeStyle(UNTESTED) : { color: colorOf(top), opacity: 0.9 } };
       });
       series = {
         type: 'scatter', coordinateSystem: 'geo', data, zlevel: 2,
@@ -336,7 +430,7 @@ export default function MapView() {
         return `<div style="min-width:170px">${head}<div style="font-size:14px;font-weight:700;margin-bottom:6px">${c.country} · ${c.total} 样品</div>${rows}<div style="margin-top:6px;color:${th.dim};font-size:11px">混合感染 ${c.mix} 个（占比 ${Math.round(c.mix / (c.total || 1) * 100)}%）· 计数按基因型记录，可大于样品数</div></div>`;
       };
     } else if (gridMode) {
-      const data = (points || []).map(p => ({ name: `${p.lng},${p.lat}`, value: [p.lng, p.lat], count: p.count || 1 }));
+      const data = (points || []).map(p => ({ name: `${p.lng},${p.lat}`, value: P(p.lng, p.lat), count: p.count || 1 }));
       series = {
         type: 'scatter', coordinateSystem: 'geo', data, zlevel: 2,
         symbolSize: (_v: any, p: any) => Math.max(8, Math.min(40, Math.sqrt(p.data.count) * 7)),
@@ -344,7 +438,7 @@ export default function MapView() {
       };
       tt.formatter = (p: any) => `${head}<div>网格聚合点位 · <b>${p.data.count}</b> 个样品<div style="color:${th.dim};font-size:11px;margin-top:2px">聚合模式下不区分基因型</div></div>`;
     } else {
-      const data = (points || []).map(p => ({ name: p.country || '', value: [p.lng, p.lat], itemStyle: pointStyle(p) }));
+      const data = (points || []).map(p => ({ name: p.country || '', value: P(p.lng, p.lat), itemStyle: pointStyle(p) }));
       series = {
         type: 'scatter', coordinateSystem: 'geo', data, zlevel: 2, symbolSize: dim === 'result' && !gridMode ? 8 : 9,
         itemStyle: { opacity: 0.9 },
@@ -362,14 +456,19 @@ export default function MapView() {
       tooltip: { ...tt, trigger: 'item', confine: true },
       geo: {
         // 刻意不传 zoom/center：合并式 setOption 只覆盖给出的键，漫游(缩放/平移)状态得以保留
-        map: MAP_NAME, name: MAP_NAME, roam: true,
+        map: mapName, name: mapName, aspectScale: 1, roam: true,
         show: mode !== 'choropleth',   // 填色模式底图由 map series 自绘（避免两层世界叠加）
-        itemStyle: { areaColor: th.dark ? '#161A15' : '#ECEAE0', borderColor: th.border },
+        itemStyle: { areaColor: baseArea, borderColor: th.border },
         emphasis: { disabled: true },
       },
       visualMap,
       series: [series],
     }, { replaceMerge: ['series', 'visualMap'] });
+
+    // 瓦片层：深色主题套 CSS filter；失败时隐藏并让实色离线图接管
+    tileEl.current?.classList.toggle('is-dark', th.dark);
+    tileRef.current?.setVisible(!baseFail);
+    scheduleTileSync();
   }
 
   const legendKeys = present.codes.slice(0, LEGEND_CAP);
@@ -402,7 +501,7 @@ export default function MapView() {
             const on = viewSel === v;
             const derived = v === 'auto' && on ? `自动 · ${mode === 'point' ? '点位' : '地区'}（${zoomLabel.toFixed(1)}×）` : v === 'country' ? '地区' : v === 'point' ? '点位' : v === 'choropleth' ? '按地区填色' : '自动';
             return (
-              <button key={v} onClick={() => pickView(v)} title="视图模式：地区=按地区基因型比例气泡；点位=逐样品基因型着色；按地区填色=按地区样品数给离线世界图着色(choropleth)；自动=随缩放切换"
+              <button key={v} onClick={() => pickView(v)} title="视图模式：地区=按地区基因型比例气泡；点位=逐样品基因型着色；按地区填色=按地区样品数给世界图着色(choropleth)；自动=随缩放切换"
                 style={{ font: 'inherit', fontSize: 'var(--fs-sm)', cursor: 'pointer', padding: '5px 14px', borderRadius: 0, border: 'none', background: on ? 'var(--accent)' : 'transparent', color: on ? 'var(--accent-contrast)' : 'var(--text-dim)' }}>
                 {derived}
               </button>
@@ -422,13 +521,32 @@ export default function MapView() {
               ? `填色模式 · ${byCountry ? `${byCountry.length} 个地区 / ${byCountry.reduce((s, r) => s + r.c, 0)} 样品（按地区计数）` : '数据加载中…'}`
               : `点位模式 · ${(points || []).length} 个点位 · 缩放 ${zoomLabel.toFixed(1)}×`}
         </div>
+        {baseActive && (
+          <span className={`pill${baseFail ? ' warn' : ''}`} title={baseFail ? '在线底图加载失败，当前显示离线世界图' : '当前在线底图服务商，可在设置页更换'}>
+            {baseFail ? `${baseLabel} · 已回退离线图` : `底图：${baseLabel}`}
+          </span>
+        )}
       </div>
 
       {err && <div className="card card-pad" style={{ marginBottom: 'var(--sp-4)', borderLeft: '3px solid var(--danger)' }}><span className="muted">{err}</span></div>}
 
+      {baseFail && (
+        <div className="banner-warn" style={{ marginBottom: 'var(--sp-4)', alignItems: 'center' }}>
+          <span style={{ flex: 1 }}>
+            在线底图（{baseLabel}）加载失败，已自动回退到离线世界图。常见原因：网络不通、key 无效，或天地图未配置域名白名单。
+            可到「系统设置 → 基本设置 → 地图底图」用「测试连接」诊断。
+          </span>
+          <button className="btn btn-ghost btn-sm" onClick={retryBasemap}>重试</button>
+        </div>
+      )}
+
       <div className="card card-pad" style={{ position: 'relative', overflow: 'hidden' }}>
-        <div ref={el} style={{ width: '100%', height: '62vh', minHeight: 420 }} />
-        {!ready && <div className="skeleton" style={{ height: '62vh' }} />}
+        <div style={{ position: 'relative' }}>
+          {/* 在线瓦片层垫在 canvas 之下；pointer-events 关闭，手势仍归图表 */}
+          <div ref={tileEl} className="map-tiles" aria-hidden />
+          <div ref={el} style={{ position: 'relative', zIndex: 1, width: '100%', height: '62vh', minHeight: 420 }} />
+          {!ready && <div className="skeleton" style={{ position: 'absolute', inset: 0, height: '62vh' }} />}
+        </div>
         {/* 角图例：仅列出当前数据里出现的基因型；填色模式改用 visualMap，不显示 */}
         {mode !== 'choropleth' && LEG_ROWS.length > 0 && (
           <div className="card" style={{ position: 'absolute', left: 14, bottom: 14, maxWidth: 230, maxHeight: '46%', overflow: 'auto', padding: '10px 12px', boxShadow: 'var(--shadow-2)', background: 'var(--surface)' }}>
@@ -446,6 +564,10 @@ export default function MapView() {
         )}
         {mode === 'country' && viewSel === 'auto' && (
           <div className="muted" style={{ position: 'absolute', right: 14, top: 12, fontSize: 'var(--fs-xs)', fontFamily: MONO }}>滚轮放大到 {ZOOM_TO_POINTS}× 切换点位</div>
+        )}
+        {/* 版权署名（OSM/天地图/高德/百度等要求）：底图生效时显示在右下角 */}
+        {baseActive && !baseFail && attribution && (
+          <div className="map-attribution" title="底图版权信息">© {attribution}</div>
         )}
       </div>
 

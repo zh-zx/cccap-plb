@@ -205,6 +205,17 @@ export function Tabs({ tabs, value, onChange }: { tabs: [string, string][]; valu
     const el = wrap.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]');
     if (!el) { setInd(null); return; }
     setInd(prev => (prev && prev.x === el.offsetLeft && prev.w === el.offsetWidth ? prev : { x: el.offsetLeft, w: el.offsetWidth }));
+    // Narrow screens: the tab strip scrolls inside .tabs; keep the active tab in view.
+    if (wrap.scrollWidth > wrap.clientWidth + 1) {
+      const left = el.offsetLeft - 3;
+      const right = left + el.offsetWidth;
+      if (left < wrap.scrollLeft || right > wrap.scrollLeft + wrap.clientWidth) {
+        const max = wrap.scrollWidth - wrap.clientWidth;
+        const target = Math.max(0, Math.min(left - (wrap.clientWidth - el.offsetWidth) / 2, max));
+        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        wrap.scrollTo({ left: target, behavior: reduce ? 'auto' : 'smooth' });
+      }
+    }
   };
 
   useLayoutEffect(() => { measure(); }, [value, tabs.length]);

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeTestApp, makeUserAndToken } from './helpers.js';
 
-test('地图底图预留配置：admin PUT→GET 回读且不回传原始key；key空串保持/clear清空；非法provider 403/400', async () => {
+test('地图底图配置：admin PUT→GET 回读（含 api_key 明文，供地图页直连瓦片）；key空串保持/clear清空；非法provider 400；viewer 只读', async () => {
   const authRoutes = (await import('../src/routes/auth.js')).default;
   const mapCfgRoutes = (await import('../src/routes/mapcfg.js')).default;
   const app = await makeTestApp(async (f) => { await f.register(authRoutes); await f.register(mapCfgRoutes); });
@@ -22,14 +22,14 @@ test('地图底图预留配置：admin PUT→GET 回读且不回传原始key；k
   assert.equal(put.statusCode, 200);
   assert.equal(put.json().success, true);
 
-  // GET 回读：provider/api_url/extra 可见；key 只回传存在性，正文绝不包含原始 key
+  // GET 回读：provider/api_url/extra 可见；api_key 回传明文（地图页 <img> 直连服务商需要它）
   const g1 = await app.inject({ url: '/api/settings/map', headers: H });
   const gj = g1.json();
   assert.equal(gj.provider, 'tianditu');
   assert.equal(gj.api_url, 'https://t{s}.tianditu.gov.cn/img_w/wmts?tk=xxx');
   assert.equal(gj.api_key_set, true);
+  assert.equal(gj.api_key, 'SECRET-123', 'GET 需回传原始 api_key（前端瓦片直连使用）');
   assert.equal(gj.extra, '预留：待联网接入');
-  assert.ok(!g1.body.includes('SECRET-123'), 'GET 响应不得包含原始 api_key');
 
   // api_key 传空串 → 保持不变（仍已配置）
   assert.equal((await app.inject({ method: 'PUT', url: '/api/settings/map', headers: H,

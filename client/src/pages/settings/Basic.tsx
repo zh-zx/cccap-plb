@@ -6,6 +6,7 @@ import { EmptyState, SectionCard, SkeletonLines, toast } from '../../components/
 import { ACCENTS, getMode, getAccent, getCustomAccent, setMode, setAccent, setCustomAccent, apply } from '../../theme';
 import type { PresetAccent } from '../../theme';
 import { copyText } from './shared';
+import { getDef, probeBasemap, PROVIDER_ORDER } from '../../map/basemaps';
 
 // 色板色值统一来自 theme.css 的 --pal-* 令牌（禁止 JS 硬编码颜色；
 // 旧版此处是过时的深绿系列 hex，与 v1.27 新色板不一致，已一并修正）
@@ -114,21 +115,9 @@ function CustomAccentBlock() {
   );
 }
 
-const MAP_PROVIDERS: Array<[string, string]> = [
-  ['offline', '离线世界图（offline，默认）'],
-  ['osm', 'OSM'],
-  ['carto', 'CARTO'],
-  ['tianditu', '天地图'],
-  ['here', 'HERE'],
-  ['google', 'Google'],
-  ['baidu', '百度'],
-  ['gaode', '高德'],
-  ['other', '其他'],
-];
+type MapCfg = { provider: string; api_url: string; api_key: string; api_key_set: boolean; extra: string };
 
-type MapCfg = { provider: string; api_url: string; api_key_set: boolean; extra: string };
-
-/* 地图底图预留配置（服务端保存，仅管理员可写；当前仍使用离线世界图，待接入在线瓦片后生效） */
+/* 地图底图配置（服务端保存，仅管理员可写）：保存后到地图页刷新即可生效，无需重启服务 */
 function MapConfigBlock() {
   const [provider, setProvider] = useState('offline');
   const [apiUrl, setApiUrl] = useState('');
@@ -136,7 +125,9 @@ function MapConfigBlock() {
   const [clearKey, setClearKey] = useState(false);
   const [extra, setExtra] = useState('');
   const [keySet, setKeySet] = useState(false);
+  const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -144,11 +135,24 @@ function MapConfigBlock() {
       setProvider(r.provider || 'offline');
       setApiUrl(r.api_url || '');
       setExtra(r.extra || '');
+      setApiKey(r.api_key || '');
       setKeySet(!!r.api_key_set);
     } catch { /* 读取失败保留默认值 */ }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  const def = getDef(provider);
+  // 天地图/HERE 必须填 key；「其他/自建」模板里写了 {key} 才用，但允许先填着
+  const needsKey = def.needsKey || def.id === 'other';
+  const template = def.id === 'tianditu'
+    ? 'https://t{s}.tianditu.gov.cn/vec_w/wmts?SERVICE=WMTS&…&tk=***（自动叠加 cva_w 注记层）'
+    : (def.url || '').replace('{key}', '***');
+  const extraHint = def.id === 'other'
+    ? '高级参数 JSON，例如 {"subdomains":"a,b,c","maxZoom":18,"coordSys":"gcj02","attribution":"© 某某地图"}；写错 JSON 会被忽略，按默认参数出图。'
+    : def.id === 'google' ? '高级参数 JSON：{"lyrs":"s"} 切卫星图，{"lyrs":"m"} 路网（默认）。'
+      : def.id === 'here' ? '高级参数 JSON：{"style":"explore.day"} 等样式名（默认 explore.day）。'
+        : '可留空。这里的备注会保存到服务器，不影响出图。';
 
   async function save() {
     setSaving(true);
@@ -160,51 +164,87 @@ function MapConfigBlock() {
           ...(clearKey ? { clear_api_key: true } : {}),
         }),
       });
-      toast('已保存地图底图配置', 'ok');
+      toast('已保存地图底图配置，到「分析 → 地图」刷新即可看到', 'ok');
       setApiKey(''); setClearKey(false);
       await load();
     } catch (e) { toast((e as Error).message || '保存失败', 'danger'); }
     finally { setSaving(false); }
   }
 
+  async function test() {
+    setTesting(true);
+    try {
+      const r = await probeBasemap(def, { provider: def.id, api_url: apiUrl, api_key: apiKey, extra });
+      toast(r.msg, r.ok ? 'ok' : 'danger');
+    } finally { setTesting(false); }
+  }
+
   return (
     <div className="stack-md" style={{ maxWidth: 640 }}>
-      <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
-        当前系统仍使用<b>离线世界图</b>；此处仅保存在线底图的服务商 / key / API 地址，待接入后生效。
-        <b>key 与 API 地址是两回事</b>：key 是身份凭据，API 地址是瓦片 / 服务端点。
+      <div className="banner-info" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
+        <span>{def.hint || '选择地图页使用哪种底图。默认离线世界图，不联网也能用。'}</span>
       </div>
       <div className="field">
-        <span className="label">底图服务商（provider）</span>
-        <select className="select" value={provider} onChange={e => setProvider(e.target.value)}>
-          {MAP_PROVIDERS.map(([id, zh]) => <option key={id} value={id}>{zh}</option>)}
+        <span className="label">底图服务商</span>
+        <select className="select" value={provider} onChange={e => setProvider(e.target.value)}
+          title="选择地图页使用的在线底图。离线世界图不联网；在线底图加载失败时系统会自动回退到离线图。">
+          {PROVIDER_ORDER.map(id => <option key={id} value={id}>{getDef(id).label}{id === 'offline' ? '（默认，不联网）' : ''}</option>)}
         </select>
       </div>
+      {def.scheme !== 'none' && (
+        <div className="field">
+          <span className="label">瓦片地址（系统内置）</span>
+          <div className="mono muted" style={{ fontSize: 'var(--fs-sm)', wordBreak: 'break-all', lineHeight: 1.5 }}>{template}</div>
+          <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+            该服务商的瓦片地址由系统内置，不需要手填；只有选「其他 / 自建」时才需要在下面填 API 地址。
+          </span>
+        </div>
+      )}
+      {def.id === 'other' && (
+        <div className="field">
+          <span className="label">API 地址（瓦片模板）</span>
+          <input className="input mono" value={apiUrl} onChange={e => setApiUrl(e.target.value)}
+            placeholder="如 https://tile.example/{z}/{x}/{y}.png" autoComplete="off" />
+          <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+            必须包含 {'{z}'}/{'x'}/{'y'} 三个占位符；支持 {'{s}'}（子域名循环）与 {'{key}'}（填入下面的 key）。
+          </span>
+        </div>
+      )}
+      {needsKey && (
+        <div className="field">
+          <span className="label">API key{def.needsKey ? '（必填）' : '（可选）'}</span>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <input className="input mono" style={{ flex: 1 }} type={showKey ? 'text' : 'password'} value={apiKey}
+              onChange={e => setApiKey(e.target.value)} placeholder={def.keyHint || '模板里写了 {key} 时才需要'} autoComplete="new-password" />
+            <button className="btn btn-ghost btn-sm" onClick={() => setShowKey(v => !v)} title="切换显示/隐藏 key 内容">{showKey ? '隐藏' : '显示'}</button>
+          </div>
+          <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+            {def.keyHint ? def.keyHint + ' ' : ''}当前状态：<b>{keySet ? '已保存' : '未保存'}</b>。已保存的 key 会回显在本框，直接修改后保存即可覆盖。
+          </span>
+          {keySet && (
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 'var(--fs-sm)' }}>
+              <input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} /> 清除已保存的 key（保存后生效）
+            </label>
+          )}
+        </div>
+      )}
       <div className="field">
-        <span className="label">API 地址（瓦片 / 服务端点）</span>
-        <input className="input mono" value={apiUrl} onChange={e => setApiUrl(e.target.value)}
-          placeholder="如 https://tile.example/{z}/{x}/{y}.png 或服务商端点" autoComplete="off" />
-      </div>
-      <div className="field">
-        <span className="label">API key（身份凭据）</span>
-        <input className="input mono" type="password" value={apiKey} onChange={e => setApiKey(e.target.value)}
-          placeholder="留空则不修改" autoComplete="new-password" />
-        <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 'var(--fs-sm)' }}>
-          <input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} /> 清除已保存的 key
-        </label>
-        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
-          当前状态：<b>{keySet ? '已配置 key' : '未配置 key'}</b>（出于安全，系统不会回显 key 内容）
-        </span>
-      </div>
-      <div className="field">
-        <span className="label">备注</span>
-        <textarea className="input" rows={3} value={extra} onChange={e => setExtra(e.target.value)}
-          placeholder="如：免费额度 / 申请进度 / 子域名 {s} 取值等" />
+        <span className="label">高级参数 / 备注（JSON，可留空）</span>
+        <textarea className="input mono" rows={3} value={extra} onChange={e => setExtra(e.target.value)}
+          placeholder={def.id === 'other' ? '{"subdomains":"a,b,c","maxZoom":18,"coordSys":"gcj02"}' : '可留空'} />
+        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{extraHint}</span>
       </div>
       <div className="toolbar-row">
-        <button className="btn btn-primary btn-sm" disabled={saving} onClick={save}>
+        <button className="btn btn-primary btn-sm" disabled={saving || testing} onClick={save}>
           {saving ? '保存中…' : '保存底图配置'}
         </button>
-        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>仅管理员可保存；普通用户只读。</span>
+        <button className="btn btn-ghost btn-sm" disabled={saving || testing} onClick={test}
+          title="用当前表单里的服务商/key 实际请求一张中国境内的探测瓦片，8 秒内返回结果；不需要先保存">
+          {testing ? '测试中…' : '测试连接'}
+        </button>
+        <span className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
+          仅管理员可保存。保存后到「分析 → 地图」刷新即可看到新底图；测试用的是表单当前值。
+        </span>
       </div>
     </div>
   );
@@ -611,8 +651,8 @@ export default function Basic() {
         <CustomAccentBlock />
       </Section>
 
-      {/* 地图底图（预留配置） */}
-      <Section eyebrow="地图" title="地图底图（预留配置）">
+      {/* 地图底图（在线 / 离线） */}
+      <Section eyebrow="地图" title="地图底图（在线 / 离线）">
         <MapConfigBlock />
       </Section>
 
