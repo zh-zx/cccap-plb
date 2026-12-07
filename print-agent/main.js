@@ -124,6 +124,11 @@ let jobQueue = Promise.resolve();
 // 最近状态与日志缓存（用于窗口重新打开时回放）
 let lastStatus = { text: '○ CONNECTING...', level: '' };
 let lastPrinters = [];
+// v1.29.2 回执前能力自检：本机系统队列名（getPrintersAsync 的 name）与显示名。
+// 服务端派发前已按上报清单 fail-closed 校验；代理侧再用实时列表复核一次，防止打印机被拔掉/卸载后
+// 驱动把任务落到默认队列。
+let lastPrinterIds = [];
+let lastPrinterNames = [];
 const recentLogs = [];
 
 // Disable hardware acceleration to prevent freezing
@@ -253,6 +258,8 @@ function connectWebSocket() {
 
         setStatus('● CONNECTED', 'ok');
         lastPrinters = payload.printers.map(p => p.name);
+        lastPrinterIds = payload.printers.map(p => String(p.id || '').trim()).filter(Boolean);
+        lastPrinterNames = payload.printers.map(p => String(p.name || '').trim()).filter(Boolean);
         sendUI('agent:printers', lastPrinters);
       }).catch(() => {});
 
@@ -316,13 +323,16 @@ function reconnectNow() {
 }
 
 // 回报任务状态给服务端（Bearer AGENT_TOKEN 鉴权；使用与 WS 相同的 TLS/CA 选项兼容自签名 HTTPS）。
-function notifyUpdate(jobId, result) {
+// attempt 随派发消息下发，回执原样带回——服务端据此拒绝过期/重复回执（v1.29.2）。
+function notifyUpdate(jobId, result, attempt) {
   return new Promise((resolve) => {
     try {
       const u = new URL(`${SERVER_URL}/api/print/update`);
       const isHttps = u.protocol === 'https:';
       const mod = isHttps ? https : http;
-      const body = JSON.stringify({ jobId, agentId: AGENT_ID, status: result.status || (result.success ? 'completed' : 'error'), error: result.error || null });
+      const payload = { jobId, agentId: AGENT_ID, status: result.status || (result.success ? 'completed' : 'error'), error: result.error || null };
+      if (attempt !== undefined && attempt !== null) payload.attempt = attempt;
+      const body = JSON.stringify(payload);
       const req = mod.request({
         protocol: u.protocol,
         hostname: u.hostname,
@@ -350,8 +360,26 @@ function clampCopies(raw) {
   return Math.min(500, n);
 }
 
+// 本机打印机自检（v1.29.2）：消息里明确指定了打印机时，必须在最近一次上报的系统队列名/显示名里
+// 找得到；找不到就拒绝打印，避免驱动/BarTender 回退到默认打印机打错纸。
+// 尚未枚举到任何打印机（清单为空）时不做拦截，交由系统驱动报错（服务端派发前已 fail-closed）。
+function checkLocalPrinter(printerId) {
+  const want = String(printerId || '').trim();
+  if (!want) return { ok: true };
+  const pool = [...lastPrinterIds, ...lastPrinterNames].filter(Boolean);
+  if (!pool.length) return { ok: true };
+  const needle = want.toLowerCase();
+  const idHit = lastPrinterIds.find(n => String(n).trim().toLowerCase() === needle);
+  const anyHit = idHit || lastPrinterNames.find(n => String(n).trim().toLowerCase() === needle);
+  if (anyHit) return { ok: true, id: idHit || want };
+  const avail = lastPrinterIds.join(' / ') || '（无）';
+  return { ok: false, error: `本机没有打印机「${want}」（系统队列：${avail}），已拒绝打印，避免落到默认打印机` };
+}
+
 // driver：把服务端渲染好的标签 HTML 载入隐藏打印窗口并驱动系统打印机。
 async function printDriver(msg) {
+  const local = checkLocalPrinter(msg.printerId);
+  if (!local.ok) return { success: false, error: local.error };
   const html = msg.html || '';
   if (!html.trim()) return { success: false, error: '缺少标签 HTML' };
   createPrintWorker();
@@ -363,12 +391,12 @@ async function printDriver(msg) {
   const printSettings = {
     silent: true,
     printBackground: true,
-    deviceName: msg.printerId || undefined, // 注册的打印机 id 即系统 deviceName
+    deviceName: local.id || undefined, // 注册的打印机 id 即系统 deviceName
     copies: clampCopies(msg.copies),
     color: false,
     scaleFactor: 100
   };
-  log(`Printing ${msg.count || ''} label(s) to ${msg.printerId || 'default printer'} via driver...`);
+  log(`Printing ${msg.count || ''} label(s) to ${local.id || 'default printer'} via driver...`);
 
   return await new Promise((resolve) => {
     const timeout = setTimeout(() => resolve({ success: false, error: 'Print timeout (30s)' }), 30000);
@@ -471,8 +499,12 @@ function printBartender(msg) {
       fs.writeFileSync(csvPath, buildCsv(rows), 'utf8');
       const cleanupCsv = () => { if (usingTmp) { try { fs.rmSync(csvPath, { force: true }); } catch (e) {} } };
 
-      // 目标打印机：模板项自带 printer 优先，否则用消息里的 printerId（可留空由 .btw 决定）。
+      // 目标打印机：模板项自带 printer 优先（本机配置，视为管理员已确认），否则用消息里的 printerId。
       const printer = entry.printer || msg.printerId || '';
+      if (!entry.printer && msg.printerId) {
+        const local = checkLocalPrinter(msg.printerId);
+        if (!local.ok) return resolve({ success: false, error: local.error });
+      }
       const args = buildBtArgs(entry.btw, csvPath, printer);
       log(`BarTender [${entry.name}] -> ${CONFIG.bartender.exe} ${args.join(' ')}`);
       const child = spawn(CONFIG.bartender.exe, args, { windowsHide: true });
@@ -501,7 +533,7 @@ async function handlePrintJob(msg) {
   if (cancelledJobs.has(jobId)) {
     cancelledJobs.delete(jobId);
     log(`Print job ${jobId} skipped: cancelled before printing.`);
-    await notifyUpdate(jobId, { status: 'cancelled' });
+    await notifyUpdate(jobId, { status: 'cancelled' }, msg.attempt);
     jobInFlight = false;
     schedulePrintWorkerIdle();
     return;
@@ -518,7 +550,7 @@ async function handlePrintJob(msg) {
   }
 
   log(`Print job ${jobId} ${result.success ? 'completed' : 'failed'}${result.error ? ': ' + result.error : ''}`);
-  await notifyUpdate(jobId, result);
+  await notifyUpdate(jobId, result, msg.attempt);
   cancelledJobs.delete(jobId);
 
   // 清理驱动打印窗口内容，并重排空闲销毁定时器

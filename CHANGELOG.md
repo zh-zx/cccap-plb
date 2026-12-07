@@ -16,6 +16,38 @@
 
 ---
 
+## [1.29.2] - 2026-12-07
+### 修复 Fixed — 补录守卫 / 日期口径 / 打印派发幂等 / 审计完整性（ChatGPT 审计 9 条 + 2 风险全量整改）
+
+> 背景：外部审计指出补录（事后批量录入）在若干路径上会以「历史」压过「当前状态」，打印派发在重连/补打/改派场景存在同一任务重复下发，审计日志缺前值。本版按用户拍板的规则整改：**补录只留历史，当前状态为准；只有补录业务日期严格晚于当前状态日期才允许改变状态**；同日停保仍生效（业务决定，测试锁定）。
+
+#### 修复（补录守卫 / 归属与状态）
+- **统一日期口径**：把已有的 `server/src/lib/date-normalize.js`（`normalizeDateValue`）统一接入全部业务日期入口：菌株新建/PATCH、装管 `filled_date`、传代 `activation_date`/`return_date`/新管 `filled_date`、补录 `op_date` 写入前一律归一化（支持 `YYYY-M-D`、`YYYY/M/D`、`YYYY.M.D`、`YYYYMMDD`、Excel 序列号）；不存在的日历日（如 `2026-02-31`）一律 400，不再落库。
+- **① 扫码转管事件可见性**：只有 `return_date`、`activation_date` 为空的转管事件现在也参与停保守卫比较（`eventBusinessDate` 统一取归一化后的业务日期），补录更早日期的停保不会误把当前管移出、误改状态。
+- **② 补录早于停保的装管/传代**：只写历史事件（`applied=0`）与历史管记录（`status='移出'`、无孔位），**不占孔、不推进 `last_activation_date` 时钟、不恢复状态**；严格晚于停保日的补录正常恢复并占孔。单株装管与传代带新管两条路径同规则。
+- **③ 混合/非法历史日期**：守卫比较改为 JS 归一化后的业务日期（不再用 SQL 文本 MAX，`2026/11/20` 不会再压过 `2026-11-30`）；非法历史日期不参与比较、不污染状态时钟。
+
+#### 修复（打印派发幂等）
+- **⑦ 先占归属再发送**：派发改为条件抢占 `UPDATE ... WHERE status='pending' AND dispatched=0` 成功后再生效发送，DB 不可能出现「已发出但仍可被别的代理认领」。
+- **dispatch_attempt**：每次派发自增并随消息下发，代理回执原样带回；**⑥ pending（等待补发）任务的迟到回执一律拒绝**，过期 attempt 回执也拒绝，避免旧回执提前收口/误改终态。
+- **④ 重连补发与改派互斥**：原代理离线补打后重连自动补发（attempt=1）接管任务，此后改派必须 409，同一 jobId 不会被发送两次；超过 2 分钟无回执才允许补打。
+- **⑤ 发送失败回滚**：socket 发送抛错 → 任务回滚 `pending/dispatched=0` 并保留原归属，响应与审计如实记录 `delivered:false, reassigned:false`，不再谎称已改派。
+- **风险2 打印机能力闸门（fail-closed）**：派发前校验目标代理确实拥有该打印机（实时清单 + 落库档案并集），无此打印机拒绝派发（显式在线代理 → 400；补发路径跳过该任务）；新增 `print.printer_aliases` 设置支持各电脑本地队列名映射（`agentId::任务名` 优先，全局名兜底），ZPL/TSPL 仍要求精确匹配。空打印机名 = 系统默认打印机，行为不变。
+
+#### 修复（审计与打印中心）
+- **⑧ 审计完整性**：PATCH 菌株审计补 `before_json`（修改前原值）；批量审计 `after_json.rows` 记录**实际命中行**（含每行 before/after），不再是请求 id 列表；审计写入与业务同事务（`writeAudit({handle})`），审计失败业务回滚。风险1「审计静默失败」在事务路径上消除（打印任务审计仍为旧的非事务 best-effort）。
+- **⑨ 打印中心盒清单预填**：`GET /api/storage/boxes` 新增 `ids=` 精确查询（上限 500，按请求数放宽截断）；盒页「打印盒标签」预填改为按 id 直取并合并勾选，**不再因默认前 200 条截断而漏选**；已不存在的盒给出提示而非静默放弃，空搜索刷新不会把预填盒挤出清单。
+
+#### 测试
+- 新增 `server/test/v1-29-2.test.js` 8 个用例覆盖上述全部整改点（日期归一化/400、扫码事件守卫、历史管不占孔不推时钟、混合日期、审计前后值、派发 attempt 与回执、改派互斥、发送失败回滚、能力闸门与别名、同日停保）。
+- `server/test/box-label.test.js` 增补 `ids` 精确查询断言；`labels.test.js` 回执用例按新状态机（须 queued+dispatched+attempt）修正。
+
+#### 强制验收记录
+- **`npm run verify` 全绿（EXIT=0）**：`[PASS] Gate 1/3 静态安全、UI 风格与卫生扫描` · 后端 `tests 273 / pass 273 / fail 0` · `[PASS] Gate 2/3` · `[PASS] Gate 3a/3 tsc` · `[PASS] Gate 3b/3 build`。日志 `C:/tmp/verify-1292.log`。
+- 改动文件：`server/src/services/isolate.js`、`server/src/routes/isolates.js`、`server/src/routes/work-records.js`、`server/src/routes/print.js`、`server/src/routes/print-devices.js`、`server/src/routes/storage.js`、`server/src/lib/audit.js`、`server/src/db/schema.js`（新增 `subculture_event.applied` / `print_job.dispatch_attempt` 迁移）、`print-agent/main.js`（回执带回 attempt）、`client/src/pages/print/PrintCenter.tsx`、`server/test/v1-29-2.test.js`（新增）、`server/test/box-label.test.js`、`server/test/labels.test.js`。未触碰 `server/data/`，未改无关功能。
+
+---
+
 ## [1.29.1] - 2026-12-04
 ### 修复 Fixed — 全站表格表头压住首行（菌种库发现 → 全站扫尾）
 

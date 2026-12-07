@@ -296,6 +296,16 @@ export function runMigrations() {
   // 菌株生命周期状态：在保（默认）/ 污染淘汰 / 失活 / 移出（幂等补列，存量全归「在保」）
   try { db.exec("ALTER TABLE isolate ADD COLUMN status TEXT DEFAULT '在保'"); } catch (e) { /* 已存在 */ }
   run("UPDATE isolate SET status='在保' WHERE status IS NULL");
+  // v1.29.2 补录口径：status_date 记录「当前状态生效的业务日期」。
+  // 补录只能改历史，不改当前状态——除非补录日期严格晚于该日期（恢复）；
+  // 存量行留 NULL，由服务层回退到历史事件里归一化后的最晚业务日期。
+  try { db.exec('ALTER TABLE isolate ADD COLUMN status_date TEXT'); } catch (e) { /* 已存在 */ }
+  // v1.29.2 补录只留历史：applied=0 表示该事件是「事后补录的旧事」，不参与状态/时钟/库存的现态计算。
+  try { db.exec('ALTER TABLE subculture_event ADD COLUMN applied INTEGER DEFAULT 1'); } catch (e) { /* 已存在 */ }
+  run('UPDATE subculture_event SET applied=1 WHERE applied IS NULL');
+  // v1.29.2 打印派发幂等：每次派发递增 dispatch_attempt，代理回执必须原样带回，防止迟到/重复回执。
+  try { db.exec('ALTER TABLE print_job ADD COLUMN dispatch_attempt INTEGER DEFAULT 0'); } catch (e) { /* 已存在 */ }
+  run('UPDATE print_job SET dispatch_attempt=0 WHERE dispatch_attempt IS NULL');
   // 高频查询与统计索引（幂等，存量库零破坏）
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_storage_parent ON storage_node(parent_id);

@@ -136,10 +136,12 @@ test('打印队列：jobs查询状态字段(dispatched=0)；取消pending；重�
   const { clearSettingsCache } = await import('../src/db/settings.js');
   run("INSERT OR REPLACE INTO app_setting (key, value) VALUES ('print.agent_token', ?)", ['test-print-agent-secret']);
   clearSettingsCache();
+  // v1.29.2：只有「已派发、等回执」的任务接受回执。模拟代理已接管该任务（真实环境由 dispatch 完成）。
+  run("UPDATE print_job SET status='queued', dispatched=1, agent_id='ag-test', dispatch_attempt=1, dispatched_at=datetime('now') WHERE id=?", [p2.json().jobId]);
   const okUpd = await app.inject({
     method: 'POST', url: '/api/print/update',
     headers: { authorization: 'Bearer test-print-agent-secret', 'content-type': 'application/json' },
-    payload: { jobId: p2.json().jobId, status: 'completed' },
+    payload: { jobId: p2.json().jobId, agentId: 'ag-test', attempt: 1, status: 'completed' },
   });
   assert.equal(okUpd.statusCode, 200);
   const c3 = await app.inject({ method: 'POST', url: `/api/print/${p2.json().jobId}/cancel`, headers: H, payload: {} });

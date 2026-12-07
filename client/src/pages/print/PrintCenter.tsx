@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Printer } from 'lucide-react';
 import { api, qs } from '../../api';
 import { toast, EmptyState, Modal } from '../../components/ui';
@@ -69,6 +69,7 @@ export default function PrintCenter() {
   const [samples, setSamples] = useState<any[]>([]);
   const [boxes, setBoxes] = useState<BoxRow[]>([]);
   const [prefillPending, setPrefillPending] = useState(prefill.boxIds.length > 0); // 盒标签入口带来的待勾选清单
+  const prefillBoxRef = useRef<BoxRow[]>([]); // 按 id 精确拉到的预填盒，空搜索时保留在清单里
   const [totalCount, setTotalCount] = useState(0);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -137,8 +138,14 @@ export default function PrintCenter() {
           // 冻存盒清单（v1.26.0）：路径已由服务端拼好，搜索按盒名/编码/设备路径模糊匹配
           const r = await api('/api/storage/boxes' + qs({ q: kw, limit: 200 }));
           if (!alive) return;
-          setBoxes(r.rows || []);
-          setTotalCount(r.total ?? (r.rows || []).length);
+          const base: BoxRow[] = r.rows || [];
+          // v1.29.2：盒页预填按 id 拉到、但排在首屏 200 条之外的盒不能被这次刷新挤掉
+          if (!kw && prefillBoxRef.current.length) {
+            const seen = new Set(base.map(b => b.id));
+            base.push(...prefillBoxRef.current.filter(b => !seen.has(b.id)));
+          }
+          setBoxes(base);
+          setTotalCount(r.total ?? base.length);
         } else if (kind === 'fta_sample') {
           const r = await api('/api/fta/samples' + qs({ q: kw, limit: 100 }));
           if (!alive) return;
@@ -156,14 +163,39 @@ export default function PrintCenter() {
   }, [kind, q]);
   // 切换数据源时清空已选（菌株 id 与样品/盒 id 不混用）
   useEffect(() => { setSel(new Set()); }, [kind]);
-  // 盒页「打印盒标签」预填：盒清单到货后把目标盒勾上（只做一次，之后用户手动改选不受影响）
+  // 盒页「打印盒标签」预填（v1.29.2）：入口带来的盒可能排在首屏 200 条之外，
+  // 直接按 id 精确拉取再合并勾选；确实已不存在的盒给出提示，不再静默放弃。
+  // 只做一次，之后用户手动改选不受影响。
   useEffect(() => {
-    if (!prefillPending || kind !== 'storage_box' || boxes.length === 0) return;
-    const known = new Set(boxes.map(b => b.id));
-    const hit = prefill.boxIds.filter(id => known.has(id));
-    if (hit.length) setSel(new Set(hit));
-    setPrefillPending(false);
-  }, [prefillPending, kind, boxes, prefill.boxIds]);
+    if (!prefillPending) return;
+    if (kind !== 'storage_box' || prefill.boxIds.length === 0) { setPrefillPending(false); return; }
+    const want = Array.from(new Set(prefill.boxIds));
+    let alive = true;
+    (async () => {
+      try {
+        const r = await api('/api/storage/boxes' + qs({ ids: want.join(','), limit: 500 }));
+        if (!alive) return;
+        const got: BoxRow[] = r.rows || [];
+        prefillBoxRef.current = got;
+        if (got.length) {
+          setBoxes(prev => {
+            const seen = new Set(prev.map(b => b.id));
+            return [...prev, ...got.filter(b => !seen.has(b.id))];
+          });
+        }
+        const known = new Set(got.map(b => b.id));
+        const hit = want.filter(id => known.has(id));
+        if (hit.length) setSel(new Set(hit));
+        const lost = want.length - hit.length;
+        if (lost > 0) toast(`有 ${lost} 个冻存盒已不存在，未预选`, 'warn');
+      } catch (e: any) {
+        if (alive) toast(e?.message || '预选冻存盒失败，请手动搜索勾选', 'danger');
+      } finally {
+        if (alive) setPrefillPending(false);
+      }
+    })();
+    return () => { alive = false; };
+  }, [prefillPending, kind, prefill.boxIds]);
 
   const genoText = (j?: string) => { try { const a = JSON.parse(j || '[]'); return Array.isArray(a) && a.length ? a.join(', ') : '—'; } catch { return '—'; } };
 

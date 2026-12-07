@@ -49,6 +49,17 @@ test('冻存盒清单与标签：编码/路径/搜索/分域；预设种入；op
   assert.equal(data.total, 2);
   assert.equal(data.rows.length, 1);
 
+  // 2b) v1.29.2 ids 精确查询：limit 再小也不能截断请求的盒（打印中心预填不被前 200 条削掉尾部）；
+  //     不存在的 id 自然缺席；ids 与 q 取交集。
+  data = (await app.inject({ url: `/api/storage/boxes?ids=${boxA.id},${boxB.id}&limit=1`, headers: A })).json();
+  assert.equal(data.total, 2);
+  assert.deepEqual(data.rows.map(x => x.id).sort(), [boxA.id, boxB.id].sort(), 'ids 精确查询按请求数放宽截断');
+  data = (await app.inject({ url: `/api/storage/boxes?ids=${boxA.id},no-such-box`, headers: A })).json();
+  assert.equal(data.total, 1);
+  assert.equal(data.rows[0].id, boxA.id);
+  data = (await app.inject({ url: `/api/storage/boxes?ids=${boxA.id},${boxB.id}&q=HAAS0001`, headers: A })).json();
+  assert.deepEqual(data.rows.map(x => x.id), [boxA.id], 'ids 与 q 取交集');
+
   // 3) 分域：admin 可查 FTA DNA 域；operator 固定菌域且显式请求 403
   data = (await app.inject({ url: '/api/storage/boxes?domain=fta_dna', headers: A })).json();
   assert.equal(data.total, 1);

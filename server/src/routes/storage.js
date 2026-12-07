@@ -99,6 +99,8 @@ export default async function storageRoutes(fastify) {
   // v1.26.0：冻存盒清单（打印中心「冻存盒」类别 / 巡检批量放回的数据源）。
   // ?q= 按盒名、编码、设备/层路径模糊过滤（不区分大小写）；?limit= 默认 100、最多 500；
   // ?domain= 可选 isolate / fta_dna（operator 固定菌域，且显式请求 fta_dna 一律 403）。
+  // ?ids= 逗号分隔的盒 id 精确查询（v1.29.2）：供盒页「打印盒标签」预填使用，
+  //   不受 q 搜索的前 N 条截断——请求了几个盒就至少返回几个（上限 500），不存在的 id 自然缺席。
   // 一次性把整棵树读进内存再组路径，避免逐盒回溯造成 N+1（与 v1.25.5 加固同思路）。
   fastify.get('/api/storage/boxes', { preHandler: [authMiddleware] }, async (req, reply) => {
     const isOp = req.user.role === 'operator';
@@ -108,6 +110,9 @@ export default async function storageRoutes(fastify) {
     const dom = isOp ? 'isolate' : (['isolate', 'fta_dna'].includes(req.query.domain) ? req.query.domain : null);
     const q = String(req.query.q || '').trim().toLowerCase();
     const limit = Math.max(1, Math.min(500, parseInt(req.query.limit, 10) || 100));
+    const idSet = new Set(String(req.query.ids || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 500));
+    // 精确查 id 时按请求数放宽截断，保证预填清单不因默认 limit 被削掉尾部
+    const effLimit = idSet.size ? Math.max(limit, idSet.size) : limit;
     const nodes = all('SELECT id, parent_id, kind, code, name, meta_json, domain FROM storage_node');
     const byId = new Map(nodes.map(n => [n.id, n]));
     const pathOf = (box) => {
@@ -124,6 +129,7 @@ export default async function storageRoutes(fastify) {
     const rows = [];
     for (const b of nodes) {
       if (b.kind !== 'box') continue;
+      if (idSet.size && !idSet.has(b.id)) continue;
       const bDomain = b.domain || 'isolate';
       if (dom && bDomain !== dom) continue;
       const segs = pathOf(b);
@@ -138,6 +144,6 @@ export default async function storageRoutes(fastify) {
       });
     }
     rows.sort((a, b) => (a.path || '').localeCompare(b.path || '', 'zh') || (a.name || '').localeCompare(b.name || '', 'zh'));
-    return { rows: rows.slice(0, limit), total: rows.length, domain: dom };
+    return { rows: rows.slice(0, effLimit), total: rows.length, domain: dom };
   });
 }

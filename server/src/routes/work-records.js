@@ -1,11 +1,11 @@
 import crypto from 'crypto';
-import { all, get, run, tx } from '../db/connection.js';
+import { all, get, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canOperate } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { clampLimit } from '../lib/pagination.js';
 import { sortSlots } from '../services/fta-dna.js';
-import { computeIsolateDue, mayRestoreIsolateStatus, mayApplyDiscardStatus } from '../services/isolate.js';
+import { computeIsolateDue, mayRestoreIsolateStatus, mayApplyDiscardStatus, setIsolateStatus } from '../services/isolate.js';
 import { normalizeDateValue } from '../lib/date-normalize.js';
 import { ACTIVE_ISOLATE_SQL, buildTubeLocationLookup, collectTodos, localTodayISO } from '../services/todos.js';
 
@@ -35,7 +35,7 @@ export default async function workRecordsRoutes(fastify) {
     if (!ids.length) return reply.status(400).send({ error: 'isolate_ids 不能为空' });
     const isoById = new Map();
     for (const id of ids) {
-      const row = get('SELECT id, isolate_no, status FROM isolate WHERE id=?', [id]);
+      const row = get('SELECT id, isolate_no, status, last_activation_date FROM isolate WHERE id=?', [id]);
       if (!row) return reply.status(400).send({ error: `菌株不存在：${id}` });
       isoById.set(id, row);
     }
@@ -55,6 +55,21 @@ export default async function workRecordsRoutes(fastify) {
     if (!opDate) return reply.status(400).send({ error: '操作日期格式须为 YYYY-MM-DD' });
     const discardStatus = DISCARD_STATUSES.has(d.discard_status) ? d.discard_status : '污染停保';
     const operator = req.user.display_name || req.user.username;
+
+    // v1.29.2 补录守卫：先判定「本次作业是否只算历史」（applied=0），再落任何库存/状态/时钟。
+    // - 停保：业务日期早于当前状态生效日期（及之后已有最晚作业）→ 只留历史，不改状态、不移出管；
+    // - 其他作业：若菌株当前为停保/长势不良，恢复守卫判定为「补录太早」→ 只留历史，
+    //   不写「在存」管（不占孔）、不推时钟、不恢复状态。
+    const historyOnly = new Set();
+    for (const id of ids) {
+      const curStatus = String(isoById.get(id)?.status || '在保');
+      if (opType === 'discard') {
+        if (!mayApplyDiscardStatus(id, opDate)) historyOnly.add(id);
+      } else if (STOPPED_STATUSES.has(curStatus) || (curStatus === '长势不良' && opType === 'tube')) {
+        if (!mayRestoreIsolateStatus(id, opDate)) historyOnly.add(id);
+      }
+    }
+
     const wrId = uuid();
     let tubesPlaced = 0;
     let tubesReleased = 0;
@@ -67,49 +82,68 @@ export default async function workRecordsRoutes(fastify) {
 
     tx(({ run: tRun, all: tAll }) => {
       // 转管且指定盒：在事务内按 A1, A2, ..., A10 自然序取空闲孔位，避免并发抢孔。
+      // v1.29.2：历史补录（applied=0）不占孔——只有真正生效的转管才分配孔位。
       let freeSlots = [];
-      let activeIds = ids;
+      const activeIds = [];
+      const slotById = new Map();
       if (wantBox) {
         freeSlots = sortSlots(tAll(
           "SELECT s.id, s.name FROM storage_node s WHERE s.parent_id=? AND s.kind='slot' " +
           "AND NOT EXISTS (SELECT 1 FROM tube t WHERE t.storage_node_id=s.id AND t.status='在存')",
           [boxId],
         ));
-        if (freeSlots.length === 0) {
+        const needSlot = ids.filter((id) => !historyOnly.has(id));
+        if (freeSlots.length === 0 && needSlot.length > 0) {
           // 整盒已满：不写任何记录、不推进日期、不误改状态
           boxFull = true;
           for (const id of ids) unplaced.push({ id, isolate_no: isoById.get(id)?.isolate_no || id });
           return;
         }
-        // 允许部分放入：只为实际落槽的菌株写管/传代/推进日期/恢复在保；未放下的原样保留待换盒续提交
-        activeIds = ids.slice(0, freeSlots.length);
-        for (const id of ids.slice(freeSlots.length)) {
-          unplaced.push({ id, isolate_no: isoById.get(id)?.isolate_no || id });
+        // 允许部分放入：只为实际落槽的菌株分配孔位；历史补录照记事件但不占孔；
+        // 未放下的原样保留待换盒续提交。
+        let slotCursor = 0;
+        for (const id of ids) {
+          if (historyOnly.has(id)) { activeIds.push(id); continue; }
+          if (slotCursor < freeSlots.length) {
+            activeIds.push(id);
+            slotById.set(id, freeSlots[slotCursor++]);
+          } else {
+            unplaced.push({ id, isolate_no: isoById.get(id)?.isolate_no || id });
+          }
         }
+      } else {
+        activeIds.push(...ids);
       }
 
       tRun('INSERT INTO work_record (id,user_id,operator,op_date,op_type,count,isolate_ids_json,note) VALUES (?,?,?,?,?,?,?,?)',
         [wrId, req.user.id, operator, opDate, opType, activeIds.length, JSON.stringify(activeIds), d.note || null]);
 
-      for (let i = 0; i < activeIds.length; i++) {
-        const id = activeIds[i];
+      for (const id of activeIds) {
         const iso = isoById.get(id);
         const curStatus = String(iso?.status || '在保');
+        const isHistory = historyOnly.has(id);
+        const applied = isHistory ? 0 : 1;
         let newTubeId = null;
-        if (wantBox && i < freeSlots.length) {
-          newTubeId = uuid();
-          tRun('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
-            [newTubeId, id, freeSlots[i].id, d.medium || 'water', opDate, '在存']);
-          tubesPlaced++;
-          placed.push({ id, isolate_no: iso?.isolate_no || id, tube_id: newTubeId, slot_name: freeSlots[i].name });
+        const slot = slotById.get(id) || null;
+        if (opType === 'tube') {
+          if (slot) {
+            newTubeId = uuid();
+            tRun('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
+              [newTubeId, id, slot.id, d.medium || 'water', opDate, '在存']);
+            tubesPlaced++;
+            placed.push({ id, isolate_no: iso?.isolate_no || id, tube_id: newTubeId, slot_name: slot.name });
+          } else if (isHistory) {
+            // 历史补录的转管：管记录保留留痕，但标「移出」且不占孔位（当前库存以现状为准）
+            newTubeId = uuid();
+            tRun('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
+              [newTubeId, id, null, d.medium || 'water', opDate, '移出']);
+          }
         }
-        tRun('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,return_date,result,new_tube_id,medium,kind,work_record_id,note,created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-          [uuid(), id, operator, opDate, opType === 'tube' ? opDate : null, null, newTubeId, d.medium || null, opType, wrId, d.note || null, req.user.id]);
+        tRun('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,return_date,result,new_tube_id,medium,kind,work_record_id,note,created_by,applied) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          [uuid(), id, operator, opDate, opType === 'tube' ? opDate : null, null, newTubeId, d.medium || null, opType, wrId, d.note || null, req.user.id, applied]);
         if (opType === 'discard') {
-          // P1-04 镜像（业务拍板 2A）：补录的停保若早于之后已发生的作业，只留历史，不改状态、不移出在存管。
-          // 事件已在上面插入，mayApplyDiscardStatus 的比较会包含本次事件（同日相等 → 停保生效）。
-          if (mayApplyDiscardStatus(id, opDate)) {
-            tRun('UPDATE isolate SET status=? WHERE id=?', [discardStatus, id]);
+          if (!isHistory) {
+            setIsolateStatus(tRun, id, discardStatus, opDate);
             if (discardStatus !== '长势不良') {
               const rel = tRun("UPDATE tube SET status='移出' WHERE isolate_id=? AND status='在存'", [id]);
               tubesReleased += rel.changes || 0;
@@ -117,18 +151,17 @@ export default async function workRecordsRoutes(fastify) {
           } else {
             discardSkipped++;
           }
+        } else if (isHistory) {
+          statusRestoreSkipped++;
         } else {
-          // 仅推进不倒退：补录历史记录不会把最近活化日期覆盖成更早的日期
-          tRun("UPDATE isolate SET last_activation_date=? WHERE id=? AND (last_activation_date IS NULL OR last_activation_date='' OR last_activation_date <= ?)", [opDate, id, opDate]);
-          // 全周期闭环：曾失活/丢失/停保菌株重新引回后录活化/转板/转管自动恢复「在保」；长势不良菌株转冻存管成功恢复「在保」。
-          // P1-04：若本次是补录且业务日期早于（或等于）最近一次停保事件日期，只留历史事件，绝不覆盖之后已确定的当前状态。
+          // 仅推进不倒退：先归一化存量日期再比较，避免混合格式（2026/11/20 vs 2026-11-30）误判。
+          const prevClock = normalizeDateValue(iso?.last_activation_date);
+          if (!prevClock || opDate >= prevClock) {
+            tRun('UPDATE isolate SET last_activation_date=? WHERE id=?', [opDate, id]);
+          }
           if (STOPPED_STATUSES.has(curStatus) || (curStatus === '长势不良' && opType === 'tube')) {
-            if (mayRestoreIsolateStatus(id, opDate)) {
-              tRun("UPDATE isolate SET status='在保' WHERE id=?", [id]);
-              statusRestored++;
-            } else {
-              statusRestoreSkipped++;
-            }
+            setIsolateStatus(tRun, id, '在保', opDate);
+            statusRestored++;
           }
         }
       }
@@ -149,10 +182,10 @@ export default async function workRecordsRoutes(fastify) {
       });
     }
 
-    const processedCount = wantBox ? placed.length : ids.length;
+    const processedCount = ids.length - unplaced.length;
     writeAudit({ table: 'work_record', recordId: wrId, action: 'CREATE', req,
-      after: { op_type: opType, op_date: opDate, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, unplacedCount: unplaced.length } });
-    return { id: wrId, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, placed, unplaced };
+      after: { op_type: opType, op_date: opDate, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount: historyOnly.size, unplacedCount: unplaced.length } });
+    return { id: wrId, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount: historyOnly.size, placed, unplaced };
   });
 
   fastify.get('/api/work-records', { preHandler: [authMiddleware] }, async (req) => {

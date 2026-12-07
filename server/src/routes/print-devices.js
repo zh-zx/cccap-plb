@@ -179,8 +179,9 @@ export default async function printDeviceRoutes(fastify) {
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),NULL)`,
       [jobId, 'pending', null, '[]', printerName, payload, agentId, proto, proto, 0, 'calibration', '[]', null, 1]);
     const job = get('SELECT * FROM print_job WHERE id=?', [jobId]);
-    const delivered = dispatchJobToAgent(job, meta);
-    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT_CALIBRATION', req, after: { agentId, printerName, delivered } });
-    return { success: true, jobId, delivered };
+    const dispatched = dispatchJobToAgent(job, meta);
+    const delivered = dispatched.ok;
+    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT_CALIBRATION', req, after: { agentId, printerName, delivered, ...(delivered ? {} : { dispatchError: dispatched.error || '' }) } });
+    return { success: true, jobId, delivered, ...(delivered ? {} : { dispatchError: dispatched.error || '派发失败' }) };
   });
 }
