@@ -2,9 +2,11 @@ import { run, get, all } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit, requireRole, adminOnly } from '../middleware/permissions.js';
 import { getSetting } from '../db/settings.js';
+import { clearSettingsCache } from '../db/settings.js';
 import { writeAudit } from '../lib/audit.js';
 import { renderHtml, renderZpl, renderTspl, previewItems } from '../services/label-render.js';
 import { detectPrinterBrand, validateRawTransport, validateRawPayload } from '../services/printer-safety.js';
+import { validateAgentConfigShape } from '../services/agent-config-schema.js';
 import { localLaunchInfo, launchLocalAgent, ensureAgentToken } from '../services/print-agent-launcher.js';
 import crypto from 'crypto';
 
@@ -73,23 +75,7 @@ export function registerPrintAgentWs(fastify) {
       meta.alive = true;
       try {
         const m = JSON.parse(data.toString());
-        if (m.type === 'ping') return;
-        if (m.type === 'register') {
-          const prevId = meta.agentId;
-          Object.assign(meta, {
-            agentId: m.agentId || meta.agentId,
-            name: m.name || meta.name,
-            printers: m.printers || meta.printers,
-            transports: m.transports || meta.transports,
-            bartenderTemplates: Array.isArray(m.bartenderTemplates) ? m.bartenderTemplates : [],
-          });
-          if (prevId !== meta.agentId) fastify.printAgents.delete(prevId);
-          fastify.printAgents.set(meta.agentId, meta);
-          // 设备档案落库 + 协议下发必须先于补发积压任务：代理侧未收到档案会拒绝一切原始指令（fail-closed）。
-          try { syncDiscoveredPrinters(meta.agentId, m.printers, m.rawTargets); } catch (e) { fastify.log.warn({ err: e }, '[print] 打印机档案落库失败'); }
-          pushPrinterProfiles(fastify, meta.agentId);
-          redispatch(fastify, meta);
-        }
+        handleAgentMessage(fastify, meta, m);
       } catch {}
     });
     socket.on('close', () => {
@@ -161,6 +147,215 @@ export function pushPrinterProfiles(fastify, agentId) {
   }
   try { meta.socket.send(JSON.stringify({ type: 'profiles', profiles })); } catch { return false; }
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// v1.30.0 打印代理配置中心：WS 消息处理 + 服务端权威运行时配置
+// ---------------------------------------------------------------------------
+const CONFIG_HISTORY_KEEP = 20;
+
+function parseRuntimeConfigJson(json) {
+  try {
+    const v = JSON.parse(json || '{}');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+
+// 首次见到支持远程配置（configApi>=2）的代理：建一行 source='local' 的基线，
+// config_json 仅快照其当前 runtime 供网页展示，不改变代理行为。
+function ensureAgentConfigRow(agentId, runtimeSnapshot) {
+  const existing = get('SELECT agent_id FROM print_agent_config WHERE agent_id=?', [agentId]);
+  if (existing) return;
+  const snapshot = runtimeSnapshot && typeof runtimeSnapshot === 'object' && !Array.isArray(runtimeSnapshot)
+    ? runtimeSnapshot : {};
+  run("INSERT INTO print_agent_config (agent_id, source, config_json, version, applied_version, updated_at) VALUES (?, 'local', ?, 0, 0, datetime('now'))",
+    [agentId, JSON.stringify(snapshot).slice(0, 20000)]);
+}
+
+function configHistoryList(agentId) {
+  return all('SELECT version, saved_by, saved_at FROM print_agent_config_history WHERE agent_id=? ORDER BY version DESC LIMIT ?', [agentId, CONFIG_HISTORY_KEEP]);
+}
+
+// 保存/导入/回滚共用：version 单调 +1，写历史并修剪到最近 20 版。
+function storeAgentConfig(agentId, config, req, source = 'server') {
+  const row = get('SELECT version FROM print_agent_config WHERE agent_id=?', [agentId]);
+  const version = (row ? Number(row.version) || 0 : 0) + 1;
+  const json = JSON.stringify(config);
+  const by = req?.user?.username || '';
+  if (row) {
+    run("UPDATE print_agent_config SET source=?, config_json=?, version=?, updated_by=?, updated_at=datetime('now'), ack_error=NULL WHERE agent_id=?",
+      [source, json, version, by, agentId]);
+  } else {
+    run("INSERT INTO print_agent_config (agent_id, source, config_json, version, applied_version, updated_by, updated_at) VALUES (?,?,?,?,0,?,datetime('now'))",
+      [agentId, source, json, version, by]);
+  }
+  run("INSERT INTO print_agent_config_history (agent_id, version, config_json, saved_by, saved_at) VALUES (?,?,?,?,datetime('now'))",
+    [agentId, version, json, by]);
+  run('DELETE FROM print_agent_config_history WHERE agent_id=? AND version NOT IN (SELECT version FROM print_agent_config_history WHERE agent_id=? ORDER BY version DESC LIMIT ?)',
+    [agentId, agentId, CONFIG_HISTORY_KEEP]);
+  return version;
+}
+
+// 向在线代理下发当前权威配置。返回 { sent, reason }：
+//   offline / agent-too-old / remote-disabled / no-config / local-mode / send-failed
+// source='local' 时，仅当代理仍持着上次的远程配置（进程未重启、仅重连）才发 useLocal 恢复。
+export function pushAgentConfig(fastify, agentId) {
+  const meta = fastify?.printAgents?.get?.(agentId);
+  if (!meta || !isOpen(meta.socket)) return { sent: false, reason: 'offline' };
+  if (Number(meta.configApi || 1) < 2) return { sent: false, reason: 'agent-too-old' };
+  const cs = meta.configState && typeof meta.configState === 'object' ? meta.configState : null;
+  if (cs && cs.allowRemote === false) return { sent: false, reason: 'remote-disabled' };
+  const row = get('SELECT * FROM print_agent_config WHERE agent_id=?', [agentId]);
+  if (!row) return { sent: false, reason: 'no-config' };
+  const version = Number(row.version) || 0;
+  let msg;
+  if (row.source === 'server') {
+    msg = { type: 'agent_config', version, config: parseRuntimeConfigJson(row.config_json) };
+  } else if (cs && cs.source === 'server') {
+    msg = { type: 'agent_config', version, useLocal: true, config: null };
+  } else {
+    return { sent: false, reason: 'local-mode' };
+  }
+  try { meta.socket.send(JSON.stringify(msg)); return { sent: true }; } catch { return { sent: false, reason: 'send-failed' }; }
+}
+
+function handleConfigAck(fastify, meta, m) {
+  const agentId = meta.agentId;
+  const row = get('SELECT * FROM print_agent_config WHERE agent_id=?', [agentId]);
+  if (!row) return;
+  const version = Number(m.version) || 0;
+  // Stale ack (a newer save already superseded this version): ignore — the
+  // applied_version must only ever move forward to the row's current version.
+  if (version !== (Number(row.version) || 0)) return;
+  const runtime = (m.runtime && typeof m.runtime === 'object' && !Array.isArray(m.runtime)) ? m.runtime : null;
+  // 能力字段随 ack 回来（代理按新配置重新计算），刷新内存 meta，避免再走一次 register 回环。
+  if (Array.isArray(m.transports)) meta.transports = m.transports.slice(0, 10).map(String);
+  if (Array.isArray(m.bartenderTemplates)) meta.bartenderTemplates = m.bartenderTemplates.slice(0, 50).map(String);
+  if (Array.isArray(m.rawTargets)) meta.rawTargets = m.rawTargets.slice(0, 50);
+  if (m.ok) {
+    run("UPDATE print_agent_config SET applied_version=?, ack_at=datetime('now'), ack_error=NULL WHERE agent_id=?", [version, agentId]);
+    meta.configState = {
+      ...(meta.configState || {}),
+      allowRemote: meta.configState?.allowRemote !== false,
+      source: row.source === 'server' ? 'server' : 'local',
+      version: row.source === 'server' ? version : 0,
+      runtime: runtime || meta.configState?.runtime || {},
+    };
+  } else {
+    const errText = (Array.isArray(m.errors) ? m.errors : [])
+      .slice(0, 50)
+      .map(e => `${e?.field || '?'}: ${e?.message || ''}`)
+      .join('；')
+      .slice(0, 500) || '代理拒绝了该配置';
+    run("UPDATE print_agent_config SET ack_at=datetime('now'), ack_error=? WHERE agent_id=?", [errText, agentId]);
+  }
+}
+
+// 检测请求等待表：模块级单例（同一进程内共用）。不要挂在 fastify 实例上 —
+// Fastify 子上下文是 Object.create(parent)，延迟赋值会写到子实例，根实例读不到。
+const pendingValidates = new Map();
+
+function getPendingValidates() {
+  return pendingValidates;
+}
+
+// 向代理下发「只校验不应用」请求，5 秒超时（测试可用 PLB_CONFIG_VALIDATE_TIMEOUT_MS 缩短）。
+function requestAgentValidate(fastify, meta, config) {
+  const pending = getPendingValidates();
+  const timeoutMs = Number(process.env.PLB_CONFIG_VALIDATE_TIMEOUT_MS) || 5000;
+  return new Promise((resolve) => {
+    const reqId = crypto.randomUUID();
+    const timer = setTimeout(() => {
+      pending.delete(reqId);
+      resolve({ ok: false, timeout: true, errors: [{ field: 'agent', message: '打印代理未在 5 秒内响应检测请求，请确认代理在线后重试' }], warnings: [] });
+    }, timeoutMs);
+    pending.set(reqId, { resolve, timer });
+    try {
+      meta.socket.send(JSON.stringify({ type: 'agent_config_validate', reqId, config }));
+    } catch {
+      clearTimeout(timer);
+      pending.delete(reqId);
+      resolve({ ok: false, errors: [{ field: 'agent', message: '发送检测请求失败（代理连接可能已断开）' }], warnings: [] });
+    }
+  });
+}
+
+function handleValidateResult(fastify, m) {
+  const pending = getPendingValidates();
+  const reqId = String(m.reqId || '');
+  const p = pending.get(reqId);
+  if (!p) return; // 超时后迟到的结果：丢弃
+  pending.delete(reqId);
+  clearTimeout(p.timer);
+  p.resolve({
+    ok: m.ok === true,
+    errors: Array.isArray(m.errors) ? m.errors.slice(0, 50) : [],
+    warnings: Array.isArray(m.warnings) ? m.warnings.slice(0, 50) : [],
+  });
+}
+
+// WS 消息统一入口（导出便于单测）。旧代理只会发 register/ping，未知类型忽略。
+export function handleAgentMessage(fastify, meta, m) {
+  if (!m || typeof m !== 'object' || !m.type) return;
+  if (m.type === 'ping') return;
+  if (m.type === 'register') {
+    const prevId = meta.agentId;
+    Object.assign(meta, {
+      agentId: m.agentId || meta.agentId,
+      name: m.name || meta.name,
+      printers: m.printers || meta.printers,
+      transports: m.transports || meta.transports,
+      bartenderTemplates: Array.isArray(m.bartenderTemplates) ? m.bartenderTemplates : [],
+      rawTargets: Array.isArray(m.rawTargets) ? m.rawTargets : (meta.rawTargets || []),
+      configApi: Number(m.configApi) || 1,
+      configState: (m.configState && typeof m.configState === 'object' && !Array.isArray(m.configState)) ? m.configState : null,
+    });
+    if (prevId !== meta.agentId) fastify.printAgents.delete(prevId);
+    fastify.printAgents.set(meta.agentId, meta);
+    // 设备档案落库 + 协议下发必须先于补发积压任务：代理侧未收到档案会拒绝一切原始指令（fail-closed）。
+    try { syncDiscoveredPrinters(meta.agentId, m.printers, m.rawTargets); } catch (e) { fastify.log.warn({ err: e }, '[print] 打印机档案落库失败'); }
+    pushPrinterProfiles(fastify, meta.agentId);
+    // v1.30.0：配置下发也必须在 redispatch 之前——代理按消息顺序同步应用配置，
+    // 保证补发的打印任务一定使用最新 runtime 配置。
+    if (Number(meta.configApi) >= 2) {
+      try { ensureAgentConfigRow(meta.agentId, meta.configState?.runtime); } catch (e) { fastify.log.warn({ err: e }, '[print] 代理配置基线落库失败'); }
+      try { pushAgentConfig(fastify, meta.agentId); } catch (e) { fastify.log.warn({ err: e }, '[print] 代理配置下发失败'); }
+    }
+    redispatch(fastify, meta);
+    return;
+  }
+  if (m.type === 'agent_config_ack') { handleConfigAck(fastify, meta, m); return; }
+  if (m.type === 'agent_config_validate_result') { handleValidateResult(fastify, m); return; }
+}
+
+function agentConfigView(meta, row) {
+  const cs = meta?.configState && typeof meta.configState === 'object' ? meta.configState : null;
+  return {
+    agentId: meta?.agentId || row?.agent_id || '',
+    name: meta?.name || '',
+    online: !!(meta && isOpen(meta.socket)),
+    configApi: meta ? (Number(meta.configApi) || 1) : null,
+    remoteAllowed: cs ? cs.allowRemote !== false : null,
+    transports: Array.isArray(meta?.transports) ? meta.transports : [],
+    rawTargets: Array.isArray(meta?.rawTargets) ? meta.rawTargets : [],
+    bartenderTemplates: Array.isArray(meta?.bartenderTemplates) ? meta.bartenderTemplates : [],
+    reported: cs ? {
+      source: cs.source === 'server' ? 'server' : 'local',
+      version: Number(cs.version) || 0,
+      runtime: cs.runtime && typeof cs.runtime === 'object' ? cs.runtime : null,
+    } : null,
+    stored: row ? {
+      source: row.source === 'server' ? 'server' : 'local',
+      version: Number(row.version) || 0,
+      appliedVersion: Number(row.applied_version) || 0,
+      ackAt: row.ack_at || null,
+      ackError: row.ack_error || null,
+      updatedBy: row.updated_by || '',
+      updatedAt: row.updated_at || '',
+      config: parseRuntimeConfigJson(row.config_json),
+    } : null,
+    history: configHistoryList(meta?.agentId || row?.agent_id || ''),
+  };
 }
 
 function clampCopies(raw) {
@@ -632,5 +827,118 @@ export default async function printRoutes(fastify) {
     else if (status === 'error') run("UPDATE print_job SET status='error',error=?,completed_at=datetime('now') WHERE id=?", [String(error || '未知').slice(0, 500), jobId]);
     else return reply.status(400).send({ error: '无效状态' });
     return { success: true };
+  });
+
+  // -------------------------------------------------------------------------
+  // v1.30.0 打印代理配置中心（admin 写 / notOperator 读）
+  // -------------------------------------------------------------------------
+  const cleanAgentId = (raw) => String(raw || '').trim().slice(0, 100);
+
+  fastify.get('/api/print/agent-configs', { preHandler: [authMiddleware, notOperator] }, async () => {
+    const merged = new Map();
+    for (const meta of fastify.printAgents.values()) merged.set(meta.agentId, { meta, row: null });
+    for (const row of all('SELECT * FROM print_agent_config')) {
+      const hit = merged.get(row.agent_id);
+      if (hit) hit.row = row; else merged.set(row.agent_id, { meta: null, row });
+    }
+    return { agents: [...merged.values()].map(v => agentConfigView(v.meta, v.row)) };
+  });
+
+  fastify.post('/api/print/agent-configs/:agentId/validate', { preHandler: [authMiddleware, adminOnly] }, async (req, reply) => {
+    const agentId = cleanAgentId(req.params.agentId);
+    const config = req.body?.config;
+    const shape = validateAgentConfigShape(config);
+    if (!shape.ok) return reply.status(400).send({ error: '配置格式有误，请先修正红字项', errors: shape.errors });
+    const meta = fastify.printAgents.get(agentId);
+    if (!meta || !isOpen(meta.socket)) {
+      return { online: false, ok: false, errors: [], warnings: [], message: '代理离线，无法在线检测；可先保存，代理上线后自动校验' };
+    }
+    if (Number(meta.configApi || 1) < 2) {
+      return reply.status(400).send({ error: '该打印代理为旧版，不支持远程检测/下发；请升级 print-agent 后重试' });
+    }
+    if (meta.configState && meta.configState.allowRemote === false) {
+      return reply.status(400).send({ error: '该代理本机已设置 allowRemoteConfig=false，拒绝远程配置' });
+    }
+    const result = await requestAgentValidate(fastify, meta, config);
+    return { online: true, ...result };
+  });
+
+  fastify.post('/api/print/agent-configs/:agentId/save', { preHandler: [authMiddleware, adminOnly] }, async (req, reply) => {
+    const agentId = cleanAgentId(req.params.agentId);
+    if (!agentId) return reply.status(400).send({ error: '缺少代理ID' });
+    const config = req.body?.config;
+    const shape = validateAgentConfigShape(config);
+    if (!shape.ok) return reply.status(400).send({ error: '配置格式有误，请先修正红字项', errors: shape.errors });
+    const version = storeAgentConfig(agentId, config, req, 'server');
+    const push = pushAgentConfig(fastify, agentId);
+    writeAudit({ table: 'print_agent_config', recordId: agentId, action: 'SAVE_AGENT_CONFIG', req, after: { version, delivered: push.sent, reason: push.reason || '' } });
+    return { success: true, version, delivered: push.sent, ...(push.sent ? {} : { reason: push.reason || '' }) };
+  });
+
+  fastify.post('/api/print/agent-configs/:agentId/import', { preHandler: [authMiddleware, adminOnly] }, async (req, reply) => {
+    const agentId = cleanAgentId(req.params.agentId);
+    const meta = fastify.printAgents.get(agentId);
+    if (!meta || !isOpen(meta.socket)) return reply.status(400).send({ error: '代理离线，无法从其当前配置导入' });
+    if (Number(meta.configApi || 1) < 2 || !meta.configState || !meta.configState.runtime) {
+      return reply.status(400).send({ error: '该代理未上报当前运行配置（旧版代理），无法导入' });
+    }
+    const config = meta.configState.runtime;
+    const shape = validateAgentConfigShape(config);
+    if (!shape.ok) return reply.status(400).send({ error: '代理上报的配置格式异常，已拒绝导入', errors: shape.errors });
+    const version = storeAgentConfig(agentId, config, req, 'server');
+    const push = pushAgentConfig(fastify, agentId);
+    writeAudit({ table: 'print_agent_config', recordId: agentId, action: 'IMPORT_AGENT_CONFIG', req, after: { version, delivered: push.sent, reason: push.reason || '' } });
+    return { success: true, version, delivered: push.sent, ...(push.sent ? {} : { reason: push.reason || '' }) };
+  });
+
+  fastify.post('/api/print/agent-configs/:agentId/rollback', { preHandler: [authMiddleware, adminOnly] }, async (req, reply) => {
+    const agentId = cleanAgentId(req.params.agentId);
+    const wantVersion = Number(req.body?.version);
+    if (!Number.isInteger(wantVersion) || wantVersion < 1) return reply.status(400).send({ error: '请选择要回滚的历史版本' });
+    const h = get('SELECT * FROM print_agent_config_history WHERE agent_id=? AND version=?', [agentId, wantVersion]);
+    if (!h) return reply.status(404).send({ error: '未找到该历史版本' });
+    const config = parseRuntimeConfigJson(h.config_json);
+    const version = storeAgentConfig(agentId, config, req, 'server');
+    const push = pushAgentConfig(fastify, agentId);
+    writeAudit({ table: 'print_agent_config', recordId: agentId, action: 'ROLLBACK_AGENT_CONFIG', req, before: { fromVersion: wantVersion }, after: { version, delivered: push.sent, reason: push.reason || '' } });
+    return { success: true, version, delivered: push.sent, ...(push.sent ? {} : { reason: push.reason || '' }) };
+  });
+
+  fastify.post('/api/print/agent-configs/:agentId/use-local', { preHandler: [authMiddleware, adminOnly] }, async (req, reply) => {
+    const agentId = cleanAgentId(req.params.agentId);
+    const row = get('SELECT * FROM print_agent_config WHERE agent_id=?', [agentId]);
+    if (!row) return reply.status(404).send({ error: '该代理尚无配置记录' });
+    const version = (Number(row.version) || 0) + 1;
+    run("UPDATE print_agent_config SET source='local', version=?, updated_by=?, updated_at=datetime('now'), ack_error=NULL WHERE agent_id=?",
+      [version, req.user?.username || '', agentId]);
+    const push = pushAgentConfig(fastify, agentId);
+    writeAudit({ table: 'print_agent_config', recordId: agentId, action: 'RESET_AGENT_CONFIG', req, before: { source: row.source, version: row.version }, after: { source: 'local', version, delivered: push.sent, reason: push.reason || '' } });
+    return { success: true, version, delivered: push.sent, ...(push.sent ? {} : { reason: push.reason || '' }) };
+  });
+
+  // print.printer_aliases：现场各电脑系统队列名不一致时的映射表。
+  // 兼容两种键（既有行为，勿收窄）：{"agentId::任务打印机名":"本地队列名"} 优先；{"任务打印机名":"本地队列名"} 兜底。
+  fastify.get('/api/print/aliases', { preHandler: [authMiddleware, notOperator] }, async () => ({ aliases: loadPrinterAliases() }));
+
+  fastify.put('/api/print/aliases', { preHandler: [authMiddleware, adminOnly] }, async (req, reply) => {
+    const raw = req.body?.aliases;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return reply.status(400).send({ error: 'aliases 必须是对象（键 → 本地打印队列名）' });
+    const entries = Object.entries(raw);
+    if (entries.length > 200) return reply.status(400).send({ error: '映射最多 200 条' });
+    const clean = {};
+    for (const [k, v] of entries) {
+      const key = String(k).trim();
+      if (!key || key.length > 300) return reply.status(400).send({ error: `映射键必须非空且不超过 300 字：${key || '(空)'}` });
+      if (typeof v !== 'string' || !v.trim() || v.trim().length > 300) {
+        return reply.status(400).send({ error: `映射值必须是不超过 300 字的非空文本：${key}` });
+      }
+      if (/[\r\n]/.test(key) || /[\r\n]/.test(v)) return reply.status(400).send({ error: '键和值不能包含换行' });
+      clean[key] = v.trim();
+    }
+    const before = loadPrinterAliases();
+    run("INSERT INTO app_setting(key,value) VALUES('print.printer_aliases',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [JSON.stringify(clean)]);
+    clearSettingsCache();
+    writeAudit({ table: 'app_setting', recordId: 'print.printer_aliases', action: 'UPDATE_PRINTER_ALIASES', req, before, after: clean });
+    return { success: true, aliases: clean };
   });
 }

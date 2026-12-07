@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { spawn } = require('child_process');
 const WebSocket = require('ws');
 const { checkRawSendAllowed, validateRawPayload } = require('./safety');
+const { validateRuntimeConfig } = require('./config-validate');
 
 // ---------------------------------------------------------------------------
 // 配置：agent.json（与本文件同目录）+ 环境变量覆盖。优先级 env > agent.json > 默认。
@@ -48,6 +49,11 @@ function loadConfig() {
     agentName: process.env.PLB_AGENT_NAME || file.agentName || os.hostname(),
     caCert,
     tlsInsecure,
+    // v1.30.0: local kill switch + extra dirs allowed to contain BarTender.exe.
+    allowRemoteConfig: file.allowRemoteConfig !== false,
+    allowedExeDirs: Array.isArray(file.allowedExeDirs)
+      ? file.allowedExeDirs.filter(d => typeof d === 'string' && d.trim()).map(d => d.trim())
+      : [],
     zplPrinters: zpl, // printerId -> "host:port"
     // BarTender 渠道（可选，默认关闭）：enabled 且 exe 存在才对外上报 bartender 能力。
     //   templates：任意数量的 {name,btw,printer?}；打印时按消息里的 btName 选模板。
@@ -65,6 +71,33 @@ function loadConfig() {
   };
 }
 const CONFIG = loadConfig();
+
+// v1.30.0 print config center.
+// BOOTSTRAP = connection parameters, read once from agent.json / env, never
+// changed remotely. RUNTIME = zplPrinters / bartender, replaceable at runtime
+// by server-pushed config WITHOUT restarting the agent. Remote config is never
+// written back to agent.json (the server stays authoritative once taken over).
+function cloneRuntime(rt) {
+  const src = (rt && typeof rt === 'object') ? rt : {};
+  return JSON.parse(JSON.stringify({
+    zplPrinters: (src.zplPrinters && typeof src.zplPrinters === 'object') ? src.zplPrinters : {},
+    bartender: (src.bartender && typeof src.bartender === 'object')
+      ? src.bartender
+      : { enabled: false, exe: '', templates: [], dataDir: '', args: null },
+  }));
+}
+const BOOTSTRAP = {
+  allowRemoteConfig: CONFIG.allowRemoteConfig,
+  allowedExeDirs: CONFIG.allowedExeDirs,
+  localRuntime: cloneRuntime(CONFIG),
+};
+let RUNTIME = cloneRuntime(BOOTSTRAP.localRuntime);
+let runtimeSource = 'local'; // 'local' | 'server'
+let runtimeVersion = 0;      // applied server config version (0 = local)
+// v1.30.0: last web-pushed config outcome, surfaced in the agent window so the
+// operator can see why a config was rejected without reading the log.
+// { ok: boolean, version: number, errors: [{field,message}], at: string } | null
+let lastConfigResult = null;
 
 function buildTlsOptions() {
   if (!/^https:\/\//i.test(CONFIG.serverUrl)) return {};
@@ -135,13 +168,13 @@ const recentLogs = [];
 app.disableHardwareAcceleration();
 
 function hasZpl() {
-  return Object.keys(CONFIG.zplPrinters).length > 0
+  return Object.keys(RUNTIME.zplPrinters).length > 0
     || !!process.env.PLB_ZPL_HOST || !!process.env.PLB_ZPL_PRINTER_ID;
 }
 
-// BarTender 能力：配置启用 + exe 路径存在（否则不上报、不尝试调用）。
+// BarTender capability: enabled + exe path exists (otherwise never reported/used).
 function hasBartender() {
-  return !!(CONFIG.bartender.enabled && CONFIG.bartender.exe && fs.existsSync(CONFIG.bartender.exe));
+  return !!(RUNTIME.bartender.enabled && RUNTIME.bartender.exe && fs.existsSync(RUNTIME.bartender.exe));
 }
 
 function sendUI(channel, payload) {
@@ -238,6 +271,7 @@ function connectWebSocket() {
       const listP = wc ? wc.getPrintersAsync() : Promise.resolve([]);
       listP.then(printers => {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        const caps = runtimeCapabilities();
         const payload = {
           type: 'register',
           agentId: AGENT_ID,
@@ -247,11 +281,19 @@ function connectWebSocket() {
           // 能力如实上报：driver 恒有；zpl/tspl 需配置了网络直发地址（同一份
           // zplPrinters 白名单，具体用哪种协议由服务端打印机档案决定）；
           // bartender 需启用且 exe 存在。
-          transports: ['driver', ...(hasZpl() ? ['zpl', 'tspl'] : []), ...(hasBartender() ? ['bartender'] : [])],
+          transports: caps.transports,
           // 网络直发目标（仅本机配置的白名单地址，服务端只用于档案展示与闸门判断）。
-          rawTargets: Object.entries(CONFIG.zplPrinters).map(([id, address]) => ({ id, address: String(address || '') })),
+          rawTargets: caps.rawTargets,
           // bartender 可用时上报全部模板显示名，供打印中心的「BarTender 模板」下拉选择。
-          bartenderTemplates: hasBartender() ? CONFIG.bartender.templates.map(t => t.name) : [],
+          bartenderTemplates: caps.bartenderTemplates,
+          // v1.30.0: capability + current runtime config for the web config center.
+          configApi: 2,
+          configState: {
+            allowRemote: BOOTSTRAP.allowRemoteConfig,
+            source: runtimeSource,
+            version: runtimeVersion,
+            runtime: snapshotRuntime(),
+          },
         };
         ws.send(JSON.stringify(payload));
         log(`Registered: name=${payload.name} printers=${payload.printers.length} transports=${payload.transports.join('+')}${payload.bartenderTemplates.length ? ' bartender模板=' + payload.bartenderTemplates.length : ''}`);
@@ -293,6 +335,10 @@ function connectWebSocket() {
           jobQueue = jobQueue
             .then(() => handlePrintJob(msg))
             .catch((e) => log(`Print queue error: ${e.message}`));
+        } else if (msg.type === 'agent_config') {
+          handleAgentConfig(msg);
+        } else if (msg.type === 'agent_config_validate') {
+          handleAgentConfigValidate(msg);
         }
       } catch (e) {
         log(`Error processing message: ${e.message}`);
@@ -352,6 +398,115 @@ function notifyUpdate(jobId, result, attempt) {
       req.end();
     } catch (e) { /* 状态回报失败不影响本地打印 */ resolve(); }
   });
+}
+
+// ---------------------------------------------------------------------------
+// v1.30.0: server-managed runtime config (web config center)
+// ---------------------------------------------------------------------------
+
+function snapshotRuntime() { return JSON.parse(JSON.stringify(RUNTIME)); }
+
+function runtimeCapabilities() {
+  return {
+    transports: ['driver', ...(hasZpl() ? ['zpl', 'tspl'] : []), ...(hasBartender() ? ['bartender'] : [])],
+    rawTargets: Object.entries(RUNTIME.zplPrinters).map(([id, address]) => ({ id, address: String(address || '') })),
+    bartenderTemplates: hasBartender() ? RUNTIME.bartender.templates.map(t => t.name) : [],
+  };
+}
+
+// Payload for the agent window: where the config comes from, its version, the
+// transports it yields, and the last web-pushed result. Pushed on window load
+// (agent:init) and whenever a remote config is applied or rejected.
+function uiConfigState() {
+  const caps = runtimeCapabilities();
+  const zplCount = Object.keys(RUNTIME.zplPrinters).length;
+  return {
+    source: runtimeSource,
+    version: runtimeVersion,
+    allowRemote: BOOTSTRAP.allowRemoteConfig,
+    transportsText: `${caps.transports.join(', ')}${zplCount ? ` (${zplCount} 个直发目标)` : ''}`,
+    btNames: caps.bartenderTemplates.join(', '),
+    result: lastConfigResult,
+  };
+}
+
+function sendWs(payload) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    try { ws.send(JSON.stringify(payload)); return true; } catch (e) { /* ignore */ }
+  }
+  return false;
+}
+
+function sendConfigAck(version, ok, errors, warnings) {
+  const caps = runtimeCapabilities();
+  sendWs({
+    type: 'agent_config_ack',
+    version,
+    ok,
+    errors: Array.isArray(errors) ? errors : [],
+    warnings: Array.isArray(warnings) ? warnings : [],
+    runtime: snapshotRuntime(),
+    ...caps,
+  });
+}
+
+function validateIncomingConfig(config) {
+  return validateRuntimeConfig(config, { allowedExeDirs: BOOTSTRAP.allowedExeDirs });
+}
+
+function handleAgentConfig(msg) {
+  const version = Number(msg.version) || 0;
+  if (!BOOTSTRAP.allowRemoteConfig) {
+    const errors = [{ field: 'allowRemoteConfig', message: '本机 agent.json 已设置 allowRemoteConfig=false，拒绝远程配置' }];
+    log(`已拒绝远程配置 v${version}：本机 agent.json 设置了 allowRemoteConfig=false`);
+    sendConfigAck(version, false, errors, []);
+    lastConfigResult = { ok: false, version, errors, at: new Date().toISOString() };
+    sendUI('agent:config', uiConfigState());
+    return;
+  }
+  if (msg.useLocal) {
+    RUNTIME = cloneRuntime(BOOTSTRAP.localRuntime);
+    runtimeSource = 'local';
+    runtimeVersion = 0;
+    lastConfigResult = null;
+    log('已恢复为本地 agent.json 打印配置。');
+    sendConfigAck(version, true, [], []);
+    sendUI('agent:config', uiConfigState());
+    return;
+  }
+  const check = validateIncomingConfig(msg.config);
+  if (!check.ok) {
+    const detail = check.errors.map(e => `${e.field}: ${e.message}`).join('；');
+    log(`远程配置 v${version} 被拒绝（旧配置继续生效）：${detail}`);
+    sendConfigAck(version, false, check.errors, check.warnings);
+    lastConfigResult = { ok: false, version, errors: check.errors, at: new Date().toISOString() };
+    sendUI('agent:config', uiConfigState());
+    return;
+  }
+  // Fail-safe applies: only a fully valid config replaces the runtime.
+  RUNTIME = check.normalized;
+  runtimeSource = 'server';
+  runtimeVersion = version;
+  for (const w of check.warnings) log(`配置提醒：${w.field}: ${w.message}`);
+  log(`已应用服务端打印配置 v${version}（免重启生效）：直发地址 ${Object.keys(RUNTIME.zplPrinters).length} 条，BarTender 模板 ${RUNTIME.bartender.templates.length} 个。`);
+  sendConfigAck(version, true, [], check.warnings);
+  lastConfigResult = { ok: true, version, errors: [], at: new Date().toISOString() };
+  sendUI('agent:config', uiConfigState());
+}
+
+function handleAgentConfigValidate(msg) {
+  const reqId = String(msg.reqId || '');
+  if (!BOOTSTRAP.allowRemoteConfig) {
+    sendWs({
+      type: 'agent_config_validate_result', reqId, ok: false,
+      errors: [{ field: 'allowRemoteConfig', message: '本机 agent.json 已设置 allowRemoteConfig=false，拒绝远程配置' }],
+      warnings: [],
+    });
+    return;
+  }
+  const check = validateIncomingConfig(msg.config);
+  sendWs({ type: 'agent_config_validate_result', reqId, ok: check.ok, errors: check.errors, warnings: check.warnings });
+  log(`配置检测${check.ok ? '通过' : '未通过' + (check.errors.length ? '：' + check.errors.map(e => `${e.field}: ${e.message}`).join('；') : '')}`);
 }
 
 function clampCopies(raw) {
@@ -422,12 +577,12 @@ function printRaw(msg, protocol) {
     if (!check.ok) return resolve({ success: false, error: check.error });
 
     const parse = (s) => { const m = String(s || '').match(/^([^:/]+):(\d+)$/); return m ? { host: m[1], port: parseInt(m[2], 10) } : null; };
-    const cfgAddr = CONFIG.zplPrinters && Object.prototype.hasOwnProperty.call(CONFIG.zplPrinters, msg.printerId)
-      ? CONFIG.zplPrinters[msg.printerId]
+    const cfgAddr = RUNTIME.zplPrinters && Object.prototype.hasOwnProperty.call(RUNTIME.zplPrinters, msg.printerId)
+      ? RUNTIME.zplPrinters[msg.printerId]
       : null;
     const picked = cfgAddr ? parse(cfgAddr) : null;
     if (!picked) {
-      return resolve({ success: false, error: `打印机 ${msg.printerId || '(未指定)'} 未在本地 agent.json 的 zplPrinters 配置网络地址（格式 "IP:端口"）` });
+      return resolve({ success: false, error: `打印机 ${msg.printerId || '(未指定)'} 未配置网络直发地址（可在网页「打印设备 → 代理配置」或本地 agent.json 的 zplPrinters 配置，格式 "IP:端口"）` });
     }
 
     log(`${protocol.toUpperCase()} -> ${picked.host}:${picked.port} (printerId=${msg.printerId})`);
@@ -463,8 +618,8 @@ function buildCsv(rows) {
 // 组装 BarTender 命令行。默认集为 best-effort（不同版本/许可可能需微调）；
 // 可在 agent.json 用 bartender.args 覆盖，占位符：{template} {csv} {printer}。
 function buildBtArgs(template, csvPath, printer) {
-  if (CONFIG.bartender.args) {
-    return CONFIG.bartender.args.map(a => String(a)
+  if (RUNTIME.bartender.args) {
+    return RUNTIME.bartender.args.map(a => String(a)
       .replace('{template}', template).replace('{csv}', csvPath).replace('{printer}', printer || ''));
   }
   const args = ['/F=' + template, '/D=' + csvPath, '/P', '/NOLOGO'];
@@ -479,20 +634,20 @@ function buildBtArgs(template, csvPath, printer) {
 function printBartender(msg) {
   return new Promise((resolve) => {
     try {
-      if (!hasBartender()) return resolve({ success: false, error: 'BarTender 未启用或 exe 不存在（agent.json bartender）' });
+      if (!hasBartender()) return resolve({ success: false, error: 'BarTender 未启用或 exe 不存在（当前打印配置）' });
       const rows = Array.isArray(msg.data) ? msg.data : [];
       if (!rows.length) return resolve({ success: false, error: '任务未携带记录数据 data（服务端版本过旧？BarTender 渠道需要 data 数组）' });
       // 按显示名解析模板；未选/未匹配则报错（不回退到某个默认模板，避免打错标签）。
       const btName = String(msg.btName || '').trim();
-      const entry = btName ? CONFIG.bartender.templates.find(t => t.name === btName) : null;
+      const entry = btName ? RUNTIME.bartender.templates.find(t => t.name === btName) : null;
       if (!entry) {
-        const avail = CONFIG.bartender.templates.map(t => t.name).join(' / ') || '（无）';
-        return resolve({ success: false, error: `未找到 BarTender 模板「${btName || '未选择'}」。agent.json 可用模板：${avail}` });
+        const avail = RUNTIME.bartender.templates.map(t => t.name).join(' / ') || '（无）';
+        return resolve({ success: false, error: `未找到 BarTender 模板「${btName || '未选择'}」。可用模板：${avail}` });
       }
       if (!fs.existsSync(entry.btw)) return resolve({ success: false, error: 'BarTender 模板不存在: ' + entry.btw });
 
-      const usingTmp = !CONFIG.bartender.dataDir;
-      const dir = CONFIG.bartender.dataDir || os.tmpdir();
+      const usingTmp = !RUNTIME.bartender.dataDir;
+      const dir = RUNTIME.bartender.dataDir || os.tmpdir();
       fs.mkdirSync(dir, { recursive: true });
       const safeJobId = String(msg.jobId || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || String(Date.now());
       const csvPath = path.join(dir, `plb-job-${safeJobId}.csv`);
@@ -506,8 +661,8 @@ function printBartender(msg) {
         if (!local.ok) return resolve({ success: false, error: local.error });
       }
       const args = buildBtArgs(entry.btw, csvPath, printer);
-      log(`BarTender [${entry.name}] -> ${CONFIG.bartender.exe} ${args.join(' ')}`);
-      const child = spawn(CONFIG.bartender.exe, args, { windowsHide: true });
+      log(`BarTender [${entry.name}] -> ${RUNTIME.bartender.exe} ${args.join(' ')}`);
+      const child = spawn(RUNTIME.bartender.exe, args, { windowsHide: true });
       let stderr = '';
       child.stderr.on('data', d => { stderr += String(d); if (stderr.length > 4000) stderr = stderr.slice(0, 4000); });
       const killer = setTimeout(() => { try { child.kill(); } catch (e) {} }, 60000);
@@ -576,9 +731,9 @@ function createWindow() {
     title: 'CCCAP-PLB Print Agent v2'
   });
 
-  const transports = ['driver', ...(hasZpl() ? ['zpl', 'tspl'] : []), ...(hasBartender() ? ['bartender'] : [])].join(', ');
-  const zplCount = Object.keys(CONFIG.zplPrinters).length;
-  const btNames = hasBartender() ? CONFIG.bartender.templates.map(t => t.name).join(', ') : '';
+  const caps = runtimeCapabilities();
+  const transports = caps.transports.join(', ');
+  const zplCount = Object.keys(RUNTIME.zplPrinters).length;
 
   mainWindow.loadFile(path.join(__dirname, 'index.html'));
   mainWindow.webContents.on('did-finish-load', () => {
@@ -587,7 +742,8 @@ function createWindow() {
       agentId: AGENT_ID,
       agentName: CONFIG.agentName,
       transportsText: `${transports}${zplCount ? ` (${zplCount} 个直发目标)` : ''}`,
-      btNames,
+      btNames: caps.bartenderTemplates.join(', '),
+      config: uiConfigState(),
     });
     sendUI('agent:status', lastStatus);
     if (lastPrinters.length) sendUI('agent:printers', lastPrinters);

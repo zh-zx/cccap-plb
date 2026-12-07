@@ -32,13 +32,16 @@
   .footer { text-align: center; font-size: 11px; color: var(--text-mute); margin-top: 20px; }
   .config { font-size: 11px; background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 12px; margin: 4px 0; word-break: break-all; }
   .config .k { font-weight: 600; color: var(--text); margin-right: 4px; }
+  #cfg-source.server { color: var(--ok); font-weight: 600; }
+  .res-ok { color: var(--ok); }
+  .res-warn { color: var(--warn); font-weight: 600; }
   .hint { font-size: 11px; color: var(--text-mute); margin-top: 6px; }
 </style>
 </head>
 <body>
   <div class="card">
     <h1>CCCAP-PLB Print Agent</h1>
-    <div class="subtitle">v2.1.0 — LAN Thermal Label Printer Service（托盘常驻）</div>
+    <div class="subtitle">v2.2.0 — LAN Thermal Label Printer Service（托盘常驻）</div>
     <div class="status-bar">
       <div id="status">○ CONNECTING...</div>
     </div>
@@ -46,6 +49,8 @@
     <div class="config"><span class="k">Agent ID:</span><span id="cfg-id"></span></div>
     <div class="config"><span class="k">Name:</span><span id="cfg-name"></span></div>
     <div class="config"><span class="k">Transports:</span><span id="cfg-transports"></span></div>
+    <div class="config"><span class="k">配置来源:</span><span id="cfg-source">读取中…</span></div>
+    <div class="config" id="cfg-result-row" style="display:none"><span class="k">最近网页下发:</span><span id="cfg-result"></span></div>
     <div class="config" id="cfg-bt-row" style="display:none"><span class="k">BarTender 模板:</span><span id="cfg-bt"></span></div>
     <div class="section-title">Available Printers</div>
     <div id="printers">Loading...</div>
@@ -61,6 +66,45 @@
       const $ = (id) => document.getElementById(id);
       const logBox = $('log');
 
+      // v1.30.0: 显示配置来源（本地 / 网页）与最近一次网页下发的应用结果。
+      function renderConfig(c) {
+        if (!c) return;
+        $('cfg-transports').textContent = c.transportsText || '';
+        if (c.btNames) {
+          $('cfg-bt').textContent = c.btNames;
+          $('cfg-bt-row').style.display = 'block';
+        } else {
+          $('cfg-bt-row').style.display = 'none';
+        }
+        const src = $('cfg-source');
+        if (c.source === 'server') {
+          src.textContent = '网页配置 v' + c.version + '（保存后实时生效，无需重启）';
+          src.className = 'server';
+        } else {
+          src.textContent = c.allowRemote === false
+            ? '本地 agent.json（本机已禁用远程配置）'
+            : '本地 agent.json';
+          src.className = '';
+        }
+        const row = $('cfg-result-row');
+        const el = $('cfg-result');
+        if (c.result) {
+          row.style.display = 'block';
+          if (c.result.ok) {
+            el.textContent = 'v' + c.result.version + ' 已应用';
+            el.className = 'res-ok';
+          } else {
+            const errs = c.result.errors || [];
+            const first = errs.length ? errs[0].field + ': ' + errs[0].message : '未知原因';
+            const more = errs.length > 1 ? '（共 ' + errs.length + ' 项，详见日志）' : '';
+            el.textContent = 'v' + c.result.version + ' 被拒绝，旧配置继续打印 —— ' + first + more;
+            el.className = 'res-warn';
+          }
+        } else {
+          row.style.display = 'none';
+        }
+      }
+
       api.onInit((cfg) => {
         $('cfg-server').textContent = cfg.serverUrl || '';
         $('cfg-id').textContent = cfg.agentId || '';
@@ -70,7 +114,10 @@
           $('cfg-bt').textContent = cfg.btNames;
           $('cfg-bt-row').style.display = 'block';
         }
+        renderConfig(cfg.config);
       });
+
+      api.onConfig((c) => renderConfig(c));
 
       api.onStatus((st) => {
         const el = $('status');

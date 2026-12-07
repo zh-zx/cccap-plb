@@ -16,6 +16,38 @@
 
 ---
 
+## [1.30.0] - 2026-12-07
+### 新增 Added — 打印代理网页配置中心（Print Config Center，代理端 v2.2.0）
+
+> 背景：BarTender 模板与 ZPL/TSPL 直发地址此前只能改 `print-agent/agent.json` 并重启代理，现场调整很麻烦。本版把打印代理的运行时配置收进网页：在「标签打印 → 打印设备 → 代理配置」页可视化编辑，保存后经 WebSocket 热下发，**免重启生效**；任何一项校验不过则整份拒绝，代理保持旧配置继续打印（fail-safe，绝不出现半套配置）。
+
+#### 服务端
+- 新表 `print_agent_config`（每代理一行：source/version/applied_version/ack 结果）+ `print_agent_config_history`（每代理保留最近 20 版）。
+- 新增 8 个接口：`GET /api/print/agent-configs`（列表，含离线代理的历史行）、`POST :agentId/validate|save|import|rollback|use-local`、`GET/PUT /api/print/aliases`（打印机队列名映射）。写接口仅 admin，读接口 admin/editor/viewer。
+- WebSocket 协议升级到 `configApi: 2`：register 携带 `configState`，服务端下发 `agent_config` / `agent_config_validate`，代理回 `agent_config_ack` / `agent_config_validate_result`；ack 版本不匹配即丢弃，防过期覆盖。
+- 服务端只做结构校验（字段/格式/上限）；文件系统事实（exe/.btw 是否存在、白名单、目录可写）由代理本机裁决。
+- 审计新增 5 种动作（保存/检测/导入/回滚/切回本地）。`server/test/print-config.test.js` 13 例覆盖权限、版本、离线补发、旧版代理、超时、回滚、历史修剪、aliases、本机禁用远程。
+
+#### 打印代理（v2.2.0）
+- `main.js` 拆分为 bootstrap（agent.json 连接参数 + `allowRemoteConfig`/`allowedExeDirs`，不可远程改）与 runtime（zplPrinters/bartender，可热替换）；新增 `config-validate.js` 校验模块与 16 例单测。
+- 窗口新增只读区块：「配置来源」（本地 agent.json / 网页配置 vN）与「最近网页下发」（已应用 / 被拒绝的逐项原因），`agent:config` IPC 通道实时刷新。
+- 旧版代理（未上报 `configApi`）不受影响：服务端不下发任何配置消息。
+
+#### 前端
+- 「打印设备」页改为双页签：**打印机校准**（原内容原样保留）| **代理配置**。
+- 代理配置页：每台代理一张卡 —— 状态条（版本/已生效/最后确认/拒绝原因）、BarTender 可视化（启用开关、exe、模板表格增删、数据目录、高级 args 折叠）、网络直发地址行编辑、检测配置 / 保存并下发 / 从代理导入 / 恢复本地配置 / 历史版本回滚，全部字段带白话 tooltip；旧版代理与本机禁用远程整卡只读并给升级提示；viewer/editor 只读，写仅 admin。
+- 打印机队列名映射（`printer_aliases`）键值表格，支持 `代理ID::打印机名`（单机优先）与裸键（全局兜底）两种形态。
+
+### 变更 Changed
+- 打印中心与帮助页文案改指「打印设备 → 代理配置」（原「改 agent.json 并重启代理」的说法保留为备选路径）。
+- 打印代理版本号 2.0.0 → 2.2.0（`package.json`、窗口副标题同步）；客户端 1.29.2 → 1.30.0。
+
+### 待办 TODO
+- 真机端到端验收（需接 BarTender 与网络标签机的电脑）：网页加模板 → 免重启生效 → 实际出纸；错路径 → 拒绝且旧配置继续；离线改配置 → 上线自动应用。验收清单见 `docs/specs/2026-12-07-print-config-center.md` §7。
+- `hasZpl()` 会因环境变量 `PLB_ZPL_HOST`/`PLB_ZPL_PRINTER_ID` 上报直发能力，但 `printRaw` 只读 `CONFIG.zplPrinters` —— 仅设环境变量时会「上报能力却发不出」。范围外发现，单独记录，本次不扩大改动。
+
+---
+
 ## [1.29.2] - 2026-12-07
 ### 修复 Fixed — 补录守卫 / 日期口径 / 打印派发幂等 / 审计完整性（ChatGPT 审计 9 条 + 2 风险全量整改）
 

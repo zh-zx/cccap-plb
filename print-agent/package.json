@@ -1,13 +1,13 @@
 {
   "name": "cccap-plb-print-agent",
-  "version": "2.0.0",
+  "version": "2.2.0",
   "private": true,
   "description": "CCCAP-PLB Print Agent - LAN thermal label printer service",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "build": "electron-builder",
-    "test": "node --test test/safety.test.cjs"
+    "test": "node --test test/"
   },
   "dependencies": {
     "ws": "^8.16.0"

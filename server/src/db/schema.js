@@ -195,6 +195,31 @@ export function runMigrations() {
       PRIMARY KEY (agent_id, printer_name)
     );
   `);
+  // 打印代理运行时配置中心（v1.30.0）：服务端保存每台代理的 zplPrinters / bartender 运行时配置。
+  // source='local' 时代理按本机 agent.json 工作；source='server' 时以本表为权威（WS 下发、免重启）。
+  // applied_version/ack_* 记录代理最近一次确认（失败时 ack_error 存逐项原因）。
+  // history 每代理保留最近 20 版（保存时修剪），回滚 = 历史内容复制成新版本。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS print_agent_config (
+      agent_id TEXT PRIMARY KEY,
+      source TEXT NOT NULL DEFAULT 'local',
+      config_json TEXT NOT NULL DEFAULT '{}',
+      version INTEGER NOT NULL DEFAULT 0,
+      applied_version INTEGER NOT NULL DEFAULT 0,
+      ack_at TEXT, ack_error TEXT,
+      updated_by TEXT, updated_at TEXT,
+      created_at TEXT DEFAULT (datetime('now'))
+    );
+    CREATE TABLE IF NOT EXISTS print_agent_config_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      agent_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      config_json TEXT NOT NULL,
+      saved_by TEXT, saved_at TEXT DEFAULT (datetime('now')),
+      UNIQUE (agent_id, version)
+    );
+    CREATE INDEX IF NOT EXISTS idx_agent_config_history ON print_agent_config_history(agent_id, version DESC);
+  `);
   // F1 编号引擎：计数器表 + 导入档案表（fta_import 本步只建表，F2/F4 使用）
   db.exec(`
     CREATE TABLE IF NOT EXISTS fta_no_counter (

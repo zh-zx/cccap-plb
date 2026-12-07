@@ -246,7 +246,7 @@ export default function PrintCenter() {
       note: '用代理电脑上的 .btw 模板',
       desc: '调用该电脑安装的 BarTender，按你选的 .btw 模板打印（数据以 CSV 全量传入，模板各取所需字段）。',
       enabled: transports.includes('bartender'),
-      reason: hasAgent ? '该代理未启用 BarTender（在代理 agent.json 配置）' : '无在线代理，无法调用其 BarTender；可先提交，任务排队等代理上线补发',
+      reason: hasAgent ? '该代理未启用 BarTender（到「打印设备 → 代理配置」页启用，保存即生效）' : '无在线代理，无法调用其 BarTender；可先提交，任务排队等代理上线补发',
       short: hasAgent ? '代理未启用' : '无在线代理',
     },
     {
@@ -535,7 +535,7 @@ export default function PrintCenter() {
               </select>
               {!btTemplates.length && (
                 <span style={{ fontSize: 'var(--fs-xs)', color: 'var(--warn)' }}>
-                  该代理未上报任何 BarTender 模板：请在其 agent.json 的 bartender.templates 里添加（可任意多个），重启代理。
+                  该代理未上报任何 BarTender 模板：请到「打印设备 → 代理配置」页为它添加模板（可任意多个），保存后立即生效。
                 </span>
               )}
               <span className="muted" style={{ fontSize: 'var(--fs-xs)' }}>

@@ -168,6 +168,12 @@ export default function Help() {
               位置：<M>print-agent\agent.json</M>（可从 <M>agent.example.json</M> 复制；缺失则全用默认值）。
               优先级：<b>环境变量（PLB_SERVER_URL / PLB_AGENT_TOKEN / PLB_AGENT_NAME）&gt; agent.json &gt; 默认</b>。
             </div>
+            <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 6, padding: 'var(--sp-2)', background: 'var(--accent-soft)', borderRadius: 'var(--radius-sm)' }}>
+              <b>v1.30.0 起推荐用网页配置：</b>「标签打印 → 打印设备 → 代理配置」页可以直接可视化修改每台代理的
+              BarTender（启用开关、exe 路径、模板表格）和 ZPL/TSPL 网络直发地址，<b>保存后立即生效，不用重启代理</b>，
+              还能在线检测路径是否真实存在、查看历史版本并一键回滚。agent.json 仍照常可用，只保留连接参数
+              （serverUrl / token / agentName）与两个安全开关（allowRemoteConfig / allowedExeDirs）。
+            </div>
             <Code>{AGENT_JSON}</Code>
           </Fold>
 
@@ -176,8 +182,7 @@ export default function Help() {
             <ol style={{ margin: 0, paddingLeft: 20, display: 'grid', gap: 4 }}>
               <li>在接打印机那台电脑上装好 BarTender。</li>
               <li>用 BarTender 做<b>任意多个</b>标签模板，各存为 .btw。<b>尺寸、形状、内容、条码全由每个 .btw 自己决定</b>（如 A4 整版 13×5 每枚 3.8×2.1cm、4×2cm 透明卷标、3.6×0.95cm 异形冻存管……都可以）。系统在打印时把<b>记录的全部字段</b>以 UTF-8 CSV 下发，每个 .btw 只映射它需要的那几列（列名＝字段名，如 <M>isolate_no</M>、<M>country</M>、<M>host</M>、<M>variety</M>、<M>medium</M>、<M>generation</M>、<M>location</M>、<M>sample_no</M>、<M>result_status</M> 等，中文不乱码）。</li>
-              <li>编辑 <M>agent.json</M>：<M>bartender.enabled</M> 改 <M>true</M>，<M>exe</M> 指向 BarTender 的 exe，<M>templates</M> 写成数组，每项 <M>{'{ name, btw, printer }'}</M>：<M>name</M> 是打印中心下拉里显示的模板名、<M>btw</M> 是 .btw 绝对路径、<M>printer</M> 是该模板要用的打印机（留空则由 .btw 自带设置决定）。</li>
-              <li>重启打印代理（托盘右键退出，再双击 start-agent.bat）。</li>
+              <li>登记模板（二选一）：<b>推荐</b>到网页「打印设备 → 代理配置」页把「是否启用」改成启用、填 exe 路径，在模板表格里逐行加上模板名和 .btw 路径，点「保存并下发」<b>立即生效、无需重启</b>；或者按老办法编辑 <M>agent.json</M>：<M>bartender.enabled</M> 改 <M>true</M>，<M>exe</M> 指向 BarTender 的 exe，<M>templates</M> 写成数组，每项 <M>{'{ name, btw, printer }'}</M>：<M>name</M> 是打印中心下拉里显示的模板名、<M>btw</M> 是 .btw 绝对路径、<M>printer</M> 是该模板要用的打印机（留空则由 .btw 自带设置决定），改完重启代理。</li>
               <li>到 标签打印 → 打印中心，「打印方式」选 <b>BarTender</b>（之前是灰的，现在可点），再从「BarTender 模板」下拉里<b>选一个</b>要用的 .btw——列表就是你在这台代理上配的模板名。</li>
             </ol>
             <Fold title="BarTender 版本不同、命令行参数对不上怎么办？">
@@ -191,13 +196,15 @@ export default function Help() {
           <div>
             <SubTitle>配 ZPL（网络斑马机直发指令）</SubTitle>
             <div style={{ marginBottom: 6 }}>
-              有网络斑马机（RAW 9100）时，在 <M>agent.json.zplPrinters</M> 里把「打印机标识」映射到 <M>"ip:port"</M>：
+              有网络斑马机（RAW 9100）时，<b>推荐</b>到网页「打印设备 → 代理配置」页的「网络直发地址」里点「+ 添加地址」，填打印机名和 <M>IP:端口</M>，保存即生效；
+              也可以按老办法写在 <M>agent.json.zplPrinters</M> 里把「打印机标识」映射到 <M>"ip:port"</M>：
             </div>
             <Code>{`"zplPrinters": {
   "zebra-1": "192.168.1.50:9100"
 }`}</Code>
             <ul style={{ margin: 'var(--sp-2) 0 0', paddingLeft: 20, display: 'grid', gap: 4 }}>
-              <li>重启代理后，打印中心的「打印方式」里 <b>ZPL</b> 才会变为可点；没有网络 ZPL 打印机则该渠道保持灰色。</li>
+              <li>配置生效后，打印中心的「打印方式」里 <b>ZPL</b> 才会变为可点；没有网络 ZPL 打印机则该渠道保持灰色。</li>
+              <li>安全闸门不变：还必须在「打印设备 → 打印机校准」页为该机确认 ZPL 协议并打出校准测试签，服务端才允许直发。</li>
             </ul>
           </div>
 
@@ -307,7 +314,9 @@ export default function Help() {
             代理没在线。到「接打印机那台电脑」双击 <M>print-agent\start-agent.bat</M>；代理会常驻托盘，任务会自动补发。
           </Fold>
           <Fold title="某种打印方式灰着点不了？">
-            该在线代理没启用 / 没配置这个渠道：BarTender 需在 agent.json 里 <M>enabled:true</M> 且 <M>exe</M> 存在（电脑装好 BarTender）；ZPL 需在 <M>zplPrinters</M> 里配好网络打印机地址。改完 agent.json 要重启代理。
+            该在线代理没启用 / 没配置这个渠道：BarTender 需启用且 exe 存在（电脑装好 BarTender）；ZPL 需配好网络打印机地址。
+            到「打印设备 → 代理配置」页可以直接改（保存即生效、无需重启，改完还能在线检测路径对不对）；
+            也可以按老办法改 agent.json（<M>bartender.enabled</M>、<M>zplPrinters</M>），改完要重启代理。
           </Fold>
           <Fold title="中文打印机名显示乱码？">
             Windows 下已知问题（打印机名编码），不影响打印能力；如只是显示问题可忽略，或改用「默认打印机」打印。
