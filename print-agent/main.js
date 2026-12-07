@@ -20,7 +20,16 @@ function loadConfig() {
   try {
     file = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) || {};
   } catch (e) { /* 文件缺失或非法 JSON：使用默认值 */ }
-  const zpl = (file.zplPrinters && typeof file.zplPrinters === 'object') ? file.zplPrinters : {};
+  const zpl = { ...((file.zplPrinters && typeof file.zplPrinters === 'object') ? file.zplPrinters : {}) };
+  // v1.30.1: PLB_ZPL_HOST / PLB_ZPL_PRINTER_ID follow the documented
+  // env > agent.json precedence and must feed the same zplPrinters map that
+  // printRaw() reads. Previously hasZpl() reported the capability from env
+  // while printRaw() had no address to send to ("上报能力却发不出").
+  const envZplHost = String(process.env.PLB_ZPL_HOST || '').trim();
+  if (envZplHost) {
+    const envZplId = String(process.env.PLB_ZPL_PRINTER_ID || '').trim() || 'zebra-1';
+    zpl[envZplId] = envZplHost;
+  }
   const bt = (file.bartender && typeof file.bartender === 'object') ? file.bartender : {};
   // bartender.templates 为「任意数量」的用户自定义模板清单（数组）：每项 {name, btw, printer?}。
   // 兼容旧写法：若写成对象 {culture,host,...}，转成 [{name:键, btw:值}]。
@@ -168,8 +177,7 @@ const recentLogs = [];
 app.disableHardwareAcceleration();
 
 function hasZpl() {
-  return Object.keys(RUNTIME.zplPrinters).length > 0
-    || !!process.env.PLB_ZPL_HOST || !!process.env.PLB_ZPL_PRINTER_ID;
+  return Object.keys(RUNTIME.zplPrinters).length > 0;
 }
 
 // BarTender capability: enabled + exe path exists (otherwise never reported/used).

@@ -16,6 +16,13 @@
 
 ---
 
+## [1.30.1] - 2026-12-07
+### 修复 Fixed — 打印代理（v2.2.1）
+- **`PLB_ZPL_HOST` / `PLB_ZPL_PRINTER_ID` 环境变量口径统一**：此前 `hasZpl()` 会因这两个环境变量上报 ZPL 直发能力，但 `printRaw()` 只读 `zplPrinters`，仅设环境变量时「上报能力却发不出」。现在启动时把二者按「env > agent.json」优先级并入 runtime 的 `zplPrinters`（`PLB_ZPL_PRINTER_ID` 缺省 `zebra-1`），上报能力与实际可发地址永远一致；`配置说明.md` 已补文档。（原 v1.30.0 待办项，spec 风险 7 关闭。）
+- 在线验证：端到端冒烟通过——服务端一键拉起新版代理上报 `configApi:2 / remoteAllowed:true`；在线检测正例 `ok:true`，结构错误由服务端逐项拦截，本机事实错误（exe/.btw 不存在）由代理逐项回报。
+
+---
+
 ## [1.30.0] - 2026-12-07
 ### 新增 Added — 打印代理网页配置中心（Print Config Center，代理端 v2.2.0）
 

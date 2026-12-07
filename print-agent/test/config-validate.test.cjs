@@ -9,8 +9,20 @@ const { validateRuntimeConfig, MAX_ARGS } = require('../config-validate');
 
 // Build a temp dir with a fake BarTender exe and .btw file. The temp dir is
 // injected as an allowed exe dir so the Program Files whitelist does not apply.
+// All created dirs are removed on process exit so repeated runs leave no litter.
+const createdDirs = [];
+process.on('exit', () => {
+  for (const dir of createdDirs) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+  }
+});
+function mkTmp(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  createdDirs.push(dir);
+  return dir;
+}
 function fixture() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'plb-agent-cfg-'));
+  const dir = mkTmp('plb-agent-cfg-');
   const exe = path.join(dir, 'BarTender.exe');
   fs.writeFileSync(exe, '');
   const btw = path.join(dir, 'label.btw');
@@ -52,7 +64,7 @@ test('non-object config is rejected without throwing', () => {
 
 test('exe outside allowed dirs is rejected with a clear hint', () => {
   const fx = fixture();
-  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'plb-agent-outside-'));
+  const elsewhere = mkTmp('plb-agent-outside-');
   const r = validateRuntimeConfig({ bartender: { enabled: true, exe: fx.exe, templates: [] } }, { allowedExeDirs: [elsewhere] });
   assert.equal(r.ok, false);
   assert.ok(fieldsOf(r).includes('bartender.exe'));

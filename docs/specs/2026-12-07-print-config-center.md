@@ -337,5 +337,5 @@ UI 必须遵守设计宪法：只用 theme.css 令牌与 `ui.tsx` 原语，字�
 4. **多管理员并发保存**：last-write-wins（version 递增），UI 保存后强制刷新。
 5. **模板重命名**：排队中引用旧模板名的任务会失败（错误可读），需在 UI 提示。
 6. **服务端库丢失/回滚**：`print_agent_config` 随数据库备份；库回退后 source 信息可能变旧，代理按当前库配置工作。
-7. **范围外发现（不在本次修）**：`hasZpl()` 会因环境变量 `PLB_ZPL_HOST`/`PLB_ZPL_PRINTER_ID` 上报直发能力，但 `printRaw` 只读 `CONFIG.zplPrinters`，仅设环境变量时会「上报能力却发不出」。建议后续统一（本次不扩大改动，单独记录）。
+7. ~~**范围外发现（不在本次修）**：`hasZpl()` 会因环境变量 `PLB_ZPL_HOST`/`PLB_ZPL_PRINTER_ID` 上报直发能力，但 `printRaw` 只读 `CONFIG.zplPrinters`，仅设环境变量时会「上报能力却发不出」。建议后续统一（本次不扩大改动，单独记录）。~~ **已修（v1.30.1 / 代理 v2.2.1）**：启动时把两个环境变量按「env > agent.json」并入 runtime 的 `zplPrinters`（缺省标识 `zebra-1`），上报能力与实际可发地址一致。
 8. **首次部署需要现场信息**：本机 BarTender 安装路径、`.btw` 模板目录清单（由用户在代理机器上确认后填入网页）。
