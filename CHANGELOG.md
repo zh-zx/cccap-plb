@@ -16,6 +16,76 @@
 
 ---
 
+## [1.30.4] - 2026-12-10
+### 新增 Added — 第三批整改（C1+C2）
+- **C1-a 旁路审计失败不再吞错**：`writeAudit` 不带事务句柄时（PRINT/CANCEL/CONFIRM_COMPLETED/代理配置等旁路写点，业务写均已提交），审计插入失败此前只有一声 console 就丢了记录；现在整条审计记录连同错误一起以 JSONL 落盘到库目录 `audit-failures.log`（含时间/表/主键/动作/前后值/操作人/错误），可事后人工恢复留痕。仍然不向调用方抛出——抛出会把「业务成功」翻成 500，客户端重试就是重复业务（重复打印=碳带双打风险）。
+- **C1-b reprint 审计事务化**：补打接口的状态改写（重置 pending/归属/清 dispatched_at）与 `REPRINT` 审计放进**同一事务**——审计写失败整笔回滚，任务保持原状并返回 500，彻底关闭「任务已被改回 pending 却没有任何审计留痕」的窗口；审计取事务内改写后的真实行。**WS 派发绝不进事务**（socket 发送不可回滚，回滚=消息已发出但库里任务未变=同一任务双打），派发移到事务提交之后，派发结果单独补一条 `REPRINT_DISPATCH` 审计（delivered/reassigned/attempt/status，只有真正尝试过派发才写；其失败走 C1-a 旁路文件，不回滚业务）。REPRINT 审计同时新增 `unconfirmed_dispatch`、`previous_dispatched_at`、`requested_agent_id`、原 `dispatch_attempt/dispatched_at` 快照——改派决策的全部上下文都有留痕。
+- **C2 改状态审计补 `status_date` 前后值**：PATCH `/api/isolates/:id` 与批量 `/api/isolates/batch` 涉及 `status` 时，审计 before/after 一律带上 `status_date`——停保守卫（v1.30.2 A1）要核对状态时钟与停保事件的先后，缺 before 就还原不了「人工改状态前状态时钟是什么」。未改状态的行（同状态重提、混合批中状态没变的行）如实记录原时钟值，不改库、不重置时钟。
+
+### 变更 Changed
+- `REPRINT` 审计语义拆分为 `REPRINT`（状态重置时、事务内）+ `REPRINT_DISPATCH`（派发结果、事务外）；查「改派成功与否」的下游查询请改查 `REPRINT_DISPATCH`（`stability-v1-21-2.test.js` 断言已同步）。
+
+### 测试
+- 新增 `server/test/v1-30-4.test.js` 五例：旁路审计失败落盘且业务不阻断+表恢复后照常写入；reprint 事务回滚（任务保持原状、不落旁路文件、恢复后重试成功且 unconfirmed_dispatch 如实留痕）；改派路径 REPRINT+REPRINT_DISPATCH 双审计内容；PATCH 改状态 status_date 前后值+同状态不重置；批量混合批逐行 status_date（改到的记今天、没改到的记原值）。
+
+### 验证
+- `cd server && npm test` → **300/300 全绿**（295 基线 + 新增 5 例）。
+- `cd client && npm run build && npx tsc --noEmit` → 通过；根目录 `npm run verify` → ✅ 全部硬门禁验证通过。
+- `cd print-agent && npm test` → **27/27 全绿**（本批无代理端改动）。
+- 真实进程端到端冒烟（`C:/tmp/plb-smoke-v1304.mjs`，临时库 `C:/tmp/plb-smoke-v1304.db` + 7816 端口真实进程 + 真实 WS 假代理）→ **35/35 全过**：C2① PATCH 改状态审计 before=在保/2026-12-01→after=失活/今天、库内时钟重置；C2② 批量混合行 before/after 逐行如实；C1③ 未决派发→断线补打（needs_reassign+unconfirmed_dispatch）→显式改派在线 B（delivered/reassigned/attempt=2）→ REPRINT#1/#2 + REPRINT_DISPATCH 三条审计留痕全对；C1② DROP audit_log → 补打 500 整笔回滚（服务端日志见 `print.js → tx → connection.js` 回滚栈，任务保持 queued/dispatched=1/attempt=1）、恢复表后重试 200 且 REPRINT 审计落库；C1① 旁路 PRINT/CANCEL 落盘 `audit-failures.log`（action/record/error 齐全）业务照常 200。脚本与日志留 `C:/tmp/plb-smoke-v1304.mjs`、`C:/tmp/plb-smoke-v1304-server.log`。
+
+---
+
+## [1.30.3] - 2026-12-10
+### 新增 Added — 第二批整改（B2+B3+B4，拍板⑤⑥⑧）
+- **B3/P1-08 新旧打印代理混用兼容（拍板⑤=组合 a+b）**：派发侧按 `meta.configApi` 分支——当前版本代理（configApi≥2）照旧每次派发递增 `dispatch_attempt` 并要求回执原样带回；旧代理（configApi<2/未上报能力）派发**不改编号**，其「无 attempt 回执」天然对应最近一次派发。回执侧（`/api/print/update`）：无 attempt 且任务编号>1 时按发送代理分派——新代理在线 → 409 提示升级；旧代理/离线/未知代理 → 放行结单。全部代理升级到当前版本后该兼容分支自动失效。旧代理重连后的重复出纸风险由派发幂等（v1.29.2 条件抢占）+ 代理端去重（v1.30.2 B1）共同兜住。
+- **B4/P1-09A 打印机「档案幽灵放行」封死（拍板⑥）**：
+  - 服务端 `agentPrinterList` 只认**实时上报源**（`meta.printers` 系统队列枚举 ∪ `meta.rawTargets` 直发目标），不再并入 `print_printer` 落库档案——档案是历史快照，代理换机/重命名队列/驱动未就绪时会「幽灵放行」，任务发过去由驱动落到默认打印机打错纸。未命中时先查档案：档案里有 → 返回 `not_ready` 并给精确提示（「档案中但实时清单未上报，可能刚连接/驱动未就绪/设备配置已变更，请稍后重试」）；档案里也没有 → 保持原「没有打印机」报错。空实时清单仍走原「尚未上报任何打印机」分支。
+  - 代理端（v2.2.3）`checkLocalPrinter` 抽成独立模块 `printer-check.js` 并 **fail-closed**：空清单（刚启动未枚举完/枚举失败/本机无队列）从「直接放行」改为拒绝打印，不再落到默认打印机；报错里列出可用系统队列方便现场核对。`main.js` register 上报后写入 `setEnumeratedPrinters`。
+  - **P2-09 ack 路径同步直发目标**：新增 `syncRawTargets(agentId, rawTargets)`——网页配置中心改 zplPrinters → 代理 ack 后，把实时直发目标同步进 `print_printer.raw_target`（只更新已建档行，不为未建档目标凭空建档，地址撤销如实写空串）；register 路径此前已由 `syncDiscoveredPrinters` 覆盖。同步后 `validateRawTransport` 的 raw_target 闸门不再拿旧地址判断。
+- **B2/P2-10 改派前强制确认「上次派发没出纸」（拍板⑧）**：补打接口 `needs_reassign` 路径响应新增 `unconfirmed_dispatch`（本请求改状态前读取的「已派发未回执」状态）与 `dispatched_at`；前端改派弹窗据此展示警告（可能已出纸，出纸状态未知，请到原工位亲眼确认），并新增**强制勾选「我已确认：上次派发没有出纸」**后「改派并补打」才可用——防重复出纸打两遍。API 直连防线不变：显式改派未决任务仍 409。
+
+### 变更 Changed
+- **打印代理版本号补涨 v2.2.1 → v2.2.3**（package.json + 界面副标题）：v1.30.2 的 B1 去重（代理改动）当时漏改了版本号，本次随 B4 代理端改动一并同步；`configApi: 2` 能力上报不受影响。
+
+### 决策记录（拍板⑤⑥⑧，用户 2026-12-09 拍板，全按推荐）
+- **拍板⑤**：新旧代理混用=组合 a+b——旧代理派发不递增 attempt + 旧代理无 attempt 回执按当前编号放行结单；代理全部升级后逻辑自动失效。
+- **拍板⑥**：直发到「档案有但代理实时清单未就绪」的打印机 → 拒绝并提示重试（fail-closed，不落默认打印机）。
+- **拍板⑧**：改派前强制确认「上次派发没出纸」（多一步）。
+
+### 测试前提更新
+- `print-devices.test.js`：B4 后 `agentPrinterList` 只认实时上报——派发类测试（ZPL 直发/校准测试签/TSPL 直发）的假代理改为**如实上报实时清单**（`meta.printers`）；「尚未确认协议」等直发闸门断言不受影响（`validateRawTransport` 在派发能力校验之前）。
+- `v1-29-2.test.js`：假代理 meta 补 `configApi: 2`（当前版本代理语义，attempt 断言保持）；旧代理兼容语义移至 `v1-30-3.test.js` 单独覆盖。
+
+### 验证
+- `cd server && npm test` → **295/295 全绿**（290 基线 + 新增 B3(a)/B3(b)/B4(a-b)/B4(c)/B2 五例，`v1-30-3.test.js`）。
+- `cd client && npm run build && npx tsc --noEmit` → 通过；`npm run verify` → ✅ 全部硬门禁验证通过（Gate 1/2/3a/3b）。
+- `cd print-agent && npm test` → **27/27 全绿**（23 基线 + 新增 printer-check 4 例）。
+- **真实进程端到端冒烟 24/24 全过**（临时库 `C:/tmp/plb-smoke-v1303.db` + 端口 7813 + 两个真实 WS 假代理，脚本 `C:/tmp/plb-smoke-v1303.mjs`）：新代理派发 attempt 递增/正确回执结单、断线补打 → 重连 redispatch attempt=2 → 无 attempt 回执 409 → 带 attempt 结单、B4「档案有但实时未就绪」直发请求 400 拒绝、旧代理派发不改编号（attempt=0）+ 无 attempt 回执放行结单、原代理掉线补打 needs_reassign + unconfirmed_dispatch=true + dispatched_at、任务回 pending 保留代理锁。
+
+---
+
+## [1.30.2] - 2026-12-09
+### 新增 Added
+- **A1/P1-04B 在保菌株补录守卫**：新守卫 `mayApplyNormalOperation`（`server/src/services/isolate.js`）——当前在保的菌株补录**早于基准日期**（status_date 与最晚已生效事件取较大值）的普通作业（转板/活化/转管）时，只留历史留痕（事件 `applied=0`）：不写「在存」冻存管、不占孔位、不推时钟、不改状态；同日或更晚的作业照常生效（`>=` 口径）。适用批量录入（work-records）与单株传代表单（subcultures）两条路径。例外：新建菌株没填活化日期时 `status_date` 是建卡当天的录入痕迹而非生物事件日期，不否决更早的历史补录（否则「活化后未转管」窗口永远不可见）。
+- **A4/P2-08 满盒批次「部分成功」**：批量转管遇整盒满孔时不再整批失败——纯历史补录项照常留痕（响应回传 `processedIds`），只有需落槽的菌株列入 `unplaced`（HTTP 409，错误信息指明换盒重试）；前端批量录入页解析 409 响应体，把已留痕项从待提交列表移除、未入库项保留，换个有空位的盒直接再提交即可。纯历史批次在满盒也正常成功（200）。
+- **B1 打印代理端去重（PrintDeduper，代理 v2.2.2）**：代理队列新增最终裁决层（`print-agent/dedup.js`）——同 jobId+同 attempt 在 5 分钟短窗内已完成 → 短路回执 completed 不再打印；旧 attempt 还在队头、服务端已改派新 attempt → 旧的丢弃（不打印不回执）；新 attempt 先完成、旧 attempt 后到队头的乱序兜底同样丢弃。与打印安全门禁无关，不影响任何出纸字节、协议校验或取消语义。
+
+### 修复 Fixed
+- **A2/拍板④ 待办与提醒只认「成功的已生效事件」**：待办窗口源、办结子查询、到期提醒闭环基准全部加 `applied=1 AND result <> '未成功'` 过滤——历史补录（applied=0）与「未成功」传代事件不再推时钟、不再办结待办、不再抑制提醒。办结判定的业务日期按拍板①口径 `COALESCE(activation_date, return_date)`（activation_date 优先），修复 subcultures 表单扫码回管事件（只有 return_date）此前无法办结待办窗口的既有盲区。
+
+### 决策记录（拍板结论，无代码改动）
+- **A3 停保守卫三口径**（用户 2026-12-09 拍板，全部保持现状）：① 双日期并存时 `activation_date` 优先于 `return_date`（`eventBusinessDate`）；② 人工更正状态 `status_date` 记操作当天；③ 完全无业务日期的历史事件不参与守卫基准（不推时钟、不参与办结）。
+- **拍板④**：失败的传代事件（result='未成功'）不算已生效，不推时钟/待办/提醒窗口。
+- **A5 TOCTOU**：补录守卫「读-判-写」整体事务化（work-records 与 isolates 两处，`BEGIN IMMEDIATE` 内重读菌株状态）；并发正确性由结构保证，以功能回归覆盖（`server/test/v1-30-2.test.js` 4 例）。
+
+### 验证
+- `cd server && npm test` → **290/290 全绿**（286 基线 + 新增 A1/A2/A2-提醒/A4 四例）。
+- `cd client && npm run build && npx tsc --noEmit` → 通过；`npm run verify` → ✅ 全部硬门禁验证通过。
+- `cd print-agent && npm test` → **23/23 全绿**（16 例 + 新增 dedup 7 例）。
+
+---
+
 ## [1.30.1] - 2026-12-07
 ### 修复 Fixed — 打印代理（v2.2.1）
 - **`PLB_ZPL_HOST` / `PLB_ZPL_PRINTER_ID` 环境变量口径统一**：此前 `hasZpl()` 会因这两个环境变量上报 ZPL 直发能力，但 `printRaw()` 只读 `zplPrinters`，仅设环境变量时「上报能力却发不出」。现在启动时把二者按「env > agent.json」优先级并入 runtime 的 `zplPrinters`（`PLB_ZPL_PRINTER_ID` 缺省 `zebra-1`），上报能力与实际可发地址永远一致；`配置说明.md` 已补文档。（原 v1.30.0 待办项，spec 风险 7 关闭。）

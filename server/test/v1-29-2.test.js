@@ -304,8 +304,10 @@ test('v1.29.2 打印①：先占归属再发送、attempt 回执校验、改派�
   const preset = (await app.inject({ url: '/api/labels/templates', headers: H })).json().templates.find(t => t.type === 'culture');
 
   const sent = [];
+  // v1.30.3（B3）：configApi=2 =「当前版本代理」语义——派发递增 attempt、回执必须带 attempt。
+  // 旧代理（configApi 缺省/1）的兼容语义在 v1-30-3.test.js 单独覆盖。
   const meta = (agentId, printers, send) => ({
-    agentId, name: agentId, printers, transports: ['driver'], bartenderTemplates: [], alive: true,
+    agentId, name: agentId, printers, transports: ['driver'], bartenderTemplates: [], alive: true, configApi: 2,
     socket: { readyState: 1, send: send || ((m) => sent.push({ agentId, msg: JSON.parse(m) })) },
   });
   const printReq = (extra) => app.inject({

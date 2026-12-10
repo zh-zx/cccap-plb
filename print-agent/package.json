@@ -1,6 +1,6 @@
 {
   "name": "cccap-plb-print-agent",
-  "version": "2.2.1",
+  "version": "2.2.3",
   "private": true,
   "description": "CCCAP-PLB Print Agent - LAN thermal label printer service",
   "main": "main.js",

@@ -3,7 +3,7 @@ import { all, get, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
-import { computeIsolateDue, mayRestoreIsolateStatus, setIsolateStatus } from '../services/isolate.js';
+import { computeIsolateDue, mayRestoreIsolateStatus, mayApplyNormalOperation, setIsolateStatus } from '../services/isolate.js';
 import { nodePath } from '../services/fta-dna.js';
 import { localTodayISO } from '../services/todos.js';
 import { clampLimit, clampOffset } from '../lib/pagination.js';
@@ -134,7 +134,12 @@ export default async function isolatesRoutes(fastify) {
       const statusChanging = cols.includes('status') && body.status !== cur.status;
       const before = Object.fromEntries(cols.map(c => [c, cur[c] ?? null]));
       const after = Object.fromEntries(cols.map(c => [c, body[c] ?? null]));
-      if (statusChanging) after.status_date = localTodayISO();
+      if (cols.includes('status')) {
+        // v1.30.4（C2）：改状态的审计必须带上状态生效日期的前后值——停保守卫要核对 status_date
+        // 与停保事件的先后，缺 before 就还原不了「人工改状态前状态时钟是什么」。
+        before.status_date = cur.status_date ?? null;
+        after.status_date = statusChanging ? localTodayISO() : before.status_date;
+      }
       tx((h) => {
         // 双向同步 isolate.source_sample_id ↔ fta_sample.isolate_id（含清掉被抢绑菌株的旧反向指针）
         if ('source_sample_id' in body && body.source_sample_id !== cur.source_sample_id) {
@@ -145,7 +150,7 @@ export default async function isolatesRoutes(fastify) {
           }
         }
         // 人工改状态属于「当前动作」，同步写入生效日期；改回同一状态不重置（避免无谓改写状态时钟）。
-        const setCols = after.status_date ? [...cols, 'status_date'] : cols;
+        const setCols = statusChanging ? [...cols, 'status_date'] : cols;
         h.run(`UPDATE isolate SET ${setCols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...setCols.map(c => after[c]), req.params.id]);
         // v1.29.2：审计与业务同事务写入——审计失败则整笔回滚，不再出现「改成功但无留痕」。
         writeAudit({ table: 'isolate', recordId: cur.id, action: 'UPDATE', req, before, after, handle: h });
@@ -172,12 +177,18 @@ export default async function isolatesRoutes(fastify) {
         if (!row) continue;
         const before = Object.fromEntries(fields.map(f => [f, row[f] ?? null]));
         const after = Object.fromEntries(fields.map(f => [f, patch[f] ?? null]));
+        const statusChangesHere = statusChanging && row.status !== patch.status;
+        if (fields.includes('status')) {
+          // v1.30.4（C2）：同 PATCH——批量审计逐行带状态生效日期前后值（改回同值的行也带上，
+          // 便于逐行核对状态时钟确实没有被重置）。
+          before.status_date = row.status_date ?? null;
+          after.status_date = statusChangesHere ? today : before.status_date;
+        }
         const setCols = fields.slice();
         const vals = fields.map(f => patch[f] ?? null);
-        if (statusChanging && row.status !== patch.status) {
+        if (statusChangesHere) {
           setCols.push('status_date');
           vals.push(today);
-          after.status_date = today;
         }
         const res = h.run(`UPDATE isolate SET ${setCols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...vals, id]);
         if (res.changes) {
@@ -219,19 +230,30 @@ export default async function isolatesRoutes(fastify) {
       filledDate = normalizeDateValue(d.filled_date);
       if (!filledDate) return reply.status(400).send({ error: '装管日期格式须为 YYYY-MM-DD' });
     }
-    const iso = get('SELECT id, status FROM isolate WHERE id=?', [req.params.id]);
-    // 恢复守卫在写管之前判定（v1.29.2）：补录太早时只留历史管记录（移出、不占孔），不改状态。
-    // 未填日期视为本次当前动作，以今天参与比较。
+    // v1.29.2：未填日期视为本次当前动作，以今天参与比较。
     const guardDate = filledDate || localTodayISO();
-    const restoreCandidate = tubeStatus === '在存' && !!iso && (STOPPED_STATUSES.has(iso.status) || iso.status === '长势不良');
-    const historyOnly = restoreCandidate && !mayRestoreIsolateStatus(req.params.id, guardDate);
-    if (!historyOnly) {
-      const placeErr = tubePlaceError(d.storage_node_id, tubeStatus);
-      if (placeErr) return reply.status(placeErr.code).send({ error: placeErr.error });
-    }
     let autoRestored = false;
     let restoreSkipped = false;
+    let historyOnly = false;
+    let placeErrOut = null;
+    // v1.30.2（事务化/P1-04B）：守卫判定整体移入事务——「读菌株状态 → 判守卫 → 写管」对同一份
+    // 最新数据生效，消除并发 TOCTOU。口径：
+    // - 恢复守卫（v1.29.2）：停保/长势不良菌株补录太早的在存管 → 只留历史（移出、不占孔）；
+    // - 新增（P1-04B）：在保菌株补录早于最新已生效事件的在存管 → 同样只留历史（不占孔、不推时钟）；
+    // - 非「在存」状态或孔位校验失败：维持原有行为不变。
     tx((h) => {
+      const iso = h.get('SELECT id, status FROM isolate WHERE id=?', [req.params.id]);
+      const restoreCandidate = tubeStatus === '在存' && !!iso && (STOPPED_STATUSES.has(iso.status) || iso.status === '长势不良');
+      if (restoreCandidate) {
+        historyOnly = !mayRestoreIsolateStatus(req.params.id, guardDate);
+      } else if (tubeStatus === '在存' && !!iso && !STOPPED_STATUSES.has(iso.status) && iso.status !== '长势不良'
+        && !mayApplyNormalOperation(req.params.id, guardDate)) {
+        historyOnly = true;
+      }
+      if (!historyOnly) {
+        placeErrOut = tubePlaceError(d.storage_node_id, tubeStatus);
+        if (placeErrOut) return;
+      }
       h.run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status,note) VALUES (?,?,?,?,?,?,?)',
         [id, req.params.id, historyOnly ? null : (d.storage_node_id || null), d.medium || 'water', filledDate, historyOnly ? '移出' : tubeStatus, d.note || null]);
       // 新增在存冻存管时：若此前处于失活/丢失/停保/长势不良，自动恢复为「在保」（保留全部历史留痕）。
@@ -245,6 +267,7 @@ export default async function isolatesRoutes(fastify) {
         }
       }
     });
+    if (placeErrOut) return reply.status(placeErrOut.code).send({ error: placeErrOut.error });
     writeAudit({ table: 'tube', recordId: id, action: 'CREATE', req, after: { isolate_id: req.params.id, storage_node_id: historyOnly ? null : (d.storage_node_id || null), medium: d.medium || 'water', status: historyOnly ? '移出' : tubeStatus, ...(autoRestored ? { auto_restored_status: '在保' } : {}), ...(restoreSkipped ? { status_restore_skipped: 'backdated_before_status_date', history_only: true } : {}) } });
     return { id, autoRestored, restoreSkipped, historyOnly };
   });
@@ -299,18 +322,28 @@ export default async function isolatesRoutes(fastify) {
     // 操作人一律归属登录用户（忽略客户端传入的 operator）
     const operator = req.user.display_name || req.user.username;
     const kind = d.kind === 'tube' ? 'tube' : 'plate';
-    const curIso = get('SELECT id, status, last_activation_date FROM isolate WHERE id=?', [iid]);
-    // 恢复守卫在写事件/管/状态之前判定（v1.29.2）：补录太早时只留历史事件与历史管记录。
-    const restoreCandidate = !!curIso && d.result !== '未成功'
-      && (STOPPED_STATUSES.has(curIso.status) || (curIso.status === '长势不良' && (kind === 'tube' || !!d.new_tube)));
-    const historyOnly = restoreCandidate && !mayRestoreIsolateStatus(iid, guardDate);
-    if (d.new_tube && !historyOnly) {
-      const placeErr = tubePlaceError(d.new_tube.storage_node_id, '在存');
-      if (placeErr) return reply.status(placeErr.code).send({ error: placeErr.error });
-    }
     let autoRestored = false;
     let restoreSkipped = false;
+    let historyOnly = false;
+    let placeErrOut = null;
+    // v1.30.2（事务化/P1-04B）：守卫判定整体移入事务——「读菌株状态 → 判守卫 → 写事件/管/状态」
+    // 对同一份最新数据生效，消除并发 TOCTOU。口径：
+    // - 恢复守卫（v1.29.2）：停保/长势不良菌株补录太早 → 只留历史事件与历史管记录；
+    // - 新增（P1-04B）：在保菌株补录早于最新已生效事件的传代 → 同样只留历史（不写在存管、不推时钟）；
+    // - 拍板④（2026-12-09）：补录「未成功」事件同样按历史留痕判定——不占孔、不推时钟、不关待办。
     tx((h) => {
+      const curIso = h.get('SELECT id, status, last_activation_date FROM isolate WHERE id=?', [iid]);
+      const restoreCandidate = !!curIso && d.result !== '未成功'
+        && (STOPPED_STATUSES.has(curIso.status) || (curIso.status === '长势不良' && (kind === 'tube' || !!d.new_tube)));
+      if (restoreCandidate) {
+        historyOnly = !mayRestoreIsolateStatus(iid, guardDate);
+      } else if (!mayApplyNormalOperation(iid, guardDate)) {
+        historyOnly = true;
+      }
+      if (d.new_tube && !historyOnly) {
+        placeErrOut = tubePlaceError(d.new_tube.storage_node_id, '在存');
+        if (placeErrOut) return;
+      }
       if (d.new_tube) {
         tubeId = uuid();
         h.run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
@@ -337,6 +370,7 @@ export default async function isolatesRoutes(fastify) {
       writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req,
         after: { isolate_id: iid, kind, activation_date: activationDate, return_date: returnDate, result: d.result, applied: historyOnly ? 0 : 1, ...(autoRestored ? { auto_restored_status: '在保' } : {}), ...(restoreSkipped ? { status_restore_skipped: 'backdated_before_status_date', history_only: true } : {}) }, handle: h });
     });
+    if (placeErrOut) return reply.status(placeErrOut.code).send({ error: placeErrOut.error });
     return { id: eid, tubeId, autoRestored, restoreSkipped, historyOnly };
   });
   // 操作记录：最近传代事件（转平板/转冻存管），联表取菌株号，供「操作记录」页与管理员核查

@@ -10,7 +10,14 @@ export async function api<T = any>(path: string, opts: RequestInit = {}): Promis
   });
   if (res.status === 401) { clearToken(); location.hash = '#/login'; throw new Error('未登录'); }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `请求失败 ${res.status}`);
+  if (!res.ok) {
+    // v1.30.2：错误体挂到 Error.body（并带 status），让 409「部分成功」类响应
+    // （如批量录入满盒：processedIds/unplaced）能被调用方解析，而不是只剩一句 message。
+    const err = new Error(data.error || `请求失败 ${res.status}`) as Error & { body?: unknown; status?: number };
+    err.body = data;
+    err.status = res.status;
+    throw err;
+  }
   return data;
 }
 

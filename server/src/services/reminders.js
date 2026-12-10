@@ -31,12 +31,14 @@ export function postDueReminders() {
 
   // 批量预取 2：各菌株各类事件（plate/activate/tube）的最新业务日期（一次扫描）
   // 闭环判定等价改写：原「EXISTS(date >= evDate)」⟺「MAX(date) >= evDate」（日期均为 ISO 文本，比较口径一致）
+  // v1.30.2（A2）：历史补录（applied=0）与「未成功」事件不参与闭环基准（拍板④：只有成功的才算）。
   const latestEventDateByIsoKind = new Map(); // `${isolate_id}|${kind}` -> activation_date
   for (const e of all(`SELECT isolate_id, kind, activation_date FROM (
       SELECT isolate_id, kind, activation_date,
              ROW_NUMBER() OVER (PARTITION BY isolate_id, kind ORDER BY activation_date DESC, created_at DESC) rn
       FROM subculture_event
-      WHERE kind IN ('plate','activate','tube') AND activation_date IS NOT NULL) WHERE rn=1`)) {
+      WHERE kind IN ('plate','activate','tube') AND activation_date IS NOT NULL
+        AND COALESCE(applied,1)=1 AND (result IS NULL OR result <> '未成功')) WHERE rn=1`)) {
     latestEventDateByIsoKind.set(`${e.isolate_id}|${e.kind}`, e.activation_date);
   }
 

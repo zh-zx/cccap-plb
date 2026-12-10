@@ -62,6 +62,7 @@ export function collectTodos({ today = localTodayISO(), lookup = null } = {}) {
          FROM subculture_event s
          JOIN isolate iso ON iso.id = s.isolate_id
         WHERE s.kind=? AND s.activation_date IS NOT NULL
+          AND COALESCE(s.applied,1)=1 AND (s.result IS NULL OR s.result <> '未成功')
           AND (iso.status IS NULL OR iso.status='' OR iso.status IN ('在保','长势不良'))
         GROUP BY s.isolate_id`,
       [rule.kind],
@@ -73,10 +74,13 @@ export function collectTodos({ today = localTodayISO(), lookup = null } = {}) {
       if (!Number.isFinite(daysSince) || daysSince <= cfg.days || daysSince > BUFFER_DAYS) continue;
       if (rule.clearedBy === 'plate_insp') {
         const done = get("SELECT id FROM inspection WHERE isolate_id=? AND category='plate' AND inspect_date >= ? LIMIT 1", [ev.isolate_id, d0])
-          || get("SELECT id FROM subculture_event WHERE isolate_id=? AND kind='tube' AND activation_date >= ? LIMIT 1", [ev.isolate_id, d0]);
+          // v1.30.2（A2）：办结判定只认已生效且成功的转管事件——历史补录（applied=0）与「未成功」
+          // 事件不关待办（拍板④：只有成功的才算）。业务日期按拍板①口径 activation_date 优先、
+          // return_date 兜底（COALESCE）——subcultures 表单的扫码回管事件只有 return_date。
+          || get("SELECT id FROM subculture_event WHERE isolate_id=? AND kind='tube' AND COALESCE(activation_date, return_date) >= ? AND COALESCE(applied,1)=1 AND (result IS NULL OR result <> '未成功') LIMIT 1", [ev.isolate_id, d0]);
         if (done) continue;
       } else {
-        const done = get("SELECT id FROM subculture_event WHERE isolate_id=? AND kind='tube' AND activation_date >= ? LIMIT 1", [ev.isolate_id, d0])
+        const done = get("SELECT id FROM subculture_event WHERE isolate_id=? AND kind='tube' AND COALESCE(activation_date, return_date) >= ? AND COALESCE(applied,1)=1 AND (result IS NULL OR result <> '未成功') LIMIT 1", [ev.isolate_id, d0])
           || get('SELECT id FROM tube WHERE isolate_id=? AND filled_date >= ? LIMIT 1', [ev.isolate_id, d0]);
         if (done) continue;
       }

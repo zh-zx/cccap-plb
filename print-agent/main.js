@@ -10,6 +10,9 @@ const { spawn } = require('child_process');
 const WebSocket = require('ws');
 const { checkRawSendAllowed, validateRawPayload } = require('./safety');
 const { validateRuntimeConfig } = require('./config-validate');
+const { PrintDeduper } = require('./dedup');
+// v1.30.3（B4）：本机打印机自检（checkLocalPrinter）抽到 printer-check.js，便于单测与复用。
+const { checkLocalPrinter, setEnumeratedPrinters } = require('./printer-check');
 
 // ---------------------------------------------------------------------------
 // 配置：agent.json（与本文件同目录）+ 环境变量覆盖。优先级 env > agent.json > 默认。
@@ -163,14 +166,13 @@ const cancelledJobs = new Set();
 let printerProfiles = {};
 // 串行打印队列：避免并发消息同时覆盖单个隐藏 printWorker 的加载内容。
 let jobQueue = Promise.resolve();
+// v1.30.2（B1）代理端打印去重：入队 admit / 出队 shouldRun / 收尾 done（见 dedup.js）。
+const printDeduper = new PrintDeduper();
 // 最近状态与日志缓存（用于窗口重新打开时回放）
 let lastStatus = { text: '○ CONNECTING...', level: '' };
 let lastPrinters = [];
-// v1.29.2 回执前能力自检：本机系统队列名（getPrintersAsync 的 name）与显示名。
-// 服务端派发前已按上报清单 fail-closed 校验；代理侧再用实时列表复核一次，防止打印机被拔掉/卸载后
-// 驱动把任务落到默认队列。
-let lastPrinterIds = [];
-let lastPrinterNames = [];
+// v1.29.2 回执前能力自检：本机系统队列名/显示名清单已抽到 printer-check.js
+// （setEnumeratedPrinters / checkLocalPrinter），v1.30.3 起空清单同样 fail-closed。
 const recentLogs = [];
 
 // Disable hardware acceleration to prevent freezing
@@ -308,8 +310,7 @@ function connectWebSocket() {
 
         setStatus('● CONNECTED', 'ok');
         lastPrinters = payload.printers.map(p => p.name);
-        lastPrinterIds = payload.printers.map(p => String(p.id || '').trim()).filter(Boolean);
-        lastPrinterNames = payload.printers.map(p => String(p.name || '').trim()).filter(Boolean);
+        setEnumeratedPrinters(payload.printers); // v1.30.3（B4）：清单交给 printer-check 模块持有
         sendUI('agent:printers', lastPrinters);
       }).catch(() => {});
 
@@ -340,9 +341,26 @@ function connectWebSocket() {
             log(`Job ${msg.jobId} 标记为已取消（best-effort，已开打无法撤回）。`);
           }
         } else if (msg.type === 'print') {
-          jobQueue = jobQueue
-            .then(() => handlePrintJob(msg))
-            .catch((e) => log(`Print queue error: ${e.message}`));
+          // v1.30.2（B1）代理端去重：
+          // - admit：同 jobId+attempt 在 5 分钟短窗内已完成 → 短路回执 completed（不打印），幂等重放无害；
+          // - shouldRun：同 jobId 还有更新的 attempt 在队 → 旧 attempt 丢弃（不打印、不回执，
+          //   让新 attempt 单次出纸单次回执）；丢弃路径也按已完成登记短窗。
+          const verdict = printDeduper.admit(msg);
+          if (verdict === 'skip-duplicate') {
+            log(`Print job ${msg.jobId} attempt=${msg.attempt ?? 'N/A'} 去重：该 attempt 近期已完成，短路回执 completed（不打印）。`);
+            notifyUpdate(msg.jobId, { status: 'completed' }, msg.attempt);
+          } else {
+            jobQueue = jobQueue
+              .then(() => {
+                if (!printDeduper.shouldRun(msg)) {
+                  log(`Print job ${msg.jobId} attempt=${msg.attempt ?? 'N/A'} 去重：同任务已有更新的 attempt 在队，丢弃本条（不打印、不回执）。`);
+                  printDeduper.done(msg.jobId, msg.attempt);
+                  return;
+                }
+                return handlePrintJob(msg);
+              })
+              .catch((e) => log(`Print queue error: ${e.message}`));
+          }
         } else if (msg.type === 'agent_config') {
           handleAgentConfig(msg);
         } else if (msg.type === 'agent_config_validate') {
@@ -523,21 +541,8 @@ function clampCopies(raw) {
   return Math.min(500, n);
 }
 
-// 本机打印机自检（v1.29.2）：消息里明确指定了打印机时，必须在最近一次上报的系统队列名/显示名里
-// 找得到；找不到就拒绝打印，避免驱动/BarTender 回退到默认打印机打错纸。
-// 尚未枚举到任何打印机（清单为空）时不做拦截，交由系统驱动报错（服务端派发前已 fail-closed）。
-function checkLocalPrinter(printerId) {
-  const want = String(printerId || '').trim();
-  if (!want) return { ok: true };
-  const pool = [...lastPrinterIds, ...lastPrinterNames].filter(Boolean);
-  if (!pool.length) return { ok: true };
-  const needle = want.toLowerCase();
-  const idHit = lastPrinterIds.find(n => String(n).trim().toLowerCase() === needle);
-  const anyHit = idHit || lastPrinterNames.find(n => String(n).trim().toLowerCase() === needle);
-  if (anyHit) return { ok: true, id: idHit || want };
-  const avail = lastPrinterIds.join(' / ') || '（无）';
-  return { ok: false, error: `本机没有打印机「${want}」（系统队列：${avail}），已拒绝打印，避免落到默认打印机` };
-}
+// 本机打印机自检（v1.29.2 引入，v1.30.3 抽到 printer-check.js 并在空清单时 fail-closed，
+// 见该文件头注释）：checkLocalPrinter / setEnumeratedPrinters 由顶部 require 提供。
 
 // driver：把服务端渲染好的标签 HTML 载入隐藏打印窗口并驱动系统打印机。
 async function printDriver(msg) {
@@ -697,6 +702,8 @@ async function handlePrintJob(msg) {
     cancelledJobs.delete(jobId);
     log(`Print job ${jobId} skipped: cancelled before printing.`);
     await notifyUpdate(jobId, { status: 'cancelled' }, msg.attempt);
+    // v1.30.2（B1）：取消收尾同样登记去重短窗——同 attempt 的重复消息只短路回执，不再打印。
+    printDeduper.done(jobId, msg.attempt);
     jobInFlight = false;
     schedulePrintWorkerIdle();
     return;
@@ -714,6 +721,8 @@ async function handlePrintJob(msg) {
 
   log(`Print job ${jobId} ${result.success ? 'completed' : 'failed'}${result.error ? ': ' + result.error : ''}`);
   await notifyUpdate(jobId, result, msg.attempt);
+  // v1.30.2（B1）：打印收尾登记去重短窗（成功/失败都算「处理过」，重复消息只短路回执）。
+  printDeduper.done(jobId, msg.attempt);
   cancelledJobs.delete(jobId);
 
   // 清理驱动打印窗口内容，并重排空闲销毁定时器

@@ -109,10 +109,13 @@ test('打印设备：档案落库与品牌识别；贝迪/办公/未识别/无�
 });
 
 test('ZPL 直发闸门：未确认拒绝；确认后放行且下发真 ZPL；品牌被改成贝迪后再次拒绝', async () => {
-  const { app, H, iso, preset, sent, syncDiscoveredPrinters } = await setup();
+  const { app, H, iso, preset, sent, meta, syncDiscoveredPrinters } = await setup();
   syncDiscoveredPrinters('agent-1', [
     { id: 'Zebra ZT230', name: 'Zebra ZT230', description: 'ZDesigner ZT230-203dpi ZPL' },
   ], [{ id: 'Zebra ZT230', address: '192.168.1.50:9100' }]);
+  // v1.30.3（B4，拍板⑥）：agentPrinterList 只认实时上报（meta.printers ∪ meta.rawTargets），
+  // 不再并 print_printer 档案——派发类测试的假代理必须如实上报实时清单。
+  meta.printers = [{ id: 'Zebra ZT230', name: 'Zebra ZT230' }];
 
   const print = () => app.inject({
     method: 'POST', url: '/api/print', headers: H,
@@ -152,10 +155,12 @@ test('ZPL 直发闸门：未确认拒绝；确认后放行且下发真 ZPL；品
 });
 
 test('校准测试签：未确认拒绝；确认后可打印；代理回执 completed 后自动标记「已验证」', async () => {
-  const { app, H, syncDiscoveredPrinters, sent } = await setup();
+  const { app, H, meta, syncDiscoveredPrinters, sent } = await setup();
   syncDiscoveredPrinters('agent-1', [
     { id: 'Zebra ZT230', name: 'Zebra ZT230', description: 'ZDesigner ZT230-203dpi ZPL' },
   ], [{ id: 'Zebra ZT230', address: '192.168.1.50:9100' }]);
+  // v1.30.3（B4，拍板⑥）：校准测试签也走派发，假代理必须实时上报打印机。
+  meta.printers = [{ id: 'Zebra ZT230', name: 'Zebra ZT230' }];
 
   const testHit = () => app.inject({
     method: 'POST', url: '/api/print/devices/test', headers: H,
@@ -194,10 +199,12 @@ test('校准测试签：未确认拒绝；确认后可打印；代理回执 comp
 });
 
 test('TSPL 直发闸门：TSC 机器确认后放行，下发 msg.tspl；ZPL 机器不能确认成 TSPL', async () => {
-  const { app, H, iso, preset, sent, syncDiscoveredPrinters } = await setup();
+  const { app, H, iso, preset, sent, meta, syncDiscoveredPrinters } = await setup();
   syncDiscoveredPrinters('agent-1', [
     { id: 'TSC TE200', name: 'TSC TE200', description: 'TSC TE200 printer' },
   ], [{ id: 'TSC TE200', address: '192.168.1.60:9100' }]);
+  // v1.30.3（B4，拍板⑥）：TSPL 直发同样只认实时清单。
+  meta.printers = [{ id: 'TSC TE200', name: 'TSC TE200' }];
 
   const print = () => app.inject({
     method: 'POST', url: '/api/print', headers: H,

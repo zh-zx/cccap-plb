@@ -166,7 +166,7 @@ export default function BatchRecord() {
       const placed = r.tubesPlaced ?? 0;
       const unplaced = Array.isArray(r.unplaced) ? r.unplaced : [];
       const restoredHint = r.statusRestored ? `（${r.statusRestored} 株自动恢复在保）` : '';
-      const skippedHint = r.statusRestoreSkipped ? `（${r.statusRestoreSkipped} 株补录日期早于停保日期，只留历史、当前状态不变）` : '';
+      const skippedHint = r.statusRestoreSkipped ? `（其中 ${r.statusRestoreSkipped} 株补录日期早于已有记录，只留历史留痕——不占孔位、不推时钟、当前状态不变）` : '';
       if (unplaced.length > 0) {
         const unplacedIds = new Set(unplaced.map(u => u.id));
         const remaining = selectedRef.current.filter(x => unplacedIds.has(x.id));
@@ -187,7 +187,21 @@ export default function BatchRecord() {
       clearResults();
       void loadRecent();
     } catch (e: any) {
-      toast(e.message || '提交失败', 'danger');
+      // v1.30.2（P2-08）：满盒 409 现在是「部分成功」——历史补录项已在服务端正常留痕
+      // （processedIds），只有需要落槽的菌株被拒（unplaced）。把已处理项从列表移除、
+      // 未入库项保留，换个有空位的盒直接再提交即可；其余错误维持原样提示。
+      const body = e?.body as { processedIds?: string[]; unplaced?: Array<{ id: string }> } | undefined;
+      if (body && Array.isArray(body.processedIds) && body.processedIds.length) {
+        const doneIds = new Set<string>(body.processedIds);
+        const remaining = selectedRef.current.filter(x => !doneIds.has(x.id));
+        selectedRef.current = remaining;
+        setSelected(remaining);
+        const unplacedN = Array.isArray(body.unplaced) ? body.unplaced.length : 0;
+        const keptHint = unplacedN ? `，${unplacedN} 株未入库已保留在列表中` : '';
+        toast(`${e.message}${keptHint}`, 'warn');
+      } else {
+        toast(e.message || '提交失败', 'danger');
+      }
     } finally {
       setSubmitting(false);
     }

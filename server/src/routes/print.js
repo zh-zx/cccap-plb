@@ -1,4 +1,4 @@
-import { run, get, all } from '../db/connection.js';
+import { run, get, all, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { canEdit, requireRole, adminOnly } from '../middleware/permissions.js';
 import { getSetting } from '../db/settings.js';
@@ -125,6 +125,31 @@ export function syncDiscoveredPrinters(agentId, printers, rawTargets) {
   return n;
 }
 
+// v1.30.3（B4/P2-09）：代理实时上报的直发目标同步进档案表 raw_target。
+// register 路径由 syncDiscoveredPrinters 覆盖；这里补「网页配置中心改了 zplPrinters → 代理 ack」
+// 的路径——不同步的话，直发闸门（validateRawTransport 的 raw_target 检查）会拿旧地址/旧状态判断。
+// 只更新已建档且出现在实时目标里的行；不为未建档目标凭空建档（档案由 register 建），
+// 地址为空也如实写入空串（闸门按「未配置网络直发地址」拒绝，代理端同样发不出）。
+export function syncRawTargets(agentId, rawTargets) {
+  const aid = String(agentId || '').trim();
+  if (!aid) return 0;
+  const map = new Map();
+  for (const t of (Array.isArray(rawTargets) ? rawTargets : [])) {
+    if (t && typeof t === 'object' && t.id) map.set(String(t.id), String(t.address || ''));
+    else if (t) map.set(String(t), '');
+  }
+  if (!map.size) return 0;
+  let n = 0;
+  for (const [name, addr] of map) {
+    const row = get('SELECT raw_target FROM print_printer WHERE agent_id=? AND printer_name=?', [aid, name]);
+    if (!row) continue;
+    if (String(row.raw_target || '') === addr) continue;
+    run("UPDATE print_printer SET raw_target=?, updated_at=datetime('now') WHERE agent_id=? AND printer_name=?", [addr, aid, name]);
+    n++;
+  }
+  return n;
+}
+
 // 把该代理名下所有打印机的协议档案实时下发；代理侧只认当前下发的档案（未收到即拒发）。
 export function pushPrinterProfiles(fastify, agentId) {
   const meta = fastify?.printAgents?.get?.(agentId);
@@ -231,7 +256,11 @@ function handleConfigAck(fastify, meta, m) {
   // 能力字段随 ack 回来（代理按新配置重新计算），刷新内存 meta，避免再走一次 register 回环。
   if (Array.isArray(m.transports)) meta.transports = m.transports.slice(0, 10).map(String);
   if (Array.isArray(m.bartenderTemplates)) meta.bartenderTemplates = m.bartenderTemplates.slice(0, 50).map(String);
-  if (Array.isArray(m.rawTargets)) meta.rawTargets = m.rawTargets.slice(0, 50);
+  if (Array.isArray(m.rawTargets)) {
+    meta.rawTargets = m.rawTargets.slice(0, 50);
+    // v1.30.3（B4/P2-09）：直发目标变化同步进档案 raw_target（网页配置 → ack 路径）。
+    try { syncRawTargets(agentId, meta.rawTargets); } catch (e) { try { fastify?.log?.warn?.({ err: e }, '[print] 直发目标同步失败'); } catch {} }
+  }
   if (m.ok) {
     run("UPDATE print_agent_config SET applied_version=?, ack_at=datetime('now'), ack_error=NULL WHERE agent_id=?", [version, agentId]);
     meta.configState = {
@@ -402,9 +431,12 @@ function loadPrinterAliases() {
   } catch { return {}; }
 }
 
-// 目标代理「确实拥有」的打印机清单：实时注册清单（meta.printers）+ 落库档案并集。
-// 并集是为了兼容两类情况：一是代理刚连上、register 尚未处理的窗口；二是测试/旧代理未带 printers 字段。
-function agentPrinterList(agentId, meta) {
+// 目标代理「确实拥有」的打印机清单：只用实时上报源——meta.printers（系统队列枚举）
+// 与 meta.rawTargets（agent.json zplPrinters 直发目标，形状 {id, address}）。
+// v1.30.3（B4/P1-09A，拍板⑥）：不再并入 print_printer 落库档案。档案是历史快照，
+// 代理换机/重命名队列/驱动未就绪时档案会「幽灵放行」，任务发过去由驱动落到默认打印机。
+// 档案改在 resolveJobPrinter 未命中时用于给出「档案有但实时未就绪」的精确提示。
+function agentPrinterList(meta) {
   const list = [];
   const seen = new Set();
   const push = (id, name) => {
@@ -417,7 +449,9 @@ function agentPrinterList(agentId, meta) {
     list.push({ id: pid || pname, name: pname || pid });
   };
   for (const p of (Array.isArray(meta?.printers) ? meta.printers : [])) push(p?.id, p?.name);
-  for (const r of all('SELECT printer_name, display_name FROM print_printer WHERE agent_id=?', [agentId])) push(r.printer_name, r.display_name);
+  for (const t of (Array.isArray(meta?.rawTargets) ? meta.rawTargets : [])) {
+    if (t && typeof t === 'object') push(t?.id, t?.id); else push(t, t);
+  }
   return list;
 }
 
@@ -432,7 +466,7 @@ export function resolveJobPrinter(job, meta) {
   if (!want) return { ok: true, printerId: '' };
   const agentId = String(meta?.agentId || '');
   const isRaw = job?.transport === 'zpl' || job?.transport === 'tspl';
-  const list = agentPrinterList(agentId, meta);
+  const list = agentPrinterList(meta);
   if (!list.length) {
     return { ok: false, skipped: true, error: `打印代理「${meta?.name || agentId || '未知'}」尚未上报任何打印机，无法确认能打印「${want}」，已拒绝派发` };
   }
@@ -442,16 +476,29 @@ export function resolveJobPrinter(job, meta) {
     return list.find(p => p.id.toLowerCase() === n || p.name.toLowerCase() === n) || null;
   };
   let hit = null;
+  let mappedWant = want; // 别名映射后的实际目标名（未命中时用于档案比对）
   if (!isRaw) {
     const aliases = loadPrinterAliases();
     const perAgent = aliases[`${agentId}::${want}`];
-    if (perAgent !== undefined && perAgent !== null && String(perAgent).trim()) hit = match(perAgent);
+    if (perAgent !== undefined && perAgent !== null && String(perAgent).trim()) { hit = match(perAgent); mappedWant = String(perAgent).trim(); }
     if (!hit) hit = match(want); // 代理本来就有同名打印机时优先直配，避免全局别名误伤
-    if (!hit && aliases[want] !== undefined && aliases[want] !== null && String(aliases[want]).trim()) hit = match(aliases[want]);
+    if (!hit && aliases[want] !== undefined && aliases[want] !== null && String(aliases[want]).trim()) { hit = match(aliases[want]); mappedWant = String(aliases[want]).trim(); }
   } else {
     hit = match(want);
   }
   if (!hit) {
+    // v1.30.3（B4，拍板⑥）：档案里有、实时清单里没有 → 不是「没有这台打印机」，
+    // 而是「当前未就绪」——给出可重试的精确提示并拒绝派发（fail-closed，不落默认打印机）。
+    const cand = new Set([want.trim().toLowerCase()]);
+    const mw = mappedWant.trim().toLowerCase();
+    if (mw) cand.add(mw);
+    const archived = [...cand].find(n => get('SELECT 1 AS x FROM print_printer WHERE agent_id=? AND (LOWER(printer_name)=? OR LOWER(display_name)=?)', [agentId, n, n]));
+    if (archived) {
+      return {
+        ok: false, skipped: true, not_ready: true,
+        error: `打印机「${want}」在该打印代理的设备档案中，但代理「${meta?.name || agentId || '未知'}」当前实时清单未上报它（可能刚连接、驱动未就绪或设备配置已变更），已拒绝派发；请稍后重试，或到「打印设备」重新确认该设备`,
+      };
+    }
     const avail = list.map(p => p.id || p.name).filter(Boolean).slice(0, 8).join(' / ');
     return {
       ok: false, skipped: true,
@@ -472,10 +519,15 @@ export function dispatchJobToAgent(job, meta) {
   if (!job || !meta || !isOpen(meta.socket)) return { ok: false, error: '打印代理不在线' };
   const cap = resolveJobPrinter(job, meta);
   if (!cap.ok) return cap;
-  const claim = run(
-    "UPDATE print_job SET status='queued', dispatched=1, agent_id=?, dispatched_at=datetime('now'), completed_at=NULL, error=NULL, dispatch_attempt=COALESCE(dispatch_attempt,0)+1 WHERE id=? AND status='pending' AND dispatched=0",
-    [meta.agentId, job.id],
-  );
+  // v1.30.3（B3，拍板⑤）新旧代理混用兼容：
+  // 新代理（configApi>=2）照旧每次派发自增 attempt，回执必须原样带回对照；
+  // 旧代理（configApi<2 / 未上报能力）不认识 attempt 字段——派发保持编号不变，
+  // 其「无 attempt 回执」才对应得上当前编号（见 /api/print/update），不会撞回执闸门卡死在 queued。
+  // 发送失败回滚按 dispatch_attempt 匹配：旧代理编号未变，回滚条件依旧成立。
+  const bumpAttempt = Number(meta.configApi || 1) >= 2;
+  const claim = bumpAttempt
+    ? run("UPDATE print_job SET status='queued', dispatched=1, agent_id=?, dispatched_at=datetime('now'), completed_at=NULL, error=NULL, dispatch_attempt=COALESCE(dispatch_attempt,0)+1 WHERE id=? AND status='pending' AND dispatched=0", [meta.agentId, job.id])
+    : run("UPDATE print_job SET status='queued', dispatched=1, agent_id=?, dispatched_at=datetime('now'), completed_at=NULL, error=NULL WHERE id=? AND status='pending' AND dispatched=0", [meta.agentId, job.id]);
   if (!claim.changes) return { ok: false, error: '任务已被其他代理接管或已不在待派发状态' };
   const fresh = get('SELECT * FROM print_job WHERE id=?', [job.id]);
   try {
@@ -757,8 +809,23 @@ export default async function printRoutes(fastify) {
     }
 
     // 回到待派发：归属按本次目标写定（发送失败回滚时也保持该归属），再由 dispatch 原子抢占并递增 attempt。
+    // v1.30.4（C1）：状态改写与 REPRINT 审计放进同一事务——审计写失败整笔回滚，任务保持原状并返回 500，
+    // 不再出现「任务已被改回 pending 却没有任何审计留痕」。
+    // WS 派发绝不进事务：socket 发送是不可回滚的副作用，事务回滚会造成「消息已发出但库里任务未变」
+    // 的双打风险（同一碳带任务连打两遍），所以派发一律放在事务提交之后。
     const nextOwner = requestedAgentId || job.agent_id || null;
-    run("UPDATE print_job SET status='pending', dispatched=0, dispatched_at=NULL, completed_at=NULL, error=NULL, agent_id=? WHERE id=? AND status=?", [nextOwner, job.id, job.status]);
+    tx((h) => {
+      h.run("UPDATE print_job SET status='pending', dispatched=0, dispatched_at=NULL, completed_at=NULL, error=NULL, agent_id=? WHERE id=? AND status=?", [nextOwner, job.id, job.status]);
+      // 审计取事务内改写后的真实行（与 v1.29.2「响应与审计一律取提交后的真实行」口径一致）。
+      const rowAfter = h.get('SELECT status, agent_id, dispatched, dispatch_attempt FROM print_job WHERE id=?', [job.id]);
+      writeAudit({
+        table: 'print_job', recordId: job.id, action: 'REPRINT', req, handle: h,
+        before: { status: job.status, agent_id: job.agent_id || null, dispatched: Number(job.dispatched) || 0, dispatch_attempt: Number(job.dispatch_attempt) || 0, dispatched_at: job.dispatched_at || null },
+        after: { delivered: false, status: rowAfter.status, agentId: rowAfter.agent_id, attempt: rowAfter.dispatch_attempt, reassigned: false, needsReassign,
+          ...(requestedAgentId ? { requested_agent_id: requestedAgentId } : {}),
+          unconfirmed_dispatch: outstanding, previous_dispatched_at: job.dispatched_at || null },
+      });
+    });
     let delivered = false;
     if (agent) {
       const fresh = get('SELECT * FROM print_job WHERE id=?', [job.id]);
@@ -769,12 +836,19 @@ export default async function printRoutes(fastify) {
     const after = get('SELECT status, agent_id, dispatched, dispatch_attempt FROM print_job WHERE id=?', [job.id]);
     const reassigned = delivered && !!job.agent_id && after.agent_id !== job.agent_id;
     if (delivered) message = reassigned ? '已改派并发送到指定打印代理' : '已重新派发至打印代理';
-    writeAudit({
-      table: 'print_job', recordId: job.id, action: 'REPRINT', req,
-      before: { status: job.status, agent_id: job.agent_id || null, dispatched: Number(job.dispatched) || 0 },
-      after: { delivered, status: after.status, agentId: after.agent_id, attempt: after.dispatch_attempt, reassigned, needsReassign },
-    });
-    return { success: true, delivered, status: after.status, agentId: after.agent_id, attempt: after.dispatch_attempt, needs_reassign: needsReassign, reassigned, message };
+    // v1.30.4（C1）：派发结果单独补一条审计（此时业务事务已提交，写失败走旁路审计失败文件，不回滚业务）。
+    // 只有真正尝试过派发才写；needsReassign / 离线留队路径没有派发，也就没有这条。
+    if (agent) {
+      writeAudit({
+        table: 'print_job', recordId: job.id, action: 'REPRINT_DISPATCH', req,
+        after: { delivered, status: after.status, agentId: after.agent_id, attempt: after.dispatch_attempt, reassigned, ...(message && !delivered ? { dispatchError: message } : {}) },
+      });
+    }
+    return { success: true, delivered, status: after.status, agentId: after.agent_id, attempt: after.dispatch_attempt, needs_reassign: needsReassign, reassigned, message,
+      // v1.30.3（B2，拍板⑧）：needs_reassign 时把「上次派发未收到回执（出纸状态未知）」如实带回
+      // （outstanding 在本请求改状态前已读取），前端改派弹窗据此展示并强制确认「上次派发没出纸」。
+      unconfirmed_dispatch: outstanding,
+      dispatched_at: job.dispatched_at || null };
   });
 
   // 人工确认已出纸：代理断线未回执但现场确认纸件已出，人工收口为 completed
@@ -805,8 +879,10 @@ export default async function printRoutes(fastify) {
     if (job.status !== 'queued' || Number(job.dispatched) !== 1) {
       return reply.status(409).send({ error: '任务当前未处于已派发状态，拒绝回执（可能已回退待补发）' });
     }
-    // 回执必须对应最近一次派发：新代理回传 attempt；老代理不带 attempt 时仅在首次派发（attempt<=1）兼容放行，
-    // 任务已经多次派发时必须带 attempt，否则拒绝（提示升级打印代理）。
+    // 回执必须对应最近一次派发：新代理回传 attempt；无 attempt 的回执按「发送代理」能力分派
+    // （v1.30.3 B3，拍板⑤）：新代理（configApi>=2）缺失 attempt 即拒绝——无法确认对应哪次派发；
+    // 旧代理（含离线/未知代理的迟到回执）放行结单——B3 已不再给旧代理递增编号，其回执天然
+    // 对应最近一次派发。全部代理升级到当前版本后，该分支自然失效。
     const jobAttempt = Number(job.dispatch_attempt) || 0;
     const hasAttempt = attempt !== undefined && attempt !== null && String(attempt).trim() !== '';
     if (hasAttempt) {
@@ -814,7 +890,10 @@ export default async function printRoutes(fastify) {
         return reply.status(409).send({ error: `回执派发编号不匹配（回执 ${attempt}，当前 ${jobAttempt}），已忽略过期回执` });
       }
     } else if (jobAttempt > 1) {
-      return reply.status(409).send({ error: '任务已多次派发，回执缺少派发编号；请升级打印代理到当前版本后重试' });
+      const sender = agentId ? fastify.printAgents.get(String(agentId)) : null;
+      if (sender && Number(sender.configApi || 1) >= 2) {
+        return reply.status(409).send({ error: '回执缺少派发编号，无法确认对应最近一次派发；请升级打印代理到当前版本后重试' });
+      }
     }
     if (status === 'completed') {
       run("UPDATE print_job SET status='completed',error=NULL,completed_at=datetime('now') WHERE id=?", [jobId]);

@@ -108,6 +108,25 @@ export function mayApplyDiscardStatus(isolateId, eventDateISO) {
   return !base || date >= base;
 }
 
+// v1.30.2 补录守卫（P1-04B）：当前「在保」的菌株补录更早的普通作业（转板/活化/转管）时，
+// 若业务日期早于该菌株当前状态生效口径（status_date 与最晚已生效事件取较大值）的基准日期，
+// 这笔作业只是历史留痕——不得落「在存」冻存管占用孔位、不得推时钟、不得关闭待办/提醒。
+// 同日多笔作业是正常业务，用 >= 判定（非严格晚于）；非法业务日期一律 fail-closed（视为历史）。
+// 拍板口径（2026-12-09）：activation_date 优先于 return_date（eventBusinessDate）；
+// 完全无日期的历史事件不参与基准（latestAppliedEventDate 跳过空日期）——均保持现状。
+// 例外（v1.30.2 回归 v1-20-14）：新建菌株没填活化日期时 status_date 是「建卡当天」的录入
+// 痕迹而非生物事件日期，不得用它否决更早的历史补录（否则活化后未转管窗口永远不可见）。
+// 此时基准只看已生效事件；菌株完全无已生效事件时允许补录生效。
+export function mayApplyNormalOperation(isolateId, eventDateISO) {
+  const date = normalizeDateValue(eventDateISO);
+  if (!date) return false;
+  const iso = get('SELECT last_activation_date FROM isolate WHERE id=?', [isolateId]);
+  const base = normalizeDateValue(iso?.last_activation_date)
+    ? effectiveStatusDate(isolateId, null)
+    : latestAppliedEventDate(isolateId, null);
+  return !base || date >= base;
+}
+
 // 写「当前状态」时同步记录生效业务日期（v1.29.2）。columns 用 tx 句柄的 run。
 export function setIsolateStatus(dbRun, isolateId, status, effectiveDateISO) {
   dbRun('UPDATE isolate SET status=?, status_date=? WHERE id=?',

@@ -479,7 +479,8 @@ test('P1-08 补打锁定原打印代理：原代理离线绝不自动改派，�
   assert.equal(sent[0].msg.type, 'print');
   assert.equal(sent[0].msg.jobId, 'job-lock-1');
   assert.equal(get('SELECT agent_id FROM print_job WHERE id=?', ['job-lock-1']).agent_id, 'agent-B');
-  const aud = get("SELECT after_json FROM audit_log WHERE table_name='print_job' AND record_id='job-lock-1' AND action='REPRINT' ORDER BY rowid DESC LIMIT 1");
+  // v1.30.4（C1）：REPRINT 审计随状态重置同事务落库（此时还没派发），改派结果记录在派发后的 REPRINT_DISPATCH
+  const aud = get("SELECT after_json FROM audit_log WHERE table_name='print_job' AND record_id='job-lock-1' AND action='REPRINT_DISPATCH' ORDER BY rowid DESC LIMIT 1");
   assert.equal(JSON.parse(aud.after_json).reassigned, true);
 
   // 明确指定离线代理 → 409，且任务状态与归属原样不动

@@ -5,7 +5,7 @@ import { canOperate } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { clampLimit } from '../lib/pagination.js';
 import { sortSlots } from '../services/fta-dna.js';
-import { computeIsolateDue, mayRestoreIsolateStatus, mayApplyDiscardStatus, setIsolateStatus } from '../services/isolate.js';
+import { computeIsolateDue, mayRestoreIsolateStatus, mayApplyDiscardStatus, mayApplyNormalOperation, setIsolateStatus } from '../services/isolate.js';
 import { normalizeDateValue } from '../lib/date-normalize.js';
 import { ACTIVE_ISOLATE_SQL, buildTubeLocationLookup, collectTodos, localTodayISO } from '../services/todos.js';
 
@@ -56,31 +56,45 @@ export default async function workRecordsRoutes(fastify) {
     const discardStatus = DISCARD_STATUSES.has(d.discard_status) ? d.discard_status : '污染停保';
     const operator = req.user.display_name || req.user.username;
 
-    // v1.29.2 补录守卫：先判定「本次作业是否只算历史」（applied=0），再落任何库存/状态/时钟。
-    // - 停保：业务日期早于当前状态生效日期（及之后已有最晚作业）→ 只留历史，不改状态、不移出管；
-    // - 其他作业：若菌株当前为停保/长势不良，恢复守卫判定为「补录太早」→ 只留历史，
-    //   不写「在存」管（不占孔）、不推时钟、不恢复状态。
-    const historyOnly = new Set();
-    for (const id of ids) {
-      const curStatus = String(isoById.get(id)?.status || '在保');
-      if (opType === 'discard') {
-        if (!mayApplyDiscardStatus(id, opDate)) historyOnly.add(id);
-      } else if (STOPPED_STATUSES.has(curStatus) || (curStatus === '长势不良' && opType === 'tube')) {
-        if (!mayRestoreIsolateStatus(id, opDate)) historyOnly.add(id);
-      }
-    }
-
     const wrId = uuid();
     let tubesPlaced = 0;
     let tubesReleased = 0;
     let statusRestored = 0;
     let statusRestoreSkipped = 0;
     let discardSkipped = 0;
+    let historyOnlyCount = 0;
     const placed = [];
     const unplaced = [];
     let boxFull = false;
+    let validationError = null;
 
-    tx(({ run: tRun, all: tAll }) => {
+    // v1.30.2（事务化）：补录守卫的「读-判-写」整体放在同一事务里——事务内重读菌株状态，
+    // 判定与库存写入对同一份最新数据生效，消除并发下的 TOCTOU 窗口。
+    // v1.29.2 补录守卫：先判定「本次作业是否只算历史」（applied=0），再落任何库存/状态/时钟。
+    // - 停保：业务日期早于当前状态生效日期（及之后已有最晚作业）→ 只留历史，不改状态、不移出管；
+    // - 停保/长势不良菌株的其他作业：恢复守卫判定为「补录太早」→ 只留历史（严格晚于才恢复）；
+    // - v1.30.2（P1-04B）在保菌株：补录业务日期早于最新已生效事件 → 只留历史，
+    //   不写「在存」管（不占孔）、不推时钟、不关待办；同日多笔作业正常生效（>=）。
+    tx(({ run: tRun, get: tGet, all: tAll }) => {
+      const isoTx = new Map();
+      for (const id of ids) {
+        const row = tGet('SELECT id, isolate_no, status, last_activation_date FROM isolate WHERE id=?', [id]);
+        if (!row) { validationError = `菌株不存在：${id}`; return; }
+        isoTx.set(id, row);
+      }
+      const historyOnly = new Set();
+      for (const id of ids) {
+        const curStatus = String(isoTx.get(id)?.status || '在保');
+        if (opType === 'discard') {
+          if (!mayApplyDiscardStatus(id, opDate)) historyOnly.add(id);
+        } else if (STOPPED_STATUSES.has(curStatus) || (curStatus === '长势不良' && opType === 'tube')) {
+          if (!mayRestoreIsolateStatus(id, opDate)) historyOnly.add(id);
+        } else if (!mayApplyNormalOperation(id, opDate)) {
+          historyOnly.add(id);
+        }
+      }
+      historyOnlyCount = historyOnly.size;
+
       // 转管且指定盒：在事务内按 A1, A2, ..., A10 自然序取空闲孔位，避免并发抢孔。
       // v1.29.2：历史补录（applied=0）不占孔——只有真正生效的转管才分配孔位。
       let freeSlots = [];
@@ -94,32 +108,38 @@ export default async function workRecordsRoutes(fastify) {
         ));
         const needSlot = ids.filter((id) => !historyOnly.has(id));
         if (freeSlots.length === 0 && needSlot.length > 0) {
-          // 整盒已满：不写任何记录、不推进日期、不误改状态
+          // v1.30.2（P2-08）：整盒已满时，纯历史补录项照常留痕（不占孔），
+          // 只把需要落槽的菌株列入未入库，不再整批连带拒收历史项。
           boxFull = true;
-          for (const id of ids) unplaced.push({ id, isolate_no: isoById.get(id)?.isolate_no || id });
-          return;
-        }
-        // 允许部分放入：只为实际落槽的菌株分配孔位；历史补录照记事件但不占孔；
-        // 未放下的原样保留待换盒续提交。
-        let slotCursor = 0;
-        for (const id of ids) {
-          if (historyOnly.has(id)) { activeIds.push(id); continue; }
-          if (slotCursor < freeSlots.length) {
-            activeIds.push(id);
-            slotById.set(id, freeSlots[slotCursor++]);
-          } else {
-            unplaced.push({ id, isolate_no: isoById.get(id)?.isolate_no || id });
+          for (const id of ids) {
+            if (historyOnly.has(id)) { activeIds.push(id); continue; }
+            unplaced.push({ id, isolate_no: isoTx.get(id)?.isolate_no || id });
+          }
+        } else {
+          // 允许部分放入：只为实际落槽的菌株分配孔位；历史补录照记事件但不占孔；
+          // 未放下的原样保留待换盒续提交。
+          let slotCursor = 0;
+          for (const id of ids) {
+            if (historyOnly.has(id)) { activeIds.push(id); continue; }
+            if (slotCursor < freeSlots.length) {
+              activeIds.push(id);
+              slotById.set(id, freeSlots[slotCursor++]);
+            } else {
+              unplaced.push({ id, isolate_no: isoTx.get(id)?.isolate_no || id });
+            }
           }
         }
       } else {
         activeIds.push(...ids);
       }
 
-      tRun('INSERT INTO work_record (id,user_id,operator,op_date,op_type,count,isolate_ids_json,note) VALUES (?,?,?,?,?,?,?,?)',
-        [wrId, req.user.id, operator, opDate, opType, activeIds.length, JSON.stringify(activeIds), d.note || null]);
+      if (activeIds.length) {
+        tRun('INSERT INTO work_record (id,user_id,operator,op_date,op_type,count,isolate_ids_json,note) VALUES (?,?,?,?,?,?,?,?)',
+          [wrId, req.user.id, operator, opDate, opType, activeIds.length, JSON.stringify(activeIds), d.note || null]);
+      }
 
       for (const id of activeIds) {
-        const iso = isoById.get(id);
+        const iso = isoTx.get(id);
         const curStatus = String(iso?.status || '在保');
         const isHistory = historyOnly.has(id);
         const applied = isHistory ? 0 : 1;
@@ -167,25 +187,37 @@ export default async function workRecordsRoutes(fastify) {
       }
     });
 
+    // 事务内重读发现菌株不存在（TOCTOU 兜底）：整批 400，未写任何记录。
+    if (validationError) return reply.status(400).send({ error: validationError });
+
     if (boxFull) {
+      const processedIds = ids.filter((id) => !unplaced.some((u) => u.id === id));
+      // v1.30.2（P2-08）：满盒不再「零写入」——历史补录项已在事务内留痕（不占孔），
+      // 只有需要落槽的菌株被拒。审计照写（partial: true），响应带 processedIds 供前端移除已处理项。
+      writeAudit({ table: 'work_record', recordId: wrId, action: 'CREATE', req,
+        after: { op_type: opType, op_date: opDate, count: historyOnlyCount, requested: ids.length, partial: true, boxFull: true, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount, unplacedCount: unplaced.length } });
       return reply.status(409).send({
-        error: '该冻存盒已满（剩余 0 个空孔），未写入任何记录，请更换有空位的冻存盒后重试',
-        count: 0,
+        error: `该冻存盒已满（剩余 0 个空孔）：${unplaced.length} 株未能入库，请更换有空位的冻存盒后重试` +
+          (historyOnlyCount > 0 ? `；另有 ${historyOnlyCount} 条历史补录已正常留痕（不占孔位）` : ''),
+        count: historyOnlyCount,
         requested: ids.length,
-        tubesPlaced: 0,
-        tubesReleased: 0,
-        statusRestored: 0,
-        statusRestoreSkipped: 0,
-        discardSkipped: 0,
-        placed: [],
+        tubesPlaced,
+        tubesReleased,
+        statusRestored,
+        statusRestoreSkipped,
+        discardSkipped,
+        historyOnlyCount,
+        placed,
         unplaced,
+        processedIds,
       });
     }
 
     const processedCount = ids.length - unplaced.length;
+    const processedIds = ids.filter((id) => !unplaced.some((u) => u.id === id));
     writeAudit({ table: 'work_record', recordId: wrId, action: 'CREATE', req,
-      after: { op_type: opType, op_date: opDate, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount: historyOnly.size, unplacedCount: unplaced.length } });
-    return { id: wrId, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount: historyOnly.size, placed, unplaced };
+      after: { op_type: opType, op_date: opDate, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount, unplacedCount: unplaced.length } });
+    return { id: wrId, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount, placed, unplaced, processedIds };
   });
 
   fastify.get('/api/work-records', { preHandler: [authMiddleware] }, async (req) => {
