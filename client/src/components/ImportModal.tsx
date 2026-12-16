@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download } from 'lucide-react';
+import { AlertTriangle, Download } from 'lucide-react';
 import { api, downloadFile } from '../api';
 import { Modal, toast } from './ui';
 
@@ -40,11 +40,19 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
     try {
       const r = await api('/api/excel/import', { method: 'POST', body: JSON.stringify({ target, rows, mapping: {} }) });
       setRes(r);
-      toast(`导入完成：新增/更新 ${r.updated}，跳过 ${r.skipped}，错误 ${r.errors?.length || 0}`, 'ok');
+      const extra = r.warnings?.length ? `，${r.warnings.length} 条警告` : '';
+      toast(`导入完成：新增/更新 ${r.updated}，跳过 ${r.skipped}，错误 ${r.errors?.length || 0}${extra}`, r.warnings?.length ? 'warn' : 'ok');
       onDone?.();
     } catch (e: any) { setRes({ error: e.message }); }
     finally { setBusy(false); }
   }
+
+  // 导入前预检（仅样品）：纬度列出现 >90 的数 → 纬度最大只能是 90，多半是把经度填进了纬度列（两列填反）。
+  // 服务端也会拒收并警告，这里提前在预览阶段提醒，避免白导一遍再改表。
+  const preLatOver90 = target !== 'fta_sample' ? 0 : rows.reduce((n, r: any) => {
+    const s = String(r['纬度'] ?? '').replace(/\s+/g, '');
+    return n + (s !== '' && !Number.isNaN(Number(s)) && Math.abs(Number(s)) > 90 ? 1 : 0);
+  }, 0);
 
   async function downloadTemplate() {
     try { await downloadFile(`/api/excel/template/${target}`); toast('已下载导入模板', 'ok'); }
@@ -78,6 +86,12 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
           </div>
         </div>
       )}
+      {rows.length > 0 && preLatOver90 > 0 && (
+        <div className="banner-warn" role="alert" style={{ marginBottom: 'var(--sp-4)' }}>
+          <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+          <span>预检发现「纬度」列有 {preLatOver90} 行的值超过 90（纬度最大只能是 90）——很可能是把经度填进了纬度列，即「经度 / 纬度」两列填反。现在导入这些经纬度会被忽略不入库；建议先核对原表列顺序，改正后再导入。</span>
+        </div>
+      )}
       {res && (
         <div className="card card-pad">
           <div className="label" style={{ marginBottom: 12 }}>③ 导入结果</div>
@@ -86,6 +100,36 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
               <span>新增/更新 <b>{res.updated}</b></span>
               <span>跳过 <b>{res.skipped}</b></span>
               <span>错误 <b>{res.errors?.length ?? 0}</b></span>
+            </div>
+          )}
+          {res.warnings?.length > 0 && (
+            <div style={{ marginTop: 12, display: 'grid', gap: 8 }}>
+              {res.warnings.map((w: string, i: number) => (
+                <div key={i} className="banner-warn" role="alert">
+                  <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>{w}</span>
+                </div>
+              ))}
+            </div>
+          )}
+          {res.gpsRejected?.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <div className="label" style={{ marginBottom: 6 }}>
+                被忽略的经纬度（{res.gpsRejected.length} 条{res.gpsRejected.length >= 50 ? '，最多列 50 条' : ''}）
+              </div>
+              <div className="card table-scroll" style={{ overflow: 'auto', maxHeight: 240 }}>
+                <table className="table">
+                  <thead><tr><th style={{ width: 90 }}>Excel 行号</th><th style={{ width: 150 }}>样品编号</th><th style={{ width: 170 }}>列 / 原值</th><th>原因</th></tr></thead>
+                  <tbody>{res.gpsRejected.map((g: any, i: number) => (
+                    <tr key={i} className="row-alert-warn">
+                      <td className="num">{g.rowNo ? `第 ${g.rowNo} 行` : '—'}</td>
+                      <td className="mono">{g.sampleNo || '—'}</td>
+                      <td className="mono">{g.label} = {g.value}</td>
+                      <td>{g.message}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
             </div>
           )}
           {res.errors?.length > 0 && (

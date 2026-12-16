@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Grid3x3, Boxes } from 'lucide-react';
 import { api } from '../../api';
 import { Drawer, EmptyState, SkeletonLines, StatusPill, toast } from '../../components/ui';
+import { fmtCollectDate } from '../../time';
 
 // F5 DNA 96 孔盒：选盒 → 96 孔网格热力图（绿=已放 FTA DNA、琥珀=被冻存管占用、格纹=空孔）。
 // 点有 DNA 的孔看样品：样品号、寄主、结果状态，可跳样品列表。数据来自 /api/fta/dna-boxes(:nodeId)。
@@ -162,7 +163,7 @@ export default function DnaBoxes() {
               <div><div className="label">所在盒</div><div>{grid?.box.title || '—'} / {openSample.well}</div></div>
               <div><div className="label">寄主 / 品种</div><div>{detail ? `${detail.host || '—'} / ${detail.variety || '—'}` : '…'}</div></div>
               <div><div className="label">采样人</div><div>{detail?.sampler || '—'}</div></div>
-              <div><div className="label">采集日期</div><div className="num">{detail ? [detail.collect_year, detail.collect_month, detail.collect_day].filter(Boolean).join('-') || '—' : '…'}</div></div>
+              <div><div className="label">采集日期</div><div className="num">{detail ? fmtCollectDate(detail) || '—' : '…'}</div></div>
             </div>
             <div className="muted" style={{ fontSize: 'var(--fs-xs)', lineHeight: 1.5 }}>
               要把这个样品从孔里挪走：到「样品」页打开该样品详情，把「DNA 保存位置」改成其他孔位或清除。

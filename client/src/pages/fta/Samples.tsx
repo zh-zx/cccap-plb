@@ -4,6 +4,7 @@ import { api, qs, downloadFile } from '../../api';
 import { StatusPill, STAGE_TONE, RESULT_TONE, Drawer, Modal, EmptyState, Pagination, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan } from '../../components/Scan';
 import ImportModal from '../../components/ImportModal';
+import { fmtCollectDate, fmtCollectYear } from '../../time';
 
 // 懒加载：echarts 只在地图视图按需加载（与 App 路由懒加载拆分策略一致）
 const MapView = lazy(() => import('../analytics/MapView'));
@@ -566,7 +567,7 @@ export default function Samples() {
                   <td>{s.host || '—'}</td>
                   <td>{s.variety || '—'}</td>
                   <td>{s.sampler || '—'}</td>
-                  <td className="num">{[s.collect_year, s.collect_month, s.collect_day].filter(Boolean).join('-') || '—'}</td>
+                  <td className="num">{fmtCollectDate(s) || '—'}</td>
                   <td><StageProgress s={s} /></td>
                   <td><Genes j={s.genotype_json} /></td>
                   <td><StatusPill status={s.result_status} /></td>
@@ -595,7 +596,7 @@ export default function Samples() {
                 <div><span className="muted">地区</span> <span className="mono">{s.country || '—'}</span></div>
                 <div><span className="muted">寄主·品种</span> {s.host || '—'} · {s.variety || '—'}</div>
                 <div><span className="muted">采样人</span> {s.sampler || '—'}</div>
-                <div><span className="muted">采集年份</span> <span className="num">{s.collect_year || '—'}</span></div>
+                <div><span className="muted">采集年份</span> <span className="num">{fmtCollectYear(s) || '—'}</span></div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 <span className="label">基因型</span>
@@ -630,7 +631,7 @@ export default function Samples() {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '10px 18px', marginTop: 'var(--sp-3)' }}>
                 {([
                   ['寄主', sel.host], ['品种', sel.variety], ['采样人', sel.sampler],
-                  ['采集日期', [sel.collect_year, sel.collect_month, sel.collect_day].filter(Boolean).join('-')],
+                  ['采集日期', fmtCollectDate(sel)],
                   ['省份', sel.province], ['邻近城镇', sel.nearby_town],
                   ['经纬度（GPS）', sel.latitude != null || sel.longitude != null ? `${sel.latitude ?? '—'}, ${sel.longitude ?? '—'}` : ''],
                   ['旧卡片编号', sel.old_card_no],

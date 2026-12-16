@@ -16,6 +16,69 @@
 
 ---
 
+## [1.30.6] - 2026-12-16
+### 新增 Added — 底图 / 小二维码扫码 / 冻存盒新建与扫码
+- **在线底图新增 Esri 街道与影像**：`client/src/map/basemaps.ts` 增加 `esri`（World_Street_Map）与 `esri_sat`（World_Imagery）两个免 Key 的 XYZ 底图；`server/src/routes/mapcfg.js` 的 `PROVIDERS` 白名单同步放行（否则保存 400）。设置页「地图底图」加「国内网络怎么选」白话提示（国内 WiFi 选高德 / 天地图；国外或需要卫星影像选 Esri 等）。OSM 在大陆 WiFi 不可用属网络可达性问题，不是程序缺陷。
+- **生产库底图已切到高德**（2026-12-16，写前 `VACUUM INTO` 备份 `C:/tmp/plb-map-backup-2026-12-16.db`）：`app_setting.map.provider` `osm → gaode`，写 `audit_log`（id 2197，table `app_setting`，record `map.provider`，before/after）；`map.api_key` 等其余键保持原样。
+- **摄像头扫码管线重做（`client/src/components/Scan.tsx`）**，针对 2ml 冻存管 0.5×0.5cm～1×1cm 小二维码：
+  - 解码改用 **ZXing（html5-qrcode 内置 `third_party/zxing-js.umd.js`）** 为主力：若浏览器有原生 `BarcodeDetector` 则先走原生、失败回退 ZXing；无原生则直接 ZXing（`MultiFormatReader` + `TRY_HARDER` + QR/Code128/Code39/Code93/ITF/DataMatrix/EAN-13，`HTMLCanvasElementLuminanceSource` + `HybridBinarizer`）。
+  - 请求 1920×1080 摄像头流；支持时自动开连续对焦（`focusMode:'continuous'`）、手电（`torch`）开关、数码变焦滑杆/± 按钮（`zoom`）；实时循环交替解全帧与中心 65% 裁切（ZXing 优先用中心裁切）。
+  - **「拍照识别（高清兜底）」**：用相机拍一张照片（`<input capture="environment">`），整图（长边 3000/2048）→ 中心 60% 裁切 → 四象限裁切逐级解码，适合极小二维码近距离对焦拍照。
+  - 命中 1.8s 去重、震动反馈、底部「已读到：…」回显；摄像头不可用时给白话原因（未授权/无设备/被占用等）并提示扫码枪；弹窗保持 `noInput` 兼容（盒选择场景只扫码不收手输）。新增类型声明 `client/src/types/html5-qrcode-zxing.d.ts`。
+- **转冻存管页「放入冻存盒」全面增强（`BatchRecord.tsx`）**：
+  - 选择器旁新增「扫码选盒」（摄像头 / 扫码枪扫盒编码或盒名直接选中）、「新建冻存盒」弹窗（所属设备/层 · 侧、盒名、盒编码、行数/列数默认 9×9，创建后自动刷新列表并自动选中新盒）；筛选框（盒名/编码/设备/层）+「刷新盒子列表」；已选胶囊显示路径·编码·余孔数。
+  - 在菌株扫码窗中扫到不是菌株号的码时，若匹配冻存盒，自动当作「选中该盒」并在回显里标明；找不到菌株仍报错。
+- **储存位置页（`Locations.tsx`）**：
+  - 顶栏所有角色可见「扫码找盒」：输入/扫码枪/摄像头扫盒编码、条码或盒名，唯一命中自动逐级进入并定位到该盒；多条命中提示扫更完整编码。
+  - 「新建冻存盒」弹窗：单个或**批量**（前缀 + 起始序号 + 数量 + 位数，实时预览 `st001、st002…`），选所属设备/层·侧 + 行/列，创建后跳到目标设备并 toast 生成孔位数；operator 在菌域的根页/设备下直接可建（后端权限见下）。
+  - 修复添加位置失败时静默无提示（`load()` 加 try/catch + toast，提交按钮 busy 态）；空态按「根/设备内 × admin·editor / operator / viewer」给不同白话引导；盒无编码时提示补编码并打印盒标签（不改旧盒数据）。
+- **3D 存储视图（`StorageOverview.tsx`）**：页头新增「扫码找盒」，命中后自动刷新树并展开到该盒；盒卡片显示编码（与盒名不同时）；空态引导到储存位置建盒或本页扫码。
+- **后端（operator 可新建冻存盒）**：
+  - `server/src/middleware/permissions.js` 新增 `canCreateBox`：admin/editor 放行；operator 仅允许 `kind:'box'`、仅菌域（`isolate`，缺省同）、必须挂在设备或层/侧下、仅允许字段 `kind/name/code/parent_id/meta/domain`，其余一律 403。
+  - `POST /api/locations`（`server/src/routes/locations.js`）：冻存盒编码同域唯一（不区分大小写，重复返回 400 并指明占用盒名）；盒名留空自动取盒编码；`meta.rows/cols` 须为整数（行 1–26、列 1–60）否则 400；合法时自动生成 `A1…` 孔位；operator 新建写 `storage_node CREATE` 审计（含编码/行列/生成孔位数）。
+  - `server/src/routes/mapcfg.js` `PROVIDERS` 增加 `esri` / `esri_sat`。
+
+### 测试
+- 新增 `server/test/v1-30-6.test.js` 两例：esri/esri_sat 保存回读 + 非法服务商 400；operator 建盒成功（生成 81 孔、继承 domain、审计一条含全字段）及设备/层/slot/fta 域/缺 parent/不存在 parent/父为盒/夹带字段/非法行列/重复编码（大小写）/viewer 全部被拒，editor 建 FTA 盒无 CREATE 审计，`GET /api/storage/boxes` 含新盒字段与路径。
+- 全量 `cd server && npm test` → **306/306 全绿**（304 基线 + 2 例）。
+
+### 验证
+- `cd client && npx tsc --noEmit && npm run build` → 通过；根目录 `npm run verify` → ✅ 全部硬门禁验证通过（static + server tests + client tsc + client build）。
+- 生产服务已重启（PID 12392，HTTPS 8443，`client/dist` 已重建，`C:/tmp/plb-server-1.30.6.log`）：`/api/health` 200 `db_ok:true` 打印代理在线 1。只读生产校验 `C:/tmp/plb-verify-v1306-prod.mjs` **15/15**：`/api/settings/map` provider=`gaode`；operator 读 `/api/storage/boxes?domain=isolate&limit=500` 51 行带回 `code/path/totalSlots`；`/api/storage/overview` 2 台设备；operator 新建设备被 403 拒；SPA index 含 1.30.6，Scan/Locations/BatchRecord/StorageOverview/basemaps chunk 均含新功能文案与 ZXing；生产库盒数 51→51 未被写入。
+- 临时库副本 + 真实进程冒烟 `C:/tmp/plb-smoke-v1306.mjs`（`C:/tmp/plb-smoke-v1306/test.db`，:7818）**12/12**：operator 新建 9×9 盒 `st052 / HAAS0052` 200 生成 81 孔 → 盒列表立即可见（路径 摇床1、totalSlots 81、occupied 0）→ 网格 A1..I9 → 重复小写编码 400 → operator 建设备 403 → overview 盒数 51→52 → 底图 esri 保存回读、非法 400 → 真实进程落 `storage_node CREATE` 审计（username operator，after 含 code/rows/cols/generated）。
+- 预览浏览器（临时库 :7819，operator 身份）走通实际 UI：批量录入切换「转冻存管」→ 出现 51+1 盒选择器/扫码选盒/新建冻存盒 → 弹窗填写 `st053 / HAAS0053` 点「创建并选中」→ 弹窗关闭、下拉自动选中「摇床1 · 编码 HAAS0053（余 81 孔）」、已选胶囊同步；储存位置页显示「扫码找盒」「新建冻存盒」，点开扫码窗在无摄像头环境给出白话提示；3D 存储视图显示 52 个盒与「扫码找盒」；全程浏览器 console 无错误。**真实手机摄像头扫 0.5cm 小二维码尚未在真机验证**（需现场试扫）。
+
+### 未完成项 / 待确认
+- 真机摄像头试扫：小二维码解码效果需在手机（HTTPS 8443）上实测；若 ZXing 仍吃力，可再加局部放大预览、曝光补偿或自动多点裁切。
+- 旧 51 个冻存盒无 `code`、无 `meta.rows/cols`（无孔位，totalSlots=0）：只做了界面引导（补编码 / 打印盒标签），未改数据；如需给旧盒补编码和行列生成孔位，需要单独确认数据修复方案。
+- 生产底图切换后首次打开地图页需清一下旧瓦片缓存（浏览器会重新请求高德瓦片）。
+- 方案 4（FTA 存档缺失修复 ①~⑤）仍待用户确认；v1.30.5 / v1.30.6 均未 commit/push，等「推一下」。
+
+---
+
+## [1.30.5] - 2026-12-16
+### 修复 Fixed — GPS 误录防复发 + 采集日期脏值不展示
+- **通用样品批量导入不再静默丢弃经纬度**：`POST /api/excel/import` 响应新增 `gpsRejected`（逐条列出被忽略的经纬度：Excel 行号、样品编号、列名、原值、原因 `out_of_range` / `not_number`、中文说明）与 `warnings`。此前 `normalizeSample` 把非数字/超范围经纬度悄悄置 `null`，2026-12-10 那次「经度/纬度两列整列填反」的导入才会全程没有任何提示（36 个样品 GPS 错/空）。`applySampleRow(row, mapping, ctx)` 新增可选 `ctx`（向后兼容，旧调用不受影响）。
+- **批级「两列填反」强警告**：本批有行在「纬度」列填了超过 ±90 的数（纬度最大只能 90，如 105.5109 更像是经度）→ `warnings` 给出「疑似「经度 / 纬度」两列填反」并列出示例值，提示核对原表列顺序后重新导入（重导只覆盖本次非空列）。仅经度超 ±180 时给通用超范围提示、不误报填反；非数字不触发填反警告。**已知局限**：两列数值都 ≤90 的整批互换（如乌兹别克 lon 66–72 / lat 39–41）在数学上无法靠范围校验识别，仍需人工核对原表列名——本次事故的 UZ 24 个样品即属此类，已人工回填修复。
+- **导入弹窗 `ImportModal.tsx`**：预览阶段先做同口径预检（纬度列出现 >90 即弹 `.banner-warn` 提醒，避免白导一遍）；导入结果区展示服务端 `warnings` 与「被忽略的经纬度」明细表（Excel 行号 / 样品编号 / 列=原值 / 原因，`.row-alert-warn` 标行），toast 带警告数并用 `warn` 色调。
+- **数字内部误敲空格容错**：`normalizeSample` 的数值规整与 F2 采样表导入 `mapRow` 都先去掉内部空白再解析（`"23. 5347 "` → `23.5347`；VN-2022 的纬度此前因此被判非法）。带方向字母（`"106.1659 E"`）仍不认、按非数字拒绝并回显；F2 写入的 `sampling_json` 原值存档保持原样不改写。
+- **采集日期脏值不展示**：`client/src/time.ts` 新增 `fmtCollectDate` / `fmtCollectYear` —— 只展示合法的年（4 位数字）、月（1–12）、日（1–31）成分，留空或历史导入遗留的 `"Could not find it back"` 之类文本一律跳过，整段无合法成分显示 `—`。样品列表、卡片视图、详情抽屉（`Samples.tsx`）与归档盒（`ArchiveBoxes.tsx`）、DNA 盒（`DnaBoxes.tsx`）共用同一口径；「原始采样表（整行存档）」仍按存档原样展示、不过滤。
+
+### 数据修复（2026-12-16，生产库，写前已备份）
+- 以用户 2026-12-16 08:18 重导的「改对后的 F2 采样表」（`uploads/e4496f84-477d-48eb-b563-17189cd290f4.xlsx`）为真值，回填 36 个样品 GPS（UZ-2022-01~24、VN-2020-01~08、VN-2022-01~04），清空 8 个 `collect_day='Could not find it back'`；写 `audit_log` 36 条（username=`system-datafix-2026-12-16`）；写前 `VACUUM INTO` 备份 `C:/tmp/plb-fix-backup-2026-12-16.db`。回读校验 36/36 一致，全库 latitude>90 = 0、longitude>180 = 0、非法日期成分 = 0。
+
+### 测试
+- 新增 `server/test/v1-30-5.test.js` 四例：纬度 >90 → 逐条回显 + 填反警告 + 改正重导覆盖；非数字 GPS 回显不误报填反、仅经度超范围报通用提示；通用导入容忍数字内部空格且带方向字母仍拒；F2 `analyzeSampling` 容忍内部空格且 `sampling_json` 原值不变。
+
+### 验证
+- `cd server && npm test` → **304/304 全绿**（300 基线 + 新增 4 例）。
+- `cd client && npm run build && npx tsc --noEmit` → 通过；根目录 `npm run verify` → ✅ 全部硬门禁验证通过（static + server tests + client tsc + client build）。
+- 生产服务已重启（`C:/tmp/plb-start-1.30.5.bat`，HTTPS 8443，`client/dist` 已重建）：`/api/health` 200（`db_ok:true`）；只读冒烟 `C:/tmp/plb-verify-v1305-prod.mjs` **13/13**（UZ-2022-01/24、VN-2020-01/05、VN-2022-01 的 GPS 与日期经实时 API 回读全部正确；dist 含新警告文案）。
+- 临时库副本 + 真实进程冒烟 `C:/tmp/plb-smoke-v1305.mjs`（`C:/tmp/plb-smoke-v1305/test.db`，:7817）**9/9**：填反行 `gpsRejected` 带行号/列/原值/原因 + `warnings` 填反警告、改正重导覆盖且无警告；`23. 5347 ` 容错入库；非数字回显不误报；带方向字母仍拒；`excel_upload` 原始行照常留档。生产库未被冒烟写入（测试样品 0 行、`excel_upload` 仍 4 行）。
+- 采集日期过滤纯函数复核（Node 直接导入 `client/src/time.ts`）**7/7**：`2020` + `10` + `Could not find it back` → `2020-10`；月 13/日 32/0 越界丢弃；脏年份 `fmtCollectYear` → 空串。
+
+---
+
 ## [1.30.4] - 2026-12-10
 ### 新增 Added — 第三批整改（C1+C2）
 - **C1-a 旁路审计失败不再吞错**：`writeAudit` 不带事务句柄时（PRINT/CANCEL/CONFIRM_COMPLETED/代理配置等旁路写点，业务写均已提交），审计插入失败此前只有一声 console 就丢了记录；现在整条审计记录连同错误一起以 JSONL 落盘到库目录 `audit-failures.log`（含时间/表/主键/动作/前后值/操作人/错误），可事后人工恢复留痕。仍然不向调用方抛出——抛出会把「业务成功」翻成 500，客户端重试就是重复业务（重复打印=碳带双打风险）。

@@ -48,6 +48,8 @@ export default async function excelRoutes(fastify) {
     if (!Array.isArray(rows) || rows.length === 0) return reply.status(400).send({ error: '无数据' });
 
     let applyRow;
+    const gpsIssues = [];   // fta_sample：被拒的经纬度明细（非数字 / 超范围），导入结果回显用
+    let sampleRowSeq = 0;
     if (target === 'fta_result') {
       applyRow = (row) => applyResultRow(row, mapping);
     } else if (target === 'isolate') {
@@ -59,7 +61,9 @@ export default async function excelRoutes(fastify) {
       const keyCol = mapping?.key || (target === 'fta_batch' ? '批次号' : '样品编号');
       const headers = rows.length ? Object.keys(rows[0]) : [];
       if (!headers.includes(keyCol)) return reply.status(400).send({ error: `缺少「${keyCol}」列` });
-      applyRow = (row) => (target === 'fta_batch' ? applyBatchRow(row, mapping) : applySampleRow(row, mapping));
+      applyRow = (row) => (target === 'fta_batch'
+        ? applyBatchRow(row, mapping)
+        : applySampleRow(row, mapping, { rowNo: (++sampleRowSeq) + 1, gpsIssues })); // +1：第 1 行是表头
     } else {
       return reply.status(400).send({ error: '该 target 暂未支持' });
     }
@@ -67,6 +71,18 @@ export default async function excelRoutes(fastify) {
     const out = importRows({ filename: `${target}-import`, target, rows, mapping, mode: mode || 'merge', userId: req.user.id,
       applyRow });
     writeAudit({ table: 'excel_upload', recordId: out.uploadId, action: 'IMPORT', req, after: { target, rows: rows.length, updated: out.inserted } });
-    return { uploadId: out.uploadId, updated: out.inserted, skipped: out.skipped, errors: out.errors.slice(0, 50) };
+
+    // 经纬度诊断（v1.30.5）：被拒的值不再静默丢弃 —— 逐条回显，并对「纬度列出现 >90」给出两列填反的强警告
+    const gpsRejected = gpsIssues.slice(0, 50);
+    const warnings = [];
+    const outOfRange = gpsIssues.filter(g => g.reason === 'out_of_range');
+    const latOut = outOfRange.filter(g => g.field === 'latitude');
+    if (latOut.length) {
+      const vals = [...new Set(latOut.map(g => g.value))].slice(0, 3).join('、');
+      warnings.push(`疑似「经度 / 纬度」两列填反：本批有 ${latOut.length} 行的「纬度」超过 ±90（如 ${vals}）。纬度最大只能是 90，这些数更像是经度——被拒的值没有写入。请核对原表列顺序，改正后重新导入即可覆盖（未提供的列不受影响）。`);
+    } else if (outOfRange.length) {
+      warnings.push(`本批有 ${outOfRange.length} 个经纬度超出合法范围被忽略（经度 ±180、纬度 ±90），请核对原表。`);
+    }
+    return { uploadId: out.uploadId, updated: out.inserted, skipped: out.skipped, errors: out.errors.slice(0, 50), gpsRejected, warnings };
   });
 }

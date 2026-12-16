@@ -50,7 +50,11 @@ export function normalizeSample(input = {}) {
   if (p.some(x => x.result_status === 'Failed')) result_status = 'Failed';
   else if (p.some(x => x.result_status === '存疑')) result_status = '存疑';
   else if (p.some(x => x.result_status === '对照')) result_status = '对照';
-  const num = (x) => (x === '' || x == null || Number.isNaN(Number(x)) ? null : Number(x));
+  // 数字规整：字符串先去掉全部空白（容忍 "23. 5347 " 这类中间误敲的空格）；非数值 → null
+  const num = (x) => {
+    const s = typeof x === 'string' ? x.replace(/\s+/g, '') : x;
+    return s === '' || s == null || Number.isNaN(Number(s)) ? null : Number(s);
+  };
   const rawLat = num(input.latitude);
   const rawLng = num(input.longitude);
   const latitude = rawLat !== null && rawLat >= -90 && rawLat <= 90 ? rawLat : null;

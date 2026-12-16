@@ -184,6 +184,12 @@ function MapConfigBlock() {
       <div className="banner-info" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
         <span>{def.hint || '选择地图页使用哪种底图。默认离线世界图，不联网也能用。'}</span>
       </div>
+      <div className="banner-info" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
+        <span>
+          <b>国内网络怎么选：</b>优先选 <b>高德地图</b>（免 key、国内最快）、百度地图，或天地图（需免费注册 key）；
+          Esri 街道图 / 卫星影像也可直连。OpenStreetMap、CARTO、Google 的服务器在境外，中国大陆 WiFi 下经常打不开（加载失败会自动回退离线世界图）。
+        </span>
+      </div>
       <div className="field">
         <span className="label">底图服务商</span>
         <select className="select" value={provider} onChange={e => setProvider(e.target.value)}

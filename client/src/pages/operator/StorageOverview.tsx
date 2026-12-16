@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode, CSSProperties } from 'react';
-import { Boxes, Warehouse, ScanBox, ChevronRight, ArrowLeft } from 'lucide-react';
+import { Boxes, Warehouse, ScanBox, ScanLine, ChevronRight, ArrowLeft } from 'lucide-react';
 import { api } from '../../api';
-import { PageHeader, EmptyState, SkeletonLines, Drawer } from '../../components/ui';
+import { PageHeader, EmptyState, SkeletonLines, Drawer, toast } from '../../components/ui';
+import { ScanDialog, useUsbScan, type ScanLogEntry } from '../../components/Scan';
 
 /* ---- 类型 ---- */
-type BoxRow = { id: string; name: string; totalSlots: number; occupied: number; isolates: number; abnormal: number; level?: string | null };
+type BoxRow = { id: string; name: string; code?: string | null; totalSlots: number; occupied: number; isolates: number; abnormal: number; level?: string | null };
+type ScanBoxHit = { id: string; name: string; code: string; path: string };
 type LevelRow = { id: string; name: string; code?: string; label: string; side: string | null; level: number | null; boxes: BoxRow[] };
 type DeviceRow = { id: string; name: string; kind: string };
 type TreeRow = { device: DeviceRow; boxes: BoxRow[]; levels?: LevelRow[] };
@@ -87,6 +89,16 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
   const [grid, setGrid] = useState<GridData | null>(null);
   const [gridLoading, setGridLoading] = useState(false);
   const [sel, setSel] = useState<{ occ: Occ; detail: any } | null>(null);
+  // 扫码找盒（v1.30.6 #4）：扫盒编码/盒名 → 直接下钻到该盒的盒内孔位网格
+  const [scanOpen, setScanOpen] = useState(false);
+  const [scanLog, setScanLog] = useState<ScanLogEntry[]>([]);
+  const scanIdxRef = useRef<ScanBoxHit[]>([]);
+
+  function loadTree(): Promise<TreeRow[]> {
+    return api<{ tree: TreeRow[] }>('/api/storage/overview?domain=isolate').then(r => {
+      const t = r.tree || []; setTree(t); return t;
+    });
+  }
 
   useEffect(() => {
     (async () => {
@@ -97,6 +109,49 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
       } catch { /* 空态 */ } finally { setLoading(false); }
     })();
   }, []);
+
+  async function openScan() {
+    setScanLog([]); setScanOpen(true); scanIdxRef.current = [];
+    try {
+      const r = await api<{ rows: any[] }>('/api/storage/boxes?domain=isolate&limit=500');
+      scanIdxRef.current = (r.rows || []).map((b: any) => ({
+        id: b.id, name: b.name || b.code || b.id, code: b.code || '', path: b.path || '',
+      }));
+    } catch (e: any) { scanIdxRef.current = []; toast(e?.message || '冻存盒列表加载失败', 'danger'); }
+  }
+  async function handleScanCode(raw: string) {
+    const code = (raw || '').trim(); if (!code) return;
+    const t = code.toLowerCase();
+    const hits = scanIdxRef.current;
+    const exact = hits.filter(b => (b.code || '').trim().toLowerCase() === t || (b.name || '').trim().toLowerCase() === t);
+    let hit: ScanBoxHit | null = null; let ambiguous = false;
+    if (exact.length === 1) hit = exact[0];
+    else if (exact.length > 1) ambiguous = true;
+    else {
+      const part = hits.filter(b => [b.code, b.name, b.path].some(v => (v || '').toLowerCase().includes(t)));
+      if (part.length === 1) hit = part[0];
+      else if (part.length > 1) ambiguous = true;
+    }
+    if (!hit) {
+      const note = ambiguous ? '匹配到多个冻存盒，请扫更完整的盒编码' : (hits.length ? '未找到匹配的冻存盒' : '盒列表还没加载好或还没有冻存盒，请稍后再试');
+      setScanLog(l => [{ code, ok: false, note }, ...l].slice(0, 30));
+      toast(note, 'danger');
+      return;
+    }
+    // 定位到设备/层/盒，并直接打开盒内孔位
+    let treeNow: TreeRow[] = tree;
+    try { treeNow = await loadTree(); } catch { /* 用旧树兜底 */ }
+    const dev = treeNow.find(d => d.boxes.some(b => b.id === hit!.id)) || treeNow.find(d => (d.levels || []).some(l => l.boxes.some(b => b.id === hit!.id))) || null;
+    const lv = dev ? (dev.levels || []).find(l => l.boxes.some(b => b.id === hit!.id)) || null : null;
+    const row = dev ? (dev.boxes.find(b => b.id === hit!.id) || (lv ? lv.boxes.find(b => b.id === hit!.id) : null)) : null;
+    const label = `${hit.name}${hit.code && hit.code !== hit.name ? `（编码 ${hit.code}）` : ''}${hit.path ? ` · ${hit.path}` : ''}`;
+    setScanLog(l => [{ code, ok: true, note: `已定位：${label}` }, ...l].slice(0, 30));
+    setDevice(dev); setLv(lv);
+    setBox(row || { id: hit.id, name: hit.name, code: hit.code, totalSlots: 0, occupied: 0, isolates: 0, abnormal: 0 });
+    setScanOpen(false);
+    toast(`已定位冻存盒：${hit.name}`, 'ok');
+  }
+  useUsbScan(handleScanCode, scanOpen);
 
   // L3：拉取盒内孔位网格
   useEffect(() => {
@@ -145,6 +200,7 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
         subtitle="培养箱 → 冻存盒 → 盒内孔位；颜色即到期状态，红环为异常（未解决的巡检）。点任意层级逐级下钻。"
         actions={!loading ? (
           <div className="badge-group">
+            <button className="btn btn-ghost btn-sm" onClick={() => void openScan()} title="扫盒上的条码/二维码或输入盒编码、盒名，直接跳到该盒的盒内孔位"><ScanLine size={16} />扫码找盒</button>
             {/* v1.20.14 需求 3：按入口角色给对应的返回目标——管理侧回「储存位置」tab，操作员侧回病菌库储存位置 */}
             {isAdminVariant
               ? <a className="btn btn-ghost btn-sm" href="#/isolate?tab=locations">← 返回储存位置</a>
@@ -161,7 +217,7 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
       ) : tree.length === 0 ? (
         <div className="card card-pad">
           <EmptyState icon={<Warehouse size={20} />} title="暂无存储设备"
-            hint="在「晚疫病菌库 → 储存位置」中创建设备与冻存盒后，这里会显示等距占用视图" />
+            hint="还没有设备：请到「病菌库 → 储存位置」新建设备（如 摇床1 / 冰箱1），再点那里的「新建冻存盒」；建好后这里会显示等距占用视图，也可以用上面的「扫码找盒」直接定位。" />
         </div>
       ) : (
         <>
@@ -259,7 +315,8 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
             {/* L3 — 冻存盒 */}
             {stage === 'boxes' && device && (
               boxesToShow.length === 0 ? (
-                <div className="card card-pad"><EmptyState icon={<Boxes size={20} />} title="这里暂无冻存盒" hint="点上方面包屑返回上一层" /></div>
+                <div className="card card-pad"><EmptyState icon={<Boxes size={20} />} title="这里暂无冻存盒"
+                  hint="还没有盒子：到「病菌库 → 储存位置」点「新建冻存盒」添加（转冻存管页也能直接新建）；点上方面包屑可返回上一层。" /></div>
               ) : (
                 <div className="iso-grid">
                   {boxesToShow.map((b, i) => {
@@ -276,6 +333,9 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
                           <div style={{ fontWeight: 700, fontSize: 'var(--fs-lg)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {b.name}
                           </div>
+                          {b.code && b.code !== b.name && (
+                            <div className="muted mono" style={{ fontSize: 'var(--fs-xs)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>编码 {b.code}</div>
+                          )}
                           <div style={{ marginTop: 'auto', display: 'grid', gap: 6 }}>
                             <div className="muted num" style={{ fontSize: 'var(--fs-xs)', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
                               <span>{b.isolates} 株在存 · {b.occupied}/{b.totalSlots}{b.totalSlots === 0 ? '（无孔位）' : ''}</span>
@@ -299,7 +359,7 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
                 ) : grid.view !== 'cells' ? (
                   <EmptyState icon={<Boxes size={20} />} title="该节点不是冻存盒" hint="返回上一层重新选择" />
                 ) : (grid.cells?.length ?? 0) === 0 ? (
-                  <EmptyState icon={<Boxes size={20} />} title="盒内暂无孔位" hint="该冻存盒未生成行列孔位" />
+                  <EmptyState icon={<Boxes size={20} />} title="盒内暂无孔位" hint="该冻存盒还没设置行列：请管理员或编辑在「病菌库 → 储存位置」进入这个盒，点「容量/孔位」填行列（如 9×9）后就会自动生成孔位。" />
                 ) : (
                   <>
                     <div className="legend">
@@ -335,6 +395,10 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
           </div>
         </>
       )}
+
+      {/* 扫码找盒（v1.30.6 #4） */}
+      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={handleScanCode}
+        title="扫码找冻存盒（扫盒编码 / 条码 / 盒名）" noInput log={scanLog} />
 
       {/* 孔位详情 */}
       <Drawer

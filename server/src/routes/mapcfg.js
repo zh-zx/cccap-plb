@@ -12,7 +12,7 @@ const K_API_URL = 'map.api_url';
 const K_API_KEY = 'map.api_key';
 const K_EXTRA = 'map.extra';
 
-const PROVIDERS = ['offline', 'osm', 'carto', 'tianditu', 'here', 'google', 'baidu', 'gaode', 'other'];
+const PROVIDERS = ['offline', 'osm', 'carto', 'tianditu', 'here', 'google', 'baidu', 'gaode', 'esri', 'esri_sat', 'other'];
 
 function readRow(key) {
   return get('SELECT value FROM app_setting WHERE key = ?', [key])?.value || '';

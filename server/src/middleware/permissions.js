@@ -37,6 +37,35 @@ export async function canPutBackBox(request, reply) {
   }
 }
 
+// v1.30.6：操作员在「转冻存管 / 储存位置」里新建冻存盒的窄特例（POST /api/locations）。
+// 冻存盒数量增长时操作员要能当场加新盒；仍不准操作员新建设备/层/孔位、改其他字段或碰 FTA DNA 域。
+// operator 只放行：body 键 ⊆ kind/name/code/parent_id/meta/domain、kind='box'、
+// domain 缺省或 isolate、parent_id 非空且父节点为菌域设备/层。盒名/行列/编码唯一等业务校验由路由处理器把关。
+export async function canCreateBox(request, reply) {
+  const role = request.user?.role;
+  if (role === 'admin' || role === 'editor') return; // canEdit 全量，行为不变
+  if (role !== 'operator') return reply.status(403).send({ error: '权限不足' });
+  const body = request.body || {};
+  const allowed = ['kind', 'name', 'code', 'parent_id', 'meta', 'domain'];
+  const keys = Object.keys(body);
+  if (!keys.every(k => allowed.includes(k)) || body.kind !== 'box') {
+    return reply.status(403).send({ error: '操作员仅可新建冻存盒，不能新建设备、层/侧或孔位' });
+  }
+  const dom = body.domain == null || String(body.domain).trim() === '' ? 'isolate' : String(body.domain).trim();
+  if (dom !== 'isolate') return reply.status(403).send({ error: '操作员仅可在菌域新建冻存盒' });
+  if (typeof body.parent_id !== 'string' || !body.parent_id) {
+    return reply.status(403).send({ error: '操作员新建冻存盒时必须选择所属设备或层/侧' });
+  }
+  const parent = get('SELECT kind, domain FROM storage_node WHERE id=?', [body.parent_id]);
+  if (!parent) return; // 不存在交给路由处理器返回 400「上级位置不存在」
+  if ((parent.domain || 'isolate') !== 'isolate') {
+    return reply.status(403).send({ error: '操作员仅可在菌域新建冻存盒' });
+  }
+  if (parent.kind !== 'device' && parent.kind !== 'level') {
+    return reply.status(403).send({ error: '操作员新建冻存盒只能挂在设备或层/侧下' });
+  }
+}
+
 // v1.26.0：巡检收尾「批量放回」窄特例（POST /api/locations/put-back）。
 // operator 只放行这一种请求形状：body 恰好只有 box_ids（1–200 个非空字符串）与
 // parent_id（非空字符串）；每个盒是否属于菌域、目标是否设备/层由路由处理器逐条校验。

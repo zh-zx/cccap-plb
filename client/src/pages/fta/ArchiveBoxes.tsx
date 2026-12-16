@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Search, Boxes, Grid3x3 } from 'lucide-react';
 import { api } from '../../api';
 import { Drawer, EmptyState, SkeletonLines, StatusPill, toast } from '../../components/ui';
+import { fmtCollectDate } from '../../time';
 
 // F7 归档盒可视化：FTA 卡归档到存储盒（fta_card.storage_node_id → 盒或盒内孔位）后的查看视图。
 // 顶部搜索定位（卡号/样品号，容忍无连字符写法）→ 自动选中盒并高亮孔位；
@@ -41,7 +42,7 @@ function layoutCells(cells: CellT[], rows: number | null, cols: number | null) {
 }
 
 const coord = (r: number, c: number) => `${String.fromCharCode(65 + r)}${c + 1}`;
-const collectDate = (s: SampleT) => [s.collect_year, s.collect_month, s.collect_day].filter(Boolean).join('-') || '—';
+const collectDate = (s: SampleT) => fmtCollectDate(s) || '—';
 
 export default function ArchiveBoxes() {
   const [boxes, setBoxes] = useState<BoxRow[]>([]);

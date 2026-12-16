@@ -4,7 +4,7 @@
 import { toMerc, WORLD_HALF, WORLD_SPAN } from './proj';
 import type { CoordSys } from './proj';
 
-export type ProviderId = 'offline' | 'osm' | 'carto' | 'tianditu' | 'gaode' | 'baidu' | 'google' | 'here' | 'other';
+export type ProviderId = 'offline' | 'osm' | 'carto' | 'tianditu' | 'gaode' | 'baidu' | 'esri' | 'esri_sat' | 'google' | 'here' | 'other';
 export type MapCfg = { provider: ProviderId; api_url: string; api_key?: string; api_key_set?: boolean; extra: string };
 
 export type BasemapDef = {
@@ -22,7 +22,8 @@ export type BasemapDef = {
   keyHint: string;
 };
 
-export const PROVIDER_ORDER: ProviderId[] = ['offline', 'osm', 'carto', 'tianditu', 'gaode', 'baidu', 'google', 'here', 'other'];
+// 国内优先（v1.30.6）：高德/百度/天地图排在最前，Esri 不算境外墙外源；OSM/CARTO/Google 在大陆网络常打不开，放后面。
+export const PROVIDER_ORDER: ProviderId[] = ['offline', 'gaode', 'baidu', 'tianditu', 'esri', 'esri_sat', 'osm', 'carto', 'google', 'here', 'other'];
 
 export const BASEMAPS: Record<ProviderId, BasemapDef> = {
   offline: {
@@ -35,14 +36,14 @@ export const BASEMAPS: Record<ProviderId, BasemapDef> = {
     id: 'osm', label: 'OpenStreetMap', scheme: 'xyz', coordSys: 'wgs84', needsKey: false, minZoom: 0, maxZoom: 19,
     subdomains: [], attribution: 'OpenStreetMap contributors',
     url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-    hint: '开源免费的全球底图，不需要 key，适合看国际分布。国内访问速度可能偏慢。使用要求：保留右下角 © 署名。',
+    hint: '开源免费的全球底图，不需要 key，适合看国际分布。注意：服务器在境外，中国大陆 WiFi 下经常打不开——国内请优先选「高德地图」（免 key、最快）或「天地图」。使用要求：保留右下角 © 署名。',
     keyHint: '',
   },
   carto: {
     id: 'carto', label: 'CARTO', scheme: 'xyz', coordSys: 'wgs84', needsKey: false, minZoom: 0, maxZoom: 20,
     subdomains: ['a', 'b', 'c', 'd'], attribution: 'CARTO · OpenStreetMap contributors',
     url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-    hint: '浅色简洁风格的全球底图，不需要 key。注意：开发机实测该域名在部分网络下会超时，如果你的网络也打不开，请换其他服务商（点「测试连接」可诊断）。',
+    hint: '浅色简洁风格的全球底图，不需要 key。注意：服务器在境外，开发机实测该域名在部分国内网络下会超时；国内请优先选「高德地图」，点「测试连接」可诊断。',
     keyHint: '',
   },
   tianditu: {
@@ -55,7 +56,21 @@ export const BASEMAPS: Record<ProviderId, BasemapDef> = {
     id: 'gaode', label: '高德地图', scheme: 'xyz', coordSys: 'gcj02', needsKey: false, minZoom: 3, maxZoom: 18,
     subdomains: ['1', '2', '3', '4'], attribution: '高德地图',
     url: 'https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}',
-    hint: '高德地图路网瓦片，不需要 key，境内路网清晰。使用 GCJ-02（国测局加密坐标）：系统会自动把国界和点位换算过去，与底图对齐，无需手工处理。',
+    hint: '高德地图路网瓦片，不需要 key，境内路网清晰、国内访问快（推荐国内网络首选）。使用 GCJ-02（国测局加密坐标）：系统会自动把国界和点位换算过去，与底图对齐，无需手工处理。',
+    keyHint: '',
+  },
+  esri: {
+    id: 'esri', label: 'Esri 街道图', scheme: 'xyz', coordSys: 'wgs84', needsKey: false, minZoom: 0, maxZoom: 19,
+    subdomains: [], attribution: 'Esri, HERE, Garmin, © OpenStreetMap contributors, and the GIS User Community',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    hint: 'Esri 免费街道底图（ArcGIS Online 公开瓦片），不需要 key，标准 WGS-84 坐标，全球覆盖。开发机实测国内网络可直连；如遇某天加载失败或变慢，请换高德/天地图。使用要求：保留右下角 © 署名。',
+    keyHint: '',
+  },
+  esri_sat: {
+    id: 'esri_sat', label: 'Esri 卫星影像', scheme: 'xyz', coordSys: 'wgs84', needsKey: false, minZoom: 0, maxZoom: 19,
+    subdomains: [], attribution: 'Esri, Maxar, Earthstar Geographics, and the GIS User Community',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    hint: 'Esri 免费卫星影像底图，不需要 key，标准 WGS-84 坐标；用来对照地块、道路地貌。清晰度随缩放级别提高，部分区域最多到 19 级。使用要求：保留右下角 © 署名。',
     keyHint: '',
   },
   baidu: {

@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { all, get, run, tx } from '../db/connection.js';
 import { authMiddleware } from '../middleware/auth.js';
-import { adminOnly, canEdit, canPutBackBox, canBatchPutBackBox } from '../middleware/permissions.js';
+import { adminOnly, canEdit, canCreateBox, canPutBackBox, canBatchPutBackBox } from '../middleware/permissions.js';
 import { writeAudit } from '../lib/audit.js';
 import { computeIsolateDue } from '../services/isolate.js';
 import { ftaBySlot } from '../services/fta-dna.js';
@@ -180,7 +180,9 @@ export default async function locationsRoutes(fastify) {
     const childKind = kids[0]?.kind || null;
     return { node: { id: node.id, name: node.name, kind: node.kind, domain: node.domain }, view: 'tiles', childKind, tiles };
   });
-  fastify.post('/api/locations', { preHandler: [authMiddleware, canEdit] }, async (req, reply) => {
+  // 守卫 canCreateBox（v1.30.6）：admin/editor 全量放行；operator 仅放行菌域新建冻存盒（窄特例），
+  // 其余 403。层级/跨域/编码唯一等业务校验仍由本处理器把关。
+  fastify.post('/api/locations', { preHandler: [authMiddleware, canCreateBox] }, async (req, reply) => {
     const d = req.body || {}; const id = uuid(); const kind = d.kind || 'device';
     if (!KINDS.includes(kind)) return reply.status(400).send({ error: '节点类型只能是 device / level / box / slot' });
     // 分域：白名单校验；未传默认 isolate；有 parent 时强制继承 parent 的 domain（显式传不同值 → 400）
@@ -201,15 +203,41 @@ export default async function locationsRoutes(fastify) {
     const parentDomain = parentNode ? (parentNode.domain || 'isolate') : null;
     if (parentNode && requestedDomain && requestedDomain !== parentDomain) return reply.status(400).send({ error: '子节点归属域必须与上级一致' });
     const domain = parentNode ? parentDomain : (requestedDomain || 'isolate');
+    // v1.30.6：冻存盒的编码（扫盒标签用）在菌域/FTA 域盒内不允许重复，否则扫码定位会歧义；
+    // 行列若给出则必须是正整数（行 1–26、列 1–60），避免静默生成 0 个孔位。
+    let codeVal = d.code || null;
+    let nameVal = d.name || d.code || '';
+    let metaVal = d.meta || null;
+    if (kind === 'box') {
+      codeVal = d.code == null ? null : (String(d.code).trim() || null);
+      nameVal = String(d.name == null ? '' : d.name).trim() || codeVal || '';
+      if (codeVal) {
+        const dup = get("SELECT id, name FROM storage_node WHERE kind='box' AND domain=? AND code IS NOT NULL AND lower(code)=lower(?)", [domain, codeVal]);
+        if (dup) return reply.status(400).send({ error: `盒编码「${codeVal}」已被冻存盒「${dup.name || dup.id}」使用，请换一个编码` });
+      }
+      if (d.meta && (d.meta.rows != null || d.meta.cols != null)) {
+        const rows = Number(d.meta.rows), cols = Number(d.meta.cols);
+        if (!Number.isInteger(rows) || !Number.isInteger(cols) || rows < 1 || rows > 26 || cols < 1 || cols > 60) {
+          return reply.status(400).send({ error: '冻存盒行数/列数需为正整数（行 1–26，列 1–60）' });
+        }
+        metaVal = { ...d.meta, rows, cols };
+      }
+    }
     run('INSERT INTO storage_node (id,parent_id,kind,code,name,meta_json,domain) VALUES (?,?,?,?,?,?,?)',
-      [id, d.parent_id || null, kind, d.code || null, d.name || d.code || '', d.meta ? JSON.stringify(d.meta) : null, domain]);
+      [id, d.parent_id || null, kind, codeVal, nameVal, metaVal ? JSON.stringify(metaVal) : null, domain]);
     let generated = 0;
-    if (kind === 'box' && d.meta && d.meta.rows && d.meta.cols) {   // 建盒带行列 → 自动生成 A1.. 孔位（孔位继承盒的 domain）
-      const rows = Math.min(26, +d.meta.rows), cols = Math.min(60, +d.meta.cols);
+    if (kind === 'box' && metaVal && metaVal.rows && metaVal.cols) {   // 建盒带行列 → 自动生成 A1.. 孔位（孔位继承盒的 domain）
+      const rows = Math.min(26, +metaVal.rows), cols = Math.min(60, +metaVal.cols);
       for (let r = 0; r < rows; r++) for (let c = 1; c <= cols; c++) {
         run('INSERT INTO storage_node (id,parent_id,kind,name,domain) VALUES (?,?,?,?,?)', [uuid(), id, 'slot', `${String.fromCharCode(65 + r)}${c}`, domain]);
         generated++;
       }
+    }
+    if (req.user?.role === 'operator') {
+      writeAudit({
+        table: 'storage_node', recordId: id, action: 'CREATE', req,
+        after: { kind, name: nameVal, code: codeVal, parent_id: d.parent_id || null, domain, rows: metaVal?.rows ?? null, cols: metaVal?.cols ?? null, generated },
+      });
     }
     return { id, generated, domain };
   });

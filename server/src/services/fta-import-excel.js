@@ -87,7 +87,9 @@ const SAMPLE_FIELDS = {
   note: '备注',
 };
 
-export function applySampleRow(row, mapping) {
+// ctx 可选：{ rowNo, gpsIssues } —— 传入时把「经纬度非数字/超范围被拒」的明细收集到 gpsIssues，
+// 供导入结果回显（以前 normalizeSample 会静默把它置 null，用户完全看不出有值被丢）。
+export function applySampleRow(row, mapping, ctx) {
   const key = String(row[mapping?.key || '样品编号'] ?? '').trim();
   if (!key) throw new Error('缺少样品编号');
 
@@ -114,16 +116,34 @@ export function applySampleRow(row, mapping) {
   if (genoRaw) { partial.genotype_json = norm.genotype_json; partial.result_status = norm.result_status; }
   else if (rsRaw) partial.result_status = norm.result_status;
 
+  // 经纬度被拒诊断：本次有填、但归一后是 null → 非数字或超范围。纬度的合法上限是 90，
+  // 纬度列里出现 >90 的数（如 105.51）几乎一定是把经度填进了纬度列（两列填反）。
+  const issues = [];
+  for (const [col, label, min, max] of [['latitude', '纬度', -90, 90], ['longitude', '经度', -180, 180]]) {
+    const raw = provided[col];
+    if (raw === undefined || norm[col] !== null) continue;
+    const n = Number(String(raw).replace(/\s+/g, ''));
+    const reason = Number.isNaN(n) ? 'not_number' : 'out_of_range';
+    issues.push({
+      rowNo: ctx?.rowNo ?? null, sampleNo: key, field: col, label, value: String(raw), reason,
+      message: reason === 'not_number'
+        ? `${label}「${raw}」不是数字，已忽略`
+        : `${label}「${raw}」超出 ${min}~${max} 的合法范围，已忽略`,
+    });
+  }
+
   const ex = get('SELECT id FROM fta_sample WHERE sample_no=?', [key]);
   if (ex) {
     const cols = Object.keys(partial);
     if (cols.length) run(`UPDATE fta_sample SET ${cols.map(c => `${c}=?`).join(',')}, updated_at=datetime('now') WHERE id=?`,
       [...cols.map(c => partial[c]), ex.id]);
+    if (ctx?.gpsIssues) ctx.gpsIssues.push(...issues);
     return 'updated';
   }
   const id = crypto.randomUUID();
   const cols = ['sample_no', ...Object.keys(partial)];
   run(`INSERT INTO fta_sample (id, ${cols.join(',')}) VALUES (${['id', ...cols].map(() => '?').join(',')})`,
     [id, key, ...Object.values(partial)]);
+  if (ctx?.gpsIssues) ctx.gpsIssues.push(...issues);
   return 'inserted';
 }

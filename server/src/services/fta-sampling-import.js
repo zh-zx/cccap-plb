@@ -158,8 +158,10 @@ function mapRow(cells, dictCodes, countryMap, countryUnknown) {
   const loc = str('Location'); if (loc) partial.nearby_town = loc;
   for (const [k, col, min, max] of [['Latitude', 'latitude', -90, 90], ['Longitude', 'longitude', -180, 180]]) {
     const s = str(k); if (s === '') continue;
-    if (/^-?\d+(\.\d+)?$/.test(s)) {
-      const n = Number(s);
+    // 容忍数字中间误敲的空格（"23. 5347 " → 23.5347）；带方向字母（"105.5 E"）仍不认，原值保留在 sampling_json
+    const compact = s.replace(/\s+/g, '');
+    if (/^-?\d+(\.\d+)?$/.test(compact)) {
+      const n = Number(compact);
       if (Number.isFinite(n) && n >= min && n <= max) partial[col] = n; // 越界/非法留空（不写入主列，原值仍在 sampling_json）
     }
   }
