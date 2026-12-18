@@ -90,3 +90,99 @@ test('constants sanity', () => {
   assert.equal(WINDOW_MS, 5 * 60 * 1000);
   assert.equal(MAX_RECENT, 200);
 });
+
+// ---------------------------------------------------------------------------
+// v1.30.7（P1-16/P1-17）：等待中/执行中重复、真实结果记录、结果回放
+// ---------------------------------------------------------------------------
+
+test('P1-16: duplicate while queued or in-flight is rejected (no second admission)', () => {
+  const d = new PrintDeduper();
+  // 等待中（已 admit、未 shouldRun）重复消息
+  assert.equal(d.admit({ jobId: 'jq', attempt: 1 }), 'ok');
+  assert.equal(d.admit({ jobId: 'jq', attempt: 1 }), 'skip-duplicate');
+  // 尚无真实结果可回放（不得伪造 completed）
+  assert.equal(d.resultOf('jq', 1), null);
+  assert.equal(d.isPending('jq', 1), true);
+  // 执行中（shouldRun 已通过、未 done）重复消息
+  assert.equal(d.shouldRun({ jobId: 'jq', attempt: 1 }), true);
+  assert.equal(d.isPending('jq', 1), true);
+  assert.equal(d.admit({ jobId: 'jq', attempt: 1 }), 'skip-duplicate');
+  assert.equal(d.resultOf('jq', 1), null);
+  d.done('jq', 1, { status: 'completed' });
+  assert.equal(d.isPending('jq', 1), false);
+  assert.deepEqual(d.resultOf('jq', 1), { status: 'completed', error: null });
+});
+
+test('P1-17: done records the real outcome and resultOf replays it verbatim', () => {
+  const d = new PrintDeduper();
+  d.admit({ jobId: 'ok', attempt: 1 }); d.shouldRun({ jobId: 'ok', attempt: 1 });
+  d.done('ok', 1, { success: true });
+  assert.deepEqual(d.resultOf('ok', 1), { status: 'completed', error: null });
+
+  d.admit({ jobId: 'bad', attempt: 1 }); d.shouldRun({ jobId: 'bad', attempt: 1 });
+  d.done('bad', 1, { success: false, error: '缺纸' });
+  assert.deepEqual(d.resultOf('bad', 1), { status: 'error', error: '缺纸' });
+
+  d.admit({ jobId: 'err', attempt: 1 }); d.shouldRun({ jobId: 'err', attempt: 1 });
+  d.done('err', 1, { status: 'error', error: '驱动失败' });
+  assert.deepEqual(d.resultOf('err', 1), { status: 'error', error: '驱动失败' });
+
+  d.admit({ jobId: 'can', attempt: 1 }); d.shouldRun({ jobId: 'can', attempt: 1 });
+  d.done('can', 1, { status: 'cancelled' });
+  assert.deepEqual(d.resultOf('can', 1), { status: 'cancelled', error: null });
+
+  // 兼容旧调用：done 省略结果按 completed 登记
+  d.admit({ jobId: 'legacy', attempt: 1 }); d.shouldRun({ jobId: 'legacy', attempt: 1 });
+  d.done('legacy', 1);
+  assert.deepEqual(d.resultOf('legacy', 1), { status: 'completed', error: null });
+});
+
+test('P1-17: dropped attempt records no replayable result (never reported as completed)', () => {
+  const d = new PrintDeduper();
+  d.admit({ jobId: 'jd', attempt: 1 });
+  d.admit({ jobId: 'jd', attempt: 2 });
+  assert.equal(d.shouldRun({ jobId: 'jd', attempt: 1 }), false);
+  d.done('jd', 1, { dropped: true });
+  assert.equal(d.resultOf('jd', 1), null);
+  assert.equal(d.admit({ jobId: 'jd', attempt: 1 }), 'skip-duplicate');
+  // 新 attempt 照常执行并记录真实结果
+  assert.equal(d.shouldRun({ jobId: 'jd', attempt: 2 }), true);
+  d.done('jd', 2, { status: 'completed' });
+  assert.deepEqual(d.resultOf('jd', 2), { status: 'completed', error: null });
+});
+
+test('P1-17: outcomes expire with the window and are evicted together with recentPrinted FIFO', async () => {
+  const d = new PrintDeduper({ windowMs: 50 });
+  d.admit({ jobId: 'exp', attempt: 1 }); d.shouldRun({ jobId: 'exp', attempt: 1 });
+  d.done('exp', 1, { status: 'error', error: 'x' });
+  assert.deepEqual(d.resultOf('exp', 1), { status: 'error', error: 'x' });
+  await sleep(70);
+  assert.equal(d.resultOf('exp', 1), null);
+  assert.equal(d.recentPrinted.size, 0);
+  assert.equal(d.outcomes.size, 0);
+
+  const f = new PrintDeduper({ maxRecent: 3 });
+  for (let i = 1; i <= 4; i++) {
+    f.admit({ jobId: `k${i}`, attempt: 1 });
+    f.shouldRun({ jobId: `k${i}`, attempt: 1 });
+    f.done(`k${i}`, 1, { status: i === 1 ? 'error' : 'completed' });
+  }
+  assert.equal(f.recentPrinted.size, 3);
+  assert.equal(f.outcomes.size, 3);
+  assert.equal(f.resultOf('k1', 1), null); // 被挤出后不再回放旧结果
+  assert.deepEqual(f.resultOf('k4', 1), { status: 'completed', error: null });
+});
+
+test('P1-16: attempt ordering still drops older attempts and tolerates attempt-less messages', () => {
+  const d = new PrintDeduper();
+  d.admit({ jobId: 'ord', attempt: 2 });
+  d.admit({ jobId: 'ord', attempt: 1 });
+  assert.equal(d.admit({ jobId: 'ord', attempt: 2 }), 'skip-duplicate'); // 等待中重复新 attempt 也被拦
+  assert.equal(d.shouldRun({ jobId: 'ord', attempt: 1 }), false);
+  assert.equal(d.shouldRun({ jobId: 'ord', attempt: 2 }), true);
+  // attempt 0（迁移前任务首次新版派发）可正常执行
+  d.admit({ jobId: 'zero', attempt: 0 });
+  assert.equal(d.shouldRun({ jobId: 'zero', attempt: 0 }), true);
+  d.done('zero', 0, { status: 'completed' });
+  assert.deepEqual(d.resultOf('zero', 0), { status: 'completed', error: null });
+});

@@ -16,6 +16,270 @@
 
 ---
 
+## [1.30.11] - 2026-12-18（第五批性能：M2 测量夹具更正 + M1 `GET /api/storage/boxes` 作用域化）
+
+> 在 v1.30.10 未提交工作区之上继续；**未提交 Git、未重启生产服务、未写生产库 `server/data/resourcetrack.db`、未触碰真实打印机/8443 进程、未自动修改存量业务数据**。全部性能与端到端验证使用仓库外独立夹具 `C:\tmp\plb-perf-v1311` 与 `C:\tmp\plb-e2e-v13{07,08,09,10}` 内各自新建的独立临时库并显式设置 `PLB_DB_PATH`（运行前后仓库 `server/data` 快照一致）。**口径**：性能数据为 127.0.0.1（loopback）测量，不代表真实局域网端到端（LAN 端到端仍标「未验证」）；夹具为固定种子的合成数据，非生产数据。
+
+### 变更 Changed — M1 `GET /api/storage/boxes` 作用域化（`server/src/routes/storage.js`）
+
+- 原实现每次请求把所有 `kind='box'` 行连同祖先链全量回溯，并对全部盒执行 `overviewBoxStats()` 全量统计后才分页；即使只精确查 1 个盒也随总盒数线性变慢（v1.30.7 测得 500 盒≈80ms、1000 盒≈320ms、5000 盒≈1.4s）。改为三段式：
+  1. **只读盒行**：`SELECT rowid AS _rowid, id, parent_id, kind, code, name, meta_json, domain FROM storage_node WHERE kind='box'`（查询计划 `SEARCH storage_node USING INDEX idx_storage_kind_domain (kind=?)`），按 `ids` / `domain` 过滤得候选集合；
+  2. **祖先按需批量回溯**：按层 BFS 批量预取候选的祖先节点（每层 `id IN (...)` 分块 400，最多 16 层，`SELECT id, parent_id, name, code FROM storage_node WHERE id IN (...)`），在内存中组装 `path`/`trail` 并做 `q`/`code` 精确与模糊匹配；
+  3. **仅对当前分页计算统计**：排序并 `slice(offset, offset + effLimit)` 后，只对当页盒调用新增 `boxStatsForIds(boxIds)`（分块 400）：孔位数 `GROUP BY parent_id`；在存管/关联菌株（`t.status='在存'`）；slot 的 DNA 位置（`fta_sample.dna_location_node_id`）；开放 tube 巡检按菌株分块 `GROUP BY isolate_id`。结果以 `{...row, totalSlots, occupied, isolates, abnormal}` 追加，保持响应键序。
+- **业务语义保持不变**：权限、`domain` / `q` / `code` / `exact` / `limit` / `offset` / `ids` 规则、行对象字段与键序、排序规则（`exact` 命中时精确优先 → `path` → `name`）均与原实现一致。因新查询走 `idx_storage_kind_domain` 返回顺序为 `(domain, rowid)` 而非纯 `rowid`，比较器末尾补 `(a._rowid - b._rowid)` tie-break 以复现旧全表 `rowid` 稳定序（`_rowid` 仅内部使用，不出现在响应中）；成环/超 16 层数据与旧 `trailOf` 行为一致。
+- `overviewBoxStats()`、`boxRow()` 与 `GET /api/storage/overview` 原样保留未动；**未新增索引、未改 schema、未改存量数据**。`EXPLAIN QUERY PLAN` 已逐条核对全部走索引（`idx_storage_kind_domain`、`idx_storage_parent`、`idx_tube_slot_status`、`idx_sample_dna_loc` 覆盖索引、`idx_inspection_isolate`）。
+
+### 变更 Changed — M2 测量夹具更正（仓库外 `C:\tmp\plb-perf-v1311`，不改任何业务代码）
+
+- 旧 `C:\tmp\plb-perf\measure.mjs` 保持只读、**未重跑、未修改**，原实验记录原样保留；在其旁新建可复核的替代夹具 `C:\tmp\plb-perf-v1311`（造数 / 服务 / 采样器 / 请求驱动四进程分离；`runs/<label>-<tier>-<stamp>/perf.db` 独立临时库；成功样本与非 2xx 分开计数；并发分别记录单请求、整轮与吞吐量；RSS 峰值 + 峰值后回落 + 15 分钟空闲 CPU；仓库 `server/data` 前后快照比对）。
+- **attempt1 作废**（留证：`results/baseline-v1310-attempt1-ABORTED-fixture-defect.md`）：第一次基线在 `todos` 场景每次约 13s 卡死。根因是旧夹具从未给 `kind='tube'` 的 `subculture_event` 写 `new_tube_id`（全 NULL），`ANALYZE` 后 `sqlite_stat1` 记 `idx_subculture_new_tube = "35000 35000"`，SQLite 规划器对 v1.30.8 H4 的 `realTubeSql()`（`NOT EXISTS (SELECT 1 FROM subculture_event te WHERE te.new_tube_id = t.id ...)`）改选 `SCAN te`（每管扫全表，O(管×事件)）。
+- **更正**：`seed.mjs` 为 `kind='tube'` 的事件写入真实存在的 `new_tube_id`（`tube-((i*7)%tubes)`，与生产形态一致；`result='成功'`、`applied=1` 不变，`realTubeSql` 业务语义不变）；统计分析副本验证 `sqlite_stat1` 变为 `"35000 7"`、计划转为 `SEARCH te USING INDEX idx_subculture_new_tube (new_tube_id=?)`、`buildTubeLocationLookup()` 13,022.8ms → 15.7ms、`collectTodos()` 112.3ms → 115.3ms。**修复前基线（attempt2）与修复后（after-v1311）均使用更正后的同一夹具与种子。**
+- **顺带观察（未改代码，待拍板）**：若真实库 `subculture_event.new_tube_id` 几乎全 NULL 且跑过 `ANALYZE`，生产库也可能命中同一坏计划使待办/提醒变慢（参见「待拍板」）。
+
+### 新增 Added — 测试
+
+- `server/test/v1-30-11-storage-boxes-scope.test.js`（344 行，2 例）：
+  - **语义回归**：以独立单盒 SQL oracle 对照新实现，覆盖 `domain` / `q` / `code` / `exact` / `ids` / `limit` / `offset` / 排序 / `trail` / `path` / 统计字段 / 响应键序 / 异常输入。
+  - **规模复现**：1200 盒 / 81 孔合计约 98,420 节点 / 6000 菌株 / 12,000 管 / 12,000 巡检 / 500 DNA 卡 / 3000 样品夹具；exact `code=BOX-01199` 与 page `limit=50&offset=0` 各 15 次（warm 2）；断言分页统计与 oracle 一致且 **P95 < 100ms**。
+- 修复前失败存证：旧实现下 `语义回归` 通过（修正测试自身两处夹具笔误后），`规模复现` 失败——`exact P50=214.5ms P95=225.94ms`、`page P50=216.15ms P95=221.75ms`，`✖ 规模复现 … 精确查盒 P95=225.94ms 超过 100ms`（`results/prefix-storage-boxes-test.log`）。
+- 修复后：`✔ 语义回归 (318.87ms)`、`[perf v1.30.11] boxes fixture boxes=1200 nodes≈98420 | exact P50=5.63ms P95=6.27ms max=6.27ms | page P50=9.5ms P95=13.92ms max=13.92ms`、`✔ 规模复现 (1033.79ms)`，pass 2 / fail 0（`results/postfix-storage-boxes-test.log`）。
+
+### 测试与验证
+
+- 单测/构建（修复后）：`cd server && npm test` → **344/344 通过**；`cd print-agent && npm test` → **40/40 通过**；`cd client && node --test tests/*.test.ts` → **16/16 通过**；`cd client && npx tsc --noEmit` 通过、`npm run build` 通过；根目录 `npm run verify` → **✅ 全部硬门禁验证通过（static + server tests + client tsc + client build）**（exit 0；`[PASS] Gate 1/3 — 静态安全、UI 风格与卫生扫描全部通过`、`[PASS] Gate 2/3` 后端 `tests 344 / pass 344 / fail 0`、`[PASS] Gate 3a/3 — 前端 TypeScript 类型检查`、`[PASS] Gate 3b/3 — 前端生产构建`（`✓ built in 9.12s`）；日志 `results/postfix-npm-verify.log`）。
+- **M1 同夹具前后对照**（`results/m1-comparison-v1310-vs-v1311.md`；修复前 `baseline-v1310-{daily,growth,stress}-*.json`，修复后 `after-v1311-{daily,growth,stress}-*.json`，`version.app=1.30.11`）：
+  - **响应快照 `snapshotSha256` 三档 30/30 场景全部一致**（语义未变）；三档 `invalid=0`、`write.readbackOk=true`、`repoDataUnchanged=true`、`fixtureQuickCheck=ok`。
+  - `/api/storage/boxes` 三场景 P95（ms，修复前 → 修复后）：
+
+    | 档位 | exact_tail | fuzzy | page |
+    |---|---|---|---|
+    | daily（n=200） | 101.857 → **4.212**（-95.9%） | 100.695 → **8.802**（-91.3%） | 100.687 → **8.270**（-91.8%） |
+    | growth（n=200） | 307.519 → **7.004**（-97.7%） | 312.871 → **13.738**（-95.6%） | 313.604 → **13.438**（-95.7%） |
+    | stress（n=50） | 1386.782 → **24.877**（-98.2%） | 1417.964 → **32.935**（-97.7%） | 1391.662 → **39.300**（-97.2%） |
+
+  - 达标判定：日常档搜索/列表/库位查询类（boxes 三场景 4.2–8.8ms、`isolates_list` 1.22ms、`isolates_search_fuzzy` 3.27ms、`isolates_exact_scan` 4.24ms）**全部 ≤150ms**；增长档同类（boxes 7.0–13.7ms、list 1.15ms、fuzzy 17.70ms、exact 17.43ms）**全部 ≤300ms**。
+  - 同环境其他场景不劣化判定（联合条件「劣化 >10% 且 >20ms」）：无一触发。最接近边界的两项：growth `stats_summary` 793.75 → 814.12ms（**+2.6%，+20.37ms**，涨幅 ≤10% 不触发）；stress `isolates_list` 3.474 → 3.881ms（+11.7%，但 +0.41ms <20ms 不触发）。其余各项变化 -6.6%～+3.5%。daily `isolates_due` 198.41ms、`stats_summary` 163.69ms、`todos` 230.75ms 高于 150ms（修复前即为 203.1 / 170.0 / 231.0ms；属统计/待办/到期类，v1.30.7 口径为 ≤500ms，修复后均 ≤ 修复前）。
+  - 并发 `concurrent_mix_5`：单请求 P95 / 整轮 P95（ms）daily 435.04/447.57 → **335.39/341.26**（吞吐 11.86 → 15.22 req/s）；growth 1885.00/1906.53 → **1545.53/1557.12**（2.69 → 3.26 req/s）；stress 7263.34/7311.66 → **5685.88/5955.28**（0.71 → 0.89 req/s）；三档 invalid 均为 0。
+  - 写入 `write_create_isolate`（n=50，回读核对 true）：daily P95 0.973 → 1.200ms；growth 0.959 → 1.382ms；stress 1.894 → 1.193ms。
+  - 运维附加（16 并发读 + 备份 + 导出，三档 `verified=true`、16/16 读成功、`leftover=0`）：备份耗时 daily 369.8 → 272.2ms、growth 1668.8 → 1433.9ms、stress 6870.1 → 5827.1ms；导出总耗时 daily 206.6 → 165.8ms、growth 841.3 → 761.8ms、stress 2712.2 → 2774.1ms（bytes 与修复前一致）。
+  - 进程 RSS（`run-tier` 整轮观测，含 driver 高负载阶段）：daily overall 峰值 587.1 → 561.7 MiB（driver 阶段中位 445.7 → 409.3）；growth 1092.8 → 1125.6 MiB（中位 670.0 → 659.7）；stress 2195.5 → 2478.2 MiB（中位 1520.8 → 1512.4）。**说明**：driver 高负载阶段峰值超「日常 350 / 增长 650 MiB」在修复前基线即如此；「稳态 RSS」判据由独立 `run-idle.mjs` 15 分钟空闲窗口与 `soak.mjs` 2 小时结果对照：
+- **前序批次「未验证 / 未达标」项本轮复测**（仓库外夹具 `C:\tmp\plb-perf-v1311`，独立临时库；日志与 JSON 在 `results/`）：
+  - **5000 行导出**（`node run-ops.mjs export5000` → `results/ops-export5000-*.json`）：`ok=true`。样品 XLSX 200 / 3,563,201 bytes / 284.6ms，解析 5000 行（首 `BD-2024-000000`、尾 `BD-2024-004999`、唯一 5000）；菌株 XLSX 200 / 1,893,962 bytes / 107.2ms，解析 5000 行（首 `CCC-000000`、尾 `CCC-004999`、唯一 5000）；操作阶段 RSS 峰值 239.2 MiB；`repoDataUnchanged=true`。
+  - **恢复全流程**（`node run-ops.mjs restore-flow` → `results/ops-restore-flow-*.json`）：**27/27 项 PASS**，`ok=true`。取消路径（备份 200 verified → 上传暂存 → pending 有 `stagedAt` → staged/marker 存在 → cancel 200 → pending 清空 → staged/marker 移除 → 菌株总数仍 300）；重启恢复路径（新备份 → 新增 `AFTER-BACKUP-1` 后总数 301 → 暂存该备份 → 重启前库仍有该菌株 → 新服务进程启动日志出现 `[restore] 已应用待恢复备份（留底：pre-restore-…db），当前库已回退` → 重启后 `AFTER-BACKUP-1` 消失且总数回到 300 → pending 清空、staged/marker 移除 → `restore.log` 含 `STAGE by=admin` 与 `RESTORE by=admin` → `pre-restore-*.db` 留底存在 → `/api/health?deep=1` `ok=true, integrity_ok=true` → 主库与留底库 `PRAGMA quick_check` 均 `ok`）。
+  - **15 分钟空闲 CPU + 峰值后 10 分钟回落 + 稳态 RSS**（`run-idle.mjs`，结果 JSON 在 `results/idle-*.json`）：
+    - **daily：通过**（`results/idle-daily-idle-v1311-idle-idle-v1311-daily-2026-12-18T01-05-35-938Z.json`，`ok=true`，`idleCpuPass / steadyRssPass / peakRssPass / fallbackPass` 全 true，`repoDataUnchanged=true`）。60s 静置后 15 分钟空闲窗口（900.77s，4149 采样）：进程 CPU 累计 0.75s → 整机均值 **0.01%**（单核 0.08%）≤2%；空闲窗口 RSS 中位 **96.1 MiB**（P95 157.2，min 95.9，max 157.2）≤350 MiB；随后 `POST /api/dbadmin/backup` 321.1ms `verified=true`、`GET /api/dbadmin/export` 首字节 138.2ms / 总 230.3ms / 23,035,904 bytes（该阶段峰值 102.7 MiB）；整轮峰值 **199.7 MiB** ≤350 MiB；峰值后 10 分钟回落窗口中位 **95.63 MiB**（max 95.6，末值 95.6）≤350 MiB。
+    - **growth：通过**（`results/idle-growth-idle-v1311-idle-idle-v1311-growth-2026-12-18T01-31-39-705Z.json`，`ok=true`，四项检查全 true，`repoDataUnchanged=true`）。60s 静置后 15 分钟空闲窗口（900.6s，4112 采样）：进程 CPU 累计 3.031s → 整机均值 **0.02%**（单核 0.34%）≤2%；空闲窗口 RSS 中位 **103.8 MiB**（P95 322.5，min 102.7；窗口内曾出现一次 391.5 MiB 的瞬时抬升）≤650 MiB；随后 `POST /api/dbadmin/backup` 2618.6ms `verified=true`、`GET /api/dbadmin/export` 首字节 1038.4ms / 总 1396.6ms / 116,043,776 bytes（该阶段峰值 113.1 MiB）；整轮峰值 **391.5 MiB** ≤650 MiB；峰值后 10 分钟回落窗口中位 **105.24 MiB**（max 105.2，末值 105.2）≤650 MiB。
+    - **2 小时 soak：通过**（详见下一条与 `results/soak-daily-soak-v1311-soak-soak-v1311-daily-2026-12-18T01-57-53-069Z.json`；第 30–59 分钟中位 264.41 MiB → 第 90–119 分钟中位 252.60 MiB，**delta −11.81 MiB** ≤ 允许 50 MiB，`ok=true`）。
+  - **2 小时混合负载稳定性**（`soak.mjs daily 120` → `results/soak-daily-soak-v1311-soak-soak-v1311-daily-2026-12-18T01-57-53-069Z.json`，日志 `soak-v1311.log`，退出码 0）：**通过，`ok=true`**。`SOAK-DONE ok=true elapsedSec=7201 errors=0 memory={"complete":true,"windowAMedianMiB":264.41,"windowBMedianMiB":252.6,"windowAMinutes":30,"windowBMinutes":30,"deltaMiB":-11.81,"allowedIncreaseMiB":50,"pass":true} peak=458.8MiB quick=ok repoUnchanged=true`（`appVersion=1.30.11`）。2 秒一轮、5 并发 GET，每 5 轮 1 次 `POST /api/isolates` 写入（`SOAK-DAILY-*` 测试夹具）：共 3587 轮 / **18,652 请求全部 200**（`statuses {"200":18652}`），写入 717 成功 / 0 失败，`errorCount=0`；吞吐 2.59 req/s（0.50 轮/s）。延迟：单请求（n=17935）P50 142.3 / **P95 547.5** / P99 707.3 / max 1948.4ms（mean 207.6）；整轮（n=3587）P50 395.6 / **P95 626.7** / P99 913.3 / max 1948.7ms（mean 436.0）。RSS（7070 采样）：中位 **265.6 MiB**、mean 274.6、P95 327.1、max **458.8 MiB**（wsPeak 458.8 / pmPeak 460.3，min 170.2）；逐分钟中位中 minute 30 = 274.65、minute 59 = 307.30、minute 60 = 273.61、minute 89 = 308.73、minute 90 = 279.95、minute 119 = 239.48。结束 `PRAGMA quick_check` → `ok`；`repoDataUnchanged=true`。**如实注明**：soak 整轮峰值 458.8 MiB 高于日常稳态口径 350 MiB（该口径由 idle 15 分钟空闲窗口 96.1 MiB 证明），soak 判据按规约为窗口增长 `delta = −11.81 ≤ max(15%, 50 MiB)`。
+  - **前序四批端到端回归**（本轮未改任何前序功能代码，按原临时库/原端口/原脚本复跑）：`e2e-v1307` **64/64 通过**（`results/e2e-v1307-rerun-v1311.log`）；`e2e-v1308` **6/6 通过**（`H1/H2/H5` + 只读差异清单 `readOnly=true`，`results/e2e-v1308-rerun-v1311.log`）；`e2e-v1309` `S3 PASS | S2 PASS | S1 PASS | S4 PASS` 且 `server/data` 快照前后不变（`results/e2e-v1309-rerun-v1311.log`）；`e2e-v1310` `D1 PASS | D2 PASS | D3 PASS | D4 PASS` 且 `server/data` 快照前后不变（`results/e2e-v1310-rerun-v1311.log`，假 WebSocket 打印代理 + 内存打印替身，端口 7833/7834）。
+- 版本号三处同步（`client/src/version.ts` = `1.30.11`、`client/package.json` = `1.30.11`、`CHANGELOG.md` 本条）。
+
+### 已实现 / 已实测通过 / 未验证 / 未达标 / 待拍板
+
+- **已实现**：M1 `GET /api/storage/boxes` 作用域化（只读盒行 + 祖先按需批量回溯 + 仅当页统计；无新索引、无 schema 变更、语义不变）；`server/test/v1-30-11-storage-boxes-scope.test.js` 2 例；M2 夹具更正与前后对照报告（仓库外）；版本号 1.30.11。
+- **已实测通过**：修复前失败 → 修复后通过（规模复现 P95 225.94ms → 6.27ms）；server 344/344、print-agent 40/40、client 16/16、tsc、build；前后对照 30/30 快照 sha256 一致且其他场景不触发劣化联合条件；5000 行导出；恢复全流程 27/27；三档备份竞争（16 并发读 + 备份 verified）；前序四批 E2E 回归（64/64、6/6、S1–S4、D1–D4）；daily 15 分钟空闲实测（整机 CPU 0.01%、稳态 RSS 中位 96.1 MiB、整轮峰值 199.7 MiB、回落中位 95.63 MiB）；growth 15 分钟空闲实测（整机 CPU 0.02%、稳态 RSS 中位 103.8 MiB、整轮峰值 391.5 MiB、回落中位 105.24 MiB）；2 小时混合负载 soak（3587 轮 / 18,652 请求全部 200、写入 717/0、errors=0、quick_check ok、窗口增长 delta −11.81 MiB ≤50 MiB，中位 RSS 265.6 MiB）；`npm run verify` 全绿 exit 0（Gate 1/2/3a/3b，server 344/344）。
+- **未达标 / 超线（如实记录）**：压力档除 boxes 外的统计/待办/到期仍高（`isolates_due` 1935.22ms、`stats_summary` 1594.02ms、`stats_preservation_risk` 2129.77ms、`todos` 4075.51ms、混合并发单请求 P95 5685.88ms、吞吐 0.89 req/s）；压力档进程 RSS 峰值 2478.2 MiB（修复前 2195.5，+12.9%，新实现临时 Map 略多）；daily `isolates_due`/`stats_summary`/`todos` 198.41 / 163.69 / 230.75ms（修复前即 >150ms，v1.30.7 口径为 ≤500ms）；growth 同类 950.83 / 814.12 / 1060.38ms（≤1200ms 内）；daily 空闲/回落/峰值 RSS 均达标；growth 空闲/回落/峰值 RSS 均达标（峰值 391.5 ≤650 MiB）；**soak 窗口增长已达标**（delta −11.81 MiB ≤ 允许 50 MiB，`memory.pass=true`；另如实注明 soak 期间整轮峰值 458.8 MiB 高于 350 MiB 日常稳态线，soak 判据为窗口增长、稳态口径由 idle 96.1 MiB 证明）。
+- **未验证**：真实局域网 / 手机弱网端到端（本轮为 loopback 模拟，不得称 LAN 验收）；真实打印机出纸与真实打印代理长时常驻（红线禁止触碰真实打印机）；手机真机摄像头扫码；真实浏览器 DOM 交互；生产服务 8443 重启与生产库 `server/data/resourcetrack.db`；生产数据形态下性能（合成分片夹具）；压力档仅 50 采样（按本批规约「压力档 50 次参考」）。
+- **待拍板**：① `subculture_event.new_tube_id` 几乎全 NULL 且跑过 `ANALYZE` 的库存在 `realTubeSql` 命中坏计划（`SCAN te`）风险，是否做检索侧/统计侧加固（不改业务语义、不自动改生产数据）；② 存量只读差异清单（H1–H5、D4）是否修订；③ 第四批 C1–C2 配置与发布完整性未获授权、未动；④ `BatchRecord`「菌株号→孔位」清单延后勿动；⑤ 日常/增长 driver 高负载阶段 RSS 峰值高于 350/650 MiB（基线即如此）是否列为下一轮优化项（统计/待办/到期查询优化）；⑥ Git commit / push 待用户明确说「推一下」。
+
+---
+
+## [1.30.10] - 2026-12-17（打印可靠性整改 第三批 D1–D4）
+
+> 在 v1.30.9 未提交工作区之上继续整改；**未提交 Git、未重启生产服务、未写生产库、未触碰真实打印机/8443 进程**。所有验证使用全新独立临时库并显式设置 `PLB_DB_PATH`（`PLB_DATA_DIR` 同指向临时目录）；打印验证只用假 WebSocket 打印代理与内存打印替身（`C:/tmp/plb-e2e-v1310/e2e.mjs`，独立端口 7833/7834）。
+
+### 修复 Fixed — D1 重连未注册时补打不执行（P1）
+- 服务端 `server/src/routes/print.js` 区分代理三态：待注册（WS 已连但未发 `register`，`registered === false`）、已就绪旧版（`configApi` ≤1）、已就绪新版（`configApi ≥2`）。`isReady()` 仅在连接打开且已注册时为真；未注册代理不出现在 `GET /api/print/printers`、不参与自动选代理、`dispatchJobToAgent` 返回 `skipped:true` 不占用不发送；已连接未注册期间显式改派返回 409「指定的打印代理已连接但尚未完成注册…」且任务不变。
+- 待注册代理完成 `register` 后：写入归属信息、同步打印机、推送配置，并对 `status='pending' AND dispatched=0 AND (agent_id=? OR agent_id IS NULL)` 的队列自动补发（`redispatch`），不重发已占用或已终态任务。
+- 补打按协议区分编号：新版代理每次派发递增 `dispatch_attempt`（首次 1，补打 2…），旧版代理（`configApi` ≤1 或缺省）保持 0 不变；同编号重发由打印代理 `PrintDeduper` + `print-queue` 去重，内存替身仅执行一次并回放既有结果。
+- `schema.js` 幂等新增列：`dispatch_attempt`、`unconfirmed_dispatch`、`last_dispatched_at`、`last_dispatched_agent_id`、`last_dispatched_attempt`（存量 `unconfirmed_dispatch` 归一为 0）；存量任务保留原代理与编号，不自动全量重发，只有显式补打才重新派发。
+
+### 修复 Fixed — D2 发出后跟踪写失败返回 500（P1）
+- 派发占用改为单条 `UPDATE` 原子持久化未确认状态与归属（`status='queued' AND dispatched=1`、`agent_id`、`dispatched_at`、`dispatch_attempt`、`unconfirmed_dispatch=1`、`last_dispatched_at/agent_id/attempt`），随后才发送；发送成功后不再有必需写库动作，避免「已发出但响应 500」。
+- 占用写失败（含 `POST /api/print` 与补打）：返回 200 且任务保持 `pending/dispatched=0`、零发送，响应带 `delivered:false` 与 `dispatchError`（含原因），并写 `REPRINT_DISPATCH` / `PRINT` 审计 `delivered:false` + `dispatchError`。
+- 发送抛错：按条件回滚（`status='pending' AND dispatched=1` 且归属与编号匹配才恢复前值：`pending/dispatched=0/dispatched_at=NULL`、恢复占用前的未确认三元组），保留目标归属与递增后的编号；任务回到待派发队列，提示「发送到打印代理失败，任务已回到待派发队列」。
+- 回滚失败（不确定是否已送达）：保持 `queued/unconfirmed_dispatch=1`，响应带 `needs_check:true` 和明确核查文案（先到打印代理所在工位核对是否已出纸，不要直接重复补打），审计 `check_required:true`；迟到/过期编号或缺少编号的新版回执返回 409 且不改任务，正确编号回执结单并清 `unconfirmed_dispatch`。
+- 发送后派发审计（`REPRINT_DISPATCH`）写失败：不再 500，响应仍 200，由 `audit.js` 旁路写入临时数据目录 `audit-failures.log`（含 `table_name/record_id/action/before_json/after_json/error`）。
+
+### 修复 Fixed — D3 P2 改派失败后核查工位错位（P2）
+- 独立保存「最后未确认派发的工位、时间、编号」（`last_dispatched_agent_id/last_dispatched_at/last_dispatched_attempt`），与当前排队归属 `agent_id` 分离：A 未确认 → 显式改派 B 即使发送失败（队列归属变为 B、编号递增），未确认三元组仍指向 A；`GET /api/print/jobs` 派生 `unconfirmed_agent_id / unconfirmed_attempt`，补打响应同步返回 `unconfirmed_dispatch / unconfirmed_agent_id / unconfirmed_attempt / dispatched_at`。
+- 客户端 `client/src/pages/print/reprint-view.ts` 新增 `reassignUnconfirmedFromResponse` 与 `buildReassignCheckView`：排队归属显示当前代理 B，核查提示、确认勾选文案只指向“上次未确认派发工位”A（含时间与编号），不混入 B；时间/编号/工位缺失时明确显示「未知」「未知工位（待人工核对）」「编号 未知」，不按当前可变记录或默认值冒充已知；`PrintCenter.tsx` 展示该核查信息并兼容既有无未确认提示。
+
+### 修复 Fixed — D4 P2 升级前的未确认提示丢失（P2）
+- 新增 `server/src/services/print-dispatch-audit.js`：`analyzePrintDispatchGaps` 将存量任务分为六组——可靠未确认（`reliable_unconfirmed`，有审计证据还原出的上次派发工位/时间/编号）、已结清（`settled`）、已结（`closed`）、从未派发（`never_dispatched`）、未知（`unknown`，无可信证据）、在途排队（`live_queued`）；每条给出 `stationKnown/timeKnown/attemptKnown`，不按当前可变 `agent_id` 猜。
+- `runPrintUnconfirmedBackfill` 幂等回填：marker 存 `app_setting['migration.print_unconfirmed_backfill_v1_30_10']`（版本、时间、各分组计数）；仅对可靠未确认且仍 `pending/dispatched=0` 的行写入 `unconfirmed_dispatch=1` 与 `last_dispatched_*` 三元组；已结/已结清/从未派发/未知/在途排队与本轮不明确的行一律不改、不重发；`schema.js` 启动迁移时调用并打印一行摘要（失败不阻断启动、下次重试）。
+- 新增只读差异清单脚本 `scripts/print-dispatch-audit.mjs`：`--db <路径>`（或 `PLB_DB_PATH`）以 `readOnly:true` 打开，按六组输出 JSON 与派生字段；缺路径退出 2；默认拒绝直接检查生产库路径 `server/data/resourcetrack.db`（退出 3，需显式 `--allow-production` 仅用于门禁对照）；不写任何数据、不改库文件。
+
+### 测试与验证
+- 修复前失败输出已保存：`C:\tmp\plb-e2e-v1310\before-fail-server.txt`、`before-fail-client.txt`。新增 `server/test/v1-30-10-print.test.js` 14 例（D1 a–d、D2 a–e、D3 a–b、D4 a–c）、`client/tests/print-reassign.test.ts` 4 例（D3 界面纯逻辑：映射、A/B 分离、未知项不冒充、无未确认保持原文案）。
+- 后端全量 `cd server && npm test` → **342/342 通过**（含 v1.30.10 新增 14 例）；`cd print-agent && npm test` → **40/40 通过**；`cd client && node --test tests/print-reassign.test.ts tests/scan-logic.test.ts` → **16/16 通过**；`cd client && npx tsc --noEmit && npm run build` → 通过；根目录 `npm run verify` → **✅ 全部硬门禁验证通过（static + server tests + client tsc + client build）**。
+- 独立临时库端到端 `node C:/tmp/plb-e2e-v1310/e2e.mjs`（日志 `C:/tmp/plb-e2e-v1310/e2e-run-20261217-194734.log`）→ 全部 PASS，`[SUMMARY] D1 PASS | D2 PASS | D3 PASS | D4 PASS`，运行前后 `server/data` 与 `server/data/backups` 快照一致：
+  - D1：待注册代理不派发、注册后自动补发新编号（attempt 1）且内存替身执行一次；同消息重放不重复执行（回执 409 重放）；旧版 `configApi=1` 与新注册缺省旧协议保持编号 0 且无 attempt 回执放行；新版编号 1→2、迟到编号 1 回执 409、缺编号回执 409、编号 2 回执 200 结单；显式改派到已连接未注册代理 409 且任务与审计不变。
+  - D2：用 SQLite 触发器模拟占用写失败→200、pending 零发送、`REPRINT_DISPATCH` 记录原因；用预加载脚本模拟 `ws.send` 抛错→条件回滚 pending、保留归属与递增编号；新建打印发送失败→200 + `dispatchError` + `PRINT` 审计；发送后派发审计写失败→仍 200 且 `audit-failures.log` 含完整 JSON；发送抛错且回滚失败→保持 queued/unconfirmed、`needs_check` 与核查文案、审计 `check_required`；断线后重开提示带上次未确认工位/时间/编号，pending 后迟到回执 409。
+  - D3：A 未确认 → 显式改派 B 发送失败 → 审计、`GET /api/print/jobs`、补打响应与 `reprint-view` 界面纯逻辑均显示排队归属 B、上次未确认工位指向 A（时间 T1 · 编号 #1）；B 离线再补打仍指向 A；未知项显示「未知工位（待人工核对）」「时间 未知」「编号 未知」。
+  - D4：旧结构库（无 5 新列、无 marker）8 条夹具（已取消/已完成/已结清/从未派发/未知/3 条可靠）：只读 CLI 分组 3/1/2/1/1/0、sha256 前后一致、负例退出码 2/3；首次启动回填 3 条并打印「回填 3 条，未知待人工核对 1 条」，未知 1 条不改但有报告，业务列与状态分布 `pending 6 / completed 1 / cancelled 1` 不变；重启不重复回填（无日志、行与 marker 不变），API 派生字段与无代理补打提示正确。
+- 版本号三处同步（`client/src/version.ts`、`client/package.json`、`CHANGELOG.md`）。
+
+### 待办 TODO（本版本未完成 / 未验证 / 待拍板）
+- **后续批次未实施**：第五批 M2→M1 性能测量与优化、第四批 C1–C2 配置与发布完整性（均等待用户授权；本轮无任何 git commit/push）。
+- **存量数据只读差异待拍板**：`scripts/print-dispatch-audit.mjs` 仅输出只读清单；D4 迁移只对「有可靠证据且未决 pending」写入未确认三元组，其余未知/已结/已结清/从未派发/在途排队仅报告、不自动改数据、不重发；存量异常纠偏（含 H1/H2/D3/D4 的存量项）属数据修订需另批；不自动移动库存、改历史标签、补打任务或批量发通知。
+- **未验证**：未重启生产服务（8443）、未写生产库 `server/data/resourcetrack.db`、未触碰真实打印机/真实出纸；E2E 为真实服务进程 + 独立临时库 + 假 WebSocket 打印代理 + 内存打印替身，未做真机出纸、真实浏览器 DOM 交互、局域网弱网与长时间稳定性验证；`print-agent` 代码本轮未改（沿用既有协议与去重实现，已跑其单测）。
+- 未知项界面文案（「未知工位（待人工核对）」/「时间 未知」/「编号 未知」）在无证据时不冒充已知，后续若现场需要补充人工核对入口属新需求。
+
+---
+
+## [1.30.9] - 2026-12-17（扫码及提交可靠性整改 第二批 S1–S4）
+
+> 在 v1.30.8 未提交工作区之上继续整改；**未提交 Git、未重启生产服务、未写生产库、未触碰真实打印机**。所有验证均使用全新独立临时库并显式设置 `PLB_DB_PATH`（数据目录 `PLB_DATA_DIR` 同指向临时目录）。
+
+### 修复 Fixed — S1 连续扫码静默丢码（P1）
+- 新增纯逻辑扫描队列 `client/src/scan/queue.ts`（`createScanQueue`）：同一时间只处理一个码，忙时到达的**不同码按到达顺序排队**依次处理，不再因 `scanBusyRef` 静默丢弃；同码在 2500ms 窗口内防抖（`trim + lowerCase` 归一，空码忽略）；候选/冲突弹窗期间可 `pause()`/`resume()`，暂停期间新码仍入队等待、不丢失；`whenIdle()` / `state` / `subscribe` 提供当前处理码与待处理数；处理函数异常交给 `onError` 明确提示并继续处理后续码，不会卡死队列。
+- 各扫码入口统一接入队列并展示「当前处理码 + 还有 N 条排队中（不会丢码）」状态：`BatchRecord.tsx`（菌株扫码与冻存盒扫码各一条队列）、`Locations.tsx`、`StorageOverview.tsx`、`ScanRegister.tsx`、`Inspection.tsx`；`Scan.tsx` 的 `ScanDialog` 新增可选 `pending`/`active` 展示排队数（摄像头扫码弹窗内可见）。
+- 每个号码都有明确处理结果（成功 / 重复 / 未找到 / 冲突 / 失败），失败通过 toast/日志给出原因；连续 20 个不同码在 50–1500ms 随机抖动下全部按序处理，0 丢弃。
+
+### 修复 Fixed — S2 回车/搜索按钮绕过冲突核对（P1）
+- 新增共享精确解析器 `client/src/scan/resolve.ts`（`resolveScanCode`）：服务端精确优先，并行查询 `GET /api/isolates?q=&exact=1` 与 `GET /api/storage/boxes?domain=isolate&code=&exact=1`，客户端再按 `trim + lowerCase` 精确过滤去重。
+- 精确命中恰好 1 株且无同码冻存盒才自动添加菌株；同时精确命中菌株与冻存盒（如 `SAME`）一律返回 `ambiguous`（`reason: 'both'`，或多株 `multi-isolate` / 多盒 `multi-box`），必须弹候选核对框由用户点选；`canPickBox` 只决定唯一精确盒命中时能否直接选盒，任何情况下都不绕过精确冲突判定。
+- `BatchRecord.tsx`（扫码 / 搜索框回车 / 搜索按钮）、`Inspection.tsx`（扫码 / 搜索框回车 / 「加入」按钮）、`ScanRegister.tsx`、`Locations.tsx`、`StorageOverview.tsx` 三入口共用同一解析结果，不再出现「扫码报冲突、回车却直接 `add:SAME`」。
+- 查询失败（网络异常 / 非 2xx / 超时）返回 `error` 明确报错，绝不误加、也不误报「未找到」；模糊候选仅展示由用户点选，不自动添加。
+
+### 修复 Fixed — S3 存量重码盒单个放回失败（P2）
+- `server/src/routes/locations.js` 的 `PATCH /api/locations/:id`：仅当 `kind='box'` 且请求含 `code`、编码规范化（`trim + lowerCase`）后非空且**与当前编码确实不同**时才在同域查重（排除自身，冲突 400 同文案）；仅改名 / 仅移动 `parent_id` / 回传大小写或首尾空格等价的编码不再误拦存量重码盒，与批量 `POST /api/locations/put-back` 口径一致。
+- 存量重码盒保留旧编码、不自动修改标签；真正把编码改为与他人重复的新码仍 400 且原记录不变；跨域同码旧的允许规则保持不变。
+- 既有权限（operator 不能改名、仅可放回且写 `put_back_box` 审计）、审计与事务回滚全部保留；审计写入失败时整笔回滚，重试成功后审计正常落库。
+
+### 修复 Fixed — S4 提交期间新增号码被错误清空（P1）
+- 新增客户端批次状态机 `client/src/scan/batchSubmit.ts`（`createBatchState` / `batchAddItem` / `batchRemoveItem` / `batchPendingNew` / `batchBeginSubmit` / `batchApplyResponse` / `batchApplyFailure`）：每次提交冻结独立快照 `snapshotIds`；成功响应只移除本次实际处理完成的 `processedIds`，提交期间新增的条目完整保留到下一次提交；部分成功（200 带 `unplaced` 或 409 满盒）只移除已处理项；400 / 校验失败不移除任何条目；超时 / 断网 / 5xx 置 `lastUncertain` 保留全部列表并提示结果未确认，同参数重试复用同一 `client_request_id`（仅当旧快照项仍在且参数未变），参数变化或旧项已移除时换新键。
+- 服务端 `work-records.js` 新增可选 `client_request_id`（`trim` 后 1–128 字符，不传保持旧行为）；`schema.js` 幂等新增 `work_record_dedupe(user_id, request_id, status, response_json, created_at)` 表（主键 `user_id + request_id`）。幂等查询在全部参数校验通过之后、业务写入之前；业务写入与幂等缓存落库在同一事务，回滚则键不被占用；重复提交同一键直接回放首次响应（200 或 409），不重复写 `work_record` / `subculture_event` / 管 / 审计；400 校验失败不占键。
+- 满盒 409 响应补充 `requested`、`unplaced`、`processedIds`（仅 `historyOnly` 留痕项仍在 409 时视为已处理），与部分成功 200 响应的 `historyOnlyCount / placed / unplaced / processedIds` 字段兼容；`work_record` / 事件 / 管 / 孔位业务规则（守卫、历史只留痕、同日停保、状态恢复等）保持不变。
+- `BatchRecord.tsx` 接入批次状态机：提交中显示「本次 N 株」、期间新增数量「期间新增 M 株（保留下次提交）」；结果未确认时列表不清空并提示重试沿用原提交编号、不会重复登记；提交期间继续支持扫码（队列不取消）。
+
+### 测试与验证
+- 新增 `client/tests/scan-logic.test.ts` 12 例（S1 4 例 + S2 3 例 + S4 5 例）：`cd client && node --test tests/scan-logic.test.ts` → **12/12 通过**。
+- 新增 `server/test/v1-30-9-locations.test.js` 2 例、`server/test/v1-30-9-work-record.test.js` 3 例（修复前失败可复现原问题，修复后通过），并入 `cd server && npm test` → **328/328 全绿**。
+- 独立临时库端到端验证 `C:/tmp/plb-e2e-v1309/e2e.mjs`（`fs.mkdtempSync('run-')` 新建目录与 `resourcetrack.db`，显式 `PLB_DB_PATH`、`PLB_DATA_DIR=runDir`，独立服务进程 :7832，预置 `backup.enabled=false`，不碰生产库/8443/真实打印机/`server/data`）：全部 PASS，运行前后 `server/data` 与 `server/data/backups` 文件快照一致。
+  - S3：operator 单盒放回存量重码盒 200 + 旧码不变 + 审计含 before/after 与 operator；仅改名不拦；operator 批量放回 200 `moved:1` + 审计；改为新重码 400；改为新唯一码 200、大小写/空格重码 400；operator 改名 403；SQLite 触发器模拟审计写入失败返回 500 且位置回滚、移除触发器后重试 200 审计 1 条。
+  - S2：真实服务端精确碰撞（1 株 + 1 盒同码）在 `resolveScanCode` 对原码/小写/带空格/`canPickBox` 两种取值均返回 `ambiguous reason:'both'`；三入口共用同一解析结果；单株自动加、单盒按 `canPickBox` 处理、模糊候选、未找到、真实死端口 `http://127.0.0.1:1` 返回 `error` 不误加、Phase1 成功但 Phase2 异常仍返回 `error`。
+  - S1：20 个不同码突发（50–1500ms 抖动，总耗时约 10.29s）20/20 按序处理 0 丢弃；假时钟验证 2500ms 同码防抖与空码忽略；冲突后暂停队列、2 个新码待处理、恢复后按序处理；success / duplicate / conflict / not-found / 查询失败 / handler 异常 / success 每码均明确结果且队列不卡死。
+  - S4：**连续 100 轮交叉提交与扫码**（10 周期 × 10 场景，共 140 次提交尝试 = 100 主提交 + 40 重试，250 次扫码）：覆盖 200 成功、部分放入（200 带 unplaced）、满盒（409 部分处理）、参数校验 400、积压清零、响应丢失后重试、超时中止后重试、假 500 后重试、发送前失败后重试；每轮核对真实临时库不变量（每菌株事件 ≤1、未在列表必已落库、在列表且未确认必在 `lastUncertain.snapshotIds`、已移除必在响应 `processedIds` 且属于快照、在途扫码始终保留），最终核对 DB：`work_record=81`、`work_record_dedupe=90`（200:80，409:10）、S4 事件 249 条无重复、在存管与孔位 30/30 唯一且日期一致、满盒槽位未被覆盖、400 请求无幂等行、operator 列表 81 条与库中 id 集合一致；结果 **0 未提示丢失 / 0 重复登记 / 0 错误清空**。
+- `cd client && npx tsc --noEmit && npm run build` → 通过；根目录 `npm run verify` → **✅ 全部硬门禁验证通过（static + server tests + client tsc + client build）**。
+- 同步核查其它扫码入口：`Isolates.tsx`、`fta/Samples.tsx`、`FileHub.tsx` 无同类「忙时直接 return 丢弃」/精确冲突分叉，本轮未改动；`shared.tsx` 未改。
+- 版本号三处同步（`client/src/version.ts`、`client/package.json`、`CHANGELOG.md`）。
+
+### 待办 TODO（本版本未完成 / 未验证 / 待拍板）
+- **后续批次未实施（等待用户后续选择顺序）**：第三批 D1–D4（打印可靠性）、第五批 M2→M1（性能测量与优化）、第四批 C1–C2（配置与发布完整性；C2 提交/推送未获授权，本轮未执行任何 git commit/push）。
+- **存量异常数据未自动纠正**：只保留只读差异清单，不自动修改生产数据；是否修正待用户拍板。
+- 生产服务（8443）未重启、未写入生产库、未触碰真实打印机/真实出纸；S1–S4 端到端为真实服务 + 真实临时库 + 真实客户端逻辑模块验证，未做真实浏览器 DOM 交互/手机真机摄像头/局域网弱网/长时间稳定性验证；S2「三入口等价」通过共用同一解析器验证。
+- 既有 `server/data` 未修改（端到端运行前后快照一致）。
+
+---
+
+## [1.30.8] - 2026-12-17（台账一致性整改 第一批 H1–H5）
+
+> 在 v1.30.7 未提交工作区之上继续整改；**未提交 Git、未重启生产服务、未写生产库、未触碰真实打印机**。
+
+### 修复 Fixed — 台账一致性 H1（人工状态更正来源）
+- 新增 `isolate_status_correction` 表（`schema.js` 幂等建表 + `(isolate_id, effective_date DESC)` 索引），独立记录人工状态更正：`PATCH /api/isolates/:id` 写 `source='manual_patch'`，`POST /api/isolates/batch` 写 `source='manual_batch'`，含 `from_status/to_status/effective_date/created_by/created_at`；同状态重复提交不新增记录，原 `isolate.status_date` 与 `audit_log` 保留。
+- `server/src/services/isolate.js` 的守卫基准纳入人工更正日期（`effectiveStatusDate` / `operationBaseDate`），无 `last_activation_date` 的菌株较早停保补录不得覆盖人工设置的状态；新建菌株无活化日期、无人工更正、无有效事件时保留 P2-15 例外。
+
+### 修复 Fixed — 台账一致性 H2（未成功事件）
+- `POST /api/isolates/:id/subcultures` 对 `result='未成功'` 强制 `applied=0`；关联新管固定 `status='移出'`、`storage_node_id=NULL`，不占孔、不校验孔位、不推活化时钟、不恢复状态、不关闭待办与提醒、不阻挡之后更晚日期的停保补录；响应仍保持 `historyOnly:false / autoRestored:false / restoreSkipped:false` 兼容既有调用方（v1-30-2 A2）。
+
+### 修复 Fixed — 台账一致性 H3（有效事件 + 不可变业务日期闭环）
+- 新增共享口径 `server/src/services/event-ledger.js`：`effectiveEventSql`（`applied=1` 且非「未成功」）、`realTubeSql`（排除移出及关联未生效/未成功事件的管）。
+- `todos.js` / `reminders.js` 的待办窗口与提醒基准统一只认有效事件与不可变业务日期（JS 归一化后取最大日期，避免混合日期文本比较误判）：仅 `return_date` 或仅 `new_tube.filled_date` 的成功转管同样正确闭环；巡检办结只认 `category='plate'`；`activate` 填管办结排除历史留痕管 / 失败事件关联管，不再误闭环。
+
+### 修复 Fixed — 台账一致性 H4（真实冻存管判定）
+- `todos.js` 的位置查找、`activate.to_tube` 办结及 `reminders.js` 的填管/在存介质查询统一用 `realTubeSql`：历史留痕管回填 `storage_node_id` 后仍为 `status='移出'` 时不复活、不关待办/提醒；无关联事件或 `status='耗完'` 的真实手工管、操作员合法放回照常闭环；回填操作审计保留。
+
+### 修复 Fixed — 台账一致性 H5（业务日期快照 + 存量只读差异清单）
+- `subculture_event` 幂等新增 `business_date` / `business_date_source` 列及 `idx_subculture_new_tube` 索引。写入时固化快照：`work-records.js` 写 `business_date=op_date`、`source='op_date'`；`subcultures` 按 `activation_date > return_date > new_tube.filled_date` 取值，未提供日期则快照为 NULL。
+- 读取时优先快照，旧事件无快照时仅回退自身 `activation_date`/`return_date` 并归一化，**不再回退可变的 `tube.filled_date`**；`latestAppliedEventDate` 不再 JOIN `tube`。之后编辑关联管装管日期不会追溯改变事件业务日期与状态守卫基准；旧事件缺快照且无自身日期按「未知/待人工核对」处理（不按默认值假装已知）。
+- 新增只读差异清单服务 `server/src/services/ledger-diff.js` 与脚本 `server/scripts/ledger-diff.mjs`（必须显式 `PLB_DB_PATH`，`readOnly:true` 打开，输出 JSON）：分类列出无快照事件、未知业务日期事件、未成功仍标已生效事件、失败事件仍活跃的管、回填孔位的历史留痕管、缺少来源更正记录的状态日期，不修改任何数据。
+- 客户端事件日期展示（`client/src/pages/OpLog.tsx`、`client/src/pages/isolate/Isolates.tsx`）优先展示 `business_date`，缺失时回退自身日期，仍无可信日期显示「未知/待人工核对」并给悬浮说明（只使用现有主题类与令牌）。
+
+### 测试与验证
+- 新增 `server/test/v1-30-8-ledger.test.js` 6 例（H1–H5 及只读差异清单）；修复前 6/6 失败可复现原问题，修复后 6/6 通过。
+- `cd server && npm test` → **323/323 全绿**（317 基线 + 6 新增）。
+- `cd client && npx tsc --noEmit && npm run build` → 通过。
+- 根目录 `npm run verify` → **✅ 全部硬门禁验证通过（static + server tests + client tsc + client build）**。
+- 独立临时库端到端冒烟 `C:/tmp/plb-e2e-v1308/e2e.mjs`（脚本新建 `C:/tmp/plb-e2e-v1308/e2e-<stamp>.db` 并显式 `PLB_DB_PATH`，真实服务进程 :7831，不触碰生产库/8443/真实打印机）：**6/6 通过**，覆盖真实 HTTP 的 H1（人工更正 + 审计 + 较早停保留历史）、H2（未成功事件 applied=0 + 不占孔 + 待办保留）、H5（快照固化 + 编辑关联管不追溯改基准）与只读差异清单脚本（`readOnly:true`、运行前后全表 JSON 一致）。
+- 版本号三处同步（`client/src/version.ts`、`client/package.json`、`CHANGELOG.md`）。
+
+### 待办 TODO（本版本未完成 / 未验证）
+- **后续批次未实施（等待用户后续选择顺序）**：第二批 S1–S4（扫码及提交可靠性）、第三批 D1–D4（打印可靠性）、第五批 M2→M1（性能测量与优化）、第四批 C1–C2（配置与发布完整性；C2 提交/推送未获授权，本轮未执行任何 git commit/push）。
+- **存量异常数据未自动纠正**：只提供只读差异清单（`server/scripts/ledger-diff.mjs`），是否修正及修正口径待用户拍板；不自动修改生产数据。
+- 生产服务（8443）未重启、未写入生产库、未触碰真实打印机/真实出纸（打印相关场景本轮未涉及）；真机摄像头/局域网网络、长时间稳定性等未在本批验证。
+- 未修改 `GET /api/isolates?attention=1` 既有「最近事件未成功标红」兼容语义；`eventBusinessDateSql` 辅助函数暂留未引用。
+
+---
+
+## [1.30.7] - 2026-12-16（第三方审计整改）
+
+> 基线 v1.30.6（Git HEAD `51d2fd8`），按 gpt 审计 15 项 + ⑥ 性能方案整改；**未提交 Git、未重启生产服务、未写生产库**。
+
+### 修复 Fixed — ① Excel 导入（P1-10 / P2-13）
+- **非法经纬度不再覆盖已有正确坐标**：`server/src/services/fta-import-excel.js` 对「非数字 / 超范围」经纬度一律忽略该列、保留原值（新建记录仍可为空），不再把已有正确坐标置 NULL；合法纠错照常覆盖。
+- **异常全量回显**：`POST /api/excel/import` 的 `gpsRejected` 不再截断到 50 条，并新增 `gpsRejectedTotal`；非数字坐标同时进入 `warnings`（不误报「两列填反」）；`errors` 新增 `errorsTotal` / `errorsTruncated`（仍最多列前 50 条）。
+- `ImportModal.tsx` 同步展示全量明细与总数。
+
+### 修复 Fixed — ② 扫码与冻存盒（P1-11 / P1-12 / P1-13 + N1 / P2-11）
+- **服务端精确查盒**：`GET /api/storage/boxes` 新增 `?code=` 与 `?exact=1`（按盒编码或盒名 trim、不区分大小写完全匹配；过滤在分页切片前执行，501+ 盒也能直接命中；带检索词时精确命中排前；每行附 `trail` 祖先链）。`?q=` 模糊搜索、`?ids=` 预填、operator 菌域隔离保持兼容。
+- **服务端精确查菌株**：`GET /api/isolates` 新增 `?exact=1`（仅 `isolate_no` trim、不区分大小写完全相等）；默认仍按 `isolate_no/region/source_org` LIKE 模糊搜索。
+- **冻存盒选择器改服务端搜索/分页**：`BatchRecord.tsx` 不再只在本地已加载盒里过滤；防抖查询、`加载更多`、总额提示；新建盒后按 id 回读最新行并自动选中。
+- **扫码统一改为「服务端精确优先 → 模糊候选人工核对」**：新增 `client/src/boxLookup.ts` 与共享候选核对弹窗 `client/src/components/ScanCandidateModal.tsx`；`BatchRecord.tsx`、`Locations.tsx`、`StorageOverview.tsx` 三处扫码共用。精确唯一命中才自动选中/添加；精确命中多个（同名/同码/存量重复编码）、精确未中而模糊命中、或菌株与冻存盒同码冲突时，一律弹候选列表展示名称/编码/路径/菌株号，由用户点选；不会自动选中模糊结果。非「转冻存管」操作扫到冻存盒时明确提示不选盒。
+- **批量录入搜索框操作边界**：仅输入/扫到的菌株号完全一致（且不是某冻存盒编码/盒名）才自动添加；单条模糊命中不自动添加，多条提示在下方点选。
+- **改盒编码查重与行列校验同口径**：`POST /api/locations` 与 `PATCH /api/locations/:id` 冻存盒编码同域 `trim + 不区分大小写` 查重（排除自身；空编码跳过；跨域同码允许），重复 400 并指明占用盒名；`PATCH` 仅当本次显式给出 rows/cols 时校验合并后范围（行 1–26、列 1–60 正整数），历史脏盒仅改名/移动不被误拦。
+- **建盒 / 改盒 / 放回同事务**：`POST` 建盒 + 自动生成孔位 + operator CREATE 审计、`PATCH` 更新 + 补孔位 + operator put_back_box 审计均在同事务；中途失败整笔回滚，不再残留半成品盒/孔位/审计。
+- **`GET /api/locations` flat 列表**补 `total` / `limit` / `offset`（默认仍 500 条上限，root/parent 分支不变）。
+
+### 修复 Fixed — ③ 打印可靠性（P1-16 / P1-17 / P1-18 / P2-14）
+- **P1-16 代理端重复消息不再重复出纸**：`print-agent/dedup.js` 的 `PrintDeduper` 在原有「窗口内已打印」之外，新增排队/执行中（`queuedAttempts` + `inFlight`）拒绝：同一任务同 attempt 还在等待或正在打印时，重复到达的 WS 消息直接跳过（不打印、不提前回执、不打乱顺序），不再像旧实现那样对执行中任务重复 `notifyUpdate` 或把第二次消息重复入队。
+- **P1-17 重复消息只回放真实结果**：`done()` 记录每个 `(jobId, attempt)` 的真实结局（`completed` / `error` / `cancelled`，旧调用缺省视为 `completed`），`resultOf()` 按窗口与 FIFO 上限同步过期/裁剪；新增 `print-agent/print-queue.js` 串行队列包装——重复到达时回放真实结果（失败/取消绝不回放成功），排队中/执行中/被更新 attempt 取代的消息静默忽略；handler 抛出异常时兜底上报一次 `error` 并记录，后续重复也只回放 `error`。`main.js` 的 WS `print` 分支、取消路径、打印完成路径统一改为经 `printQueue` 与 `printDeduper.done(..., 真实结果)`。旧 attempt 被新 attempt 取代后丢弃且重复静默；新代理重连重放已收尾任务只回执不重打；旧代理/老任务（无 attempt / attempt=0）行为不变。
+- **P1-18 回执闸门覆盖 attempt=1**：`POST /api/print/update` 对在线 `configApi>=2` 代理的无 attempt 回执闸门由 `jobAttempt > 1` 改为 `jobAttempt >= 1`（存量任务迁移后首次新版派发 attempt=1 也必须带 attempt，否则 409）；`jobAttempt=0` 保持放行，旧代理/离线/未知代理仍放行，带正确 attempt 照常结单。
+- **P2-14 未确认派发持久化**：`print_job` 幂等迁移新增 `unconfirmed_dispatch INTEGER DEFAULT 0` 与 `last_dispatched_at TEXT`（存量回填 0）。`dispatchJobToAgent` 发送成功即记 `unconfirmed_dispatch=1` 并以 `COALESCE(dispatched_at, datetime('now'))` 刷新 `last_dispatched_at`（发送失败回滚不动该字段）；`reprint` 将未决状态跨请求保留，连续补打/重开改派弹窗均如实返回 `unconfirmed_dispatch` 与上次派发时间，REPRINT 审计继续记 `unconfirmed_dispatch` / `previous_dispatched_at`，防重入守卫仅对「此刻仍 queued 且 dispatched=1」生效（已回 pending 的历史未确认只作提示、不再 409 阻塞）；收到有效回执（completed/error/cancelled）、人工确认完成、取消任务均清零 `unconfirmed_dispatch`。前端 `PrintCenter.tsx` 现有消费逻辑直接适配，无需改动。
+
+### 修复 Fixed — ⑤ 配置体验（P2-12）
+- **`syncRawTargets` 权威清单清旧值**：`server/src/routes/print.js` 的 `syncRawTargets(agentId, rawTargets, { authoritative })` 新增权威模式，并在 `agent_config_ack` 且 `ok:true` 携带 `rawTargets`（含空数组）时启用：清单外已建档 `print_printer.raw_target` 一律置空，撤销全部直发目标后档案不再保留旧地址、直发闸门不再误放行；`ack` 失败（`ok:false`）、旧版本号 ack、旧代理未带 `rawTargets` 字段时不动档案旧值；未建档目标仍跳过不凭空建档。
+
+### 修复 Fixed — ④ 历史补录一致性（P1-14 / P1-15 + N2 / P2-15）
+- **P1-14 传代业务日期统一口径**：`POST /api/isolates/:id/subcultures` 的守卫日期 `guardDate` 改为 `activation_date` 优先、`return_date` 兜底（与 `eventBusinessDate` 一致），两者都没填但建了新管时用 `new_tube.filled_date`；仅填 `new_tube.filled_date` 时守卫日期不再落到「今天」导致误判生效。到期时钟 `clock` 保持既有语义（双日期时取 `return_date`，单日期取另一个，仅 `filled_date` 时取 `filled_date`），不破坏 `isolate.test.js` 锁定的时钟规则。`work-records.js` 复核无误（单一操作日期 `op_date` 同时作事件日、管日期与守卫日）。
+- **P1-15 历史留痕管不关待办/提醒**：`server/src/services/todos.js` 的 `activate.to_tube` 办结 tube 判定与 `server/src/services/reminders.js` 的 `latestTubeFillDateByIso` 统一排除 `status='移出' AND storage_node_id IS NULL` 的历史留痕管（SQL 用 `COALESCE(status,'') <> '移出' OR storage_node_id IS NOT NULL` 防 NULL 误伤）；真实冻存管照常闭环。
+- **P2-15 新建菌株停保补录例外**：`server/src/services/isolate.js` 的 `mayApplyDiscardStatus` 沿用 `mayApplyNormalOperation` 例外——菌株无 `last_activation_date` 且无已生效事件时不再用建卡当天的 `status_date` 否决历史停保补录；有活化日期/已生效事件时仍按 `effectiveStatusDate` 守卫，不改 schema。
+
+### 测试
+- 新增 `server/test/v1-30-7.test.js` 8 例：① P1-10、P2-13；② P1-12/P1-11 服务端（505 个模拟盒 + 尾部精确命中、相似编码不误中、精确优先、分页不重不漏、ids、trail、域隔离、locations 分页）、isolates exact=1、P1-13/N1/P2-11（查重、行列、跨域、脏盒、SQLite 触发器模拟失败回滚、operator 审计）；④ P1-14 传代日期优先级与三类守卫、P2-15 新建停保例外与对照、P1-15 留痕管不关待办与提醒。
+- `server/test/v1-30-3.test.js` 扩充至 8 例：B4(c) 新契约（authoritative 清旧值/幂等/只动本代理）+ P2-12 config ack 路径（ok 成功清撤掉的直发目标、ack 失败/旧版本/缺字段不清）；P1-18 attempt=1 闸门（在线新代理 409、正确 attempt 200、attempt=0 放行、旧代理/离线放行）；P2-14 持久化（连续补打仍返回未确认、改派派发刷新时间、回执/确认完成/取消清零、新派发直接记未确认、发送失败回滚保留旧未确认）。
+- `print-agent/test/dedup.test.cjs` 追加 5 例 + 新建 `print-agent/test/print-queue.test.cjs` 8 例：等待中/执行中/已完成/失败/取消/重复收到/迟到回执/旧 attempt 被取代/handler 异常/代理重连重放。
+- `cd print-agent && npm test` → **40/40 全绿**；`cd server && npm test` → **317/317 全绿**；`cd client && npx tsc --noEmit && npm run build` → 通过。
+
+### 性能测量 ⑥（2026-12-16 实测，仓库外脚本 `C:\tmp\plb-perf\measure.mjs`）
+- 测量方式：三档隔离临时库（`C:/tmp/plb-perf/<tier>/perf.db`），进程内 `app.inject` 顺序/伪并发调用真实路由（auth / isolates / storage / locations / stats / todos），不触网、不接触真实打印机与生产库；Node v26.13.0 / win32 / Intel Core Ultra 9 285H（16 逻辑核）/ 31.5 GiB。日常与增长档各 200 采样（warm 10），压力档 50 采样（warm 5，低于规约 200，仅作容量参考）。
+- **日常档**（500 盒 / 1 万菌株 / 5000 管 / 3.5 万事件 / 1.5 万巡检 / 1 万样品 / 500 卡；seed 564ms，DB 21.5 MiB，peak RSS 826.7 MiB）：
+  - 冻存盒 exact-tail / fuzzy / page：p95 84.80 / 91.55 / 86.68 ms（≤150ms 达标）；菌株 list / fuzzy / exact：p95 0.65 / 2.85 / 4.26 ms（达标）；写入建菌株：p95 1.11 ms（≤300ms 达标）；统计 summary / preservation-risk、待办、到期：p95 170.71 / 117.22 / 186.75 / 195.78 ms（≤500ms 达标）；5 路伪并发混合 p95 78.96 ms；0 非预期 5xx。
+  - 备份 119.7ms → quick_check ok 38.2ms → stageRestore 179.9ms → copy 8.8ms，恢复后端可用。
+  - **未达标**：RSS 峰 826.7 MiB 超过「日常稳态 ≤350 MiB」（结束 446.1 MiB）。
+- **增长档**（1000 盒 / 5 万菌株 / 2.5 万管 / 17.5 万事件 / 7.5 万巡检 / 10 万样品 / 2000 卡；seed 2.85s，DB 108.7 MiB，peak RSS 2242.2 MiB）：
+  - 菌株 list / fuzzy / exact：p95 0.84 / 18.43 / 18.65 ms；写入：p95 0.60 ms；统计 summary / preservation-risk、待办、到期：p95 830.91 / 562.66 / 875.42 / 1008.22 ms（均 ≤1200ms 达标）；伪并发 p95 324.87 ms；0 非预期 5xx。
+  - 备份 460.6ms → quick_check ok 181.2ms → stageRestore 984.3ms → copy 36.4ms。
+  - **未达标**：冻存盒 exact-tail / fuzzy / page p95 322.07 / 330.27 / 333.81 ms，超过「增长档搜索/库位 ≤300ms」；**RSS 峰 2242.2 MiB 远超增长稳态 ≤650 MiB**（结束 548 MiB）。
+  - 慢因线索（静态代码观察，未改动）：`GET /api/storage/boxes` 每次请求都先调用 `overviewBoxStats()` 全量聚合所有盒的孔位/在存/未解决异常，再逐盒拼 trail/排序，因此即使是精确查 1 个盒也随总盒数线性变慢（500 盒≈80ms、1000 盒≈320ms、5000 盒≈1.4s）。
+- **压力档**（5000 盒 / 10 万菌株 / 5 万管 / 70 万事件 / 30 万巡检 / 30 万样品 / 5000 卡；seed 10.9s，DB 387.0 MiB，peak RSS 2524.8 MiB）：
+  - 冻存盒三场景 p95 1411.34 / 1499.77 / 1456.75 ms（最大 2278.56ms）；菌株 list / fuzzy / exact p95 3.35 / 33.20 / 38.94 ms；写入 p95 0.68 ms；到期 2092.38ms、统计 summary 1703.30ms、preservation-risk 1944.66ms、待办 3051.77ms；伪并发 p95 1327.44 ms；0 非预期 5xx。
+  - 备份 1576ms → quick_check ok 612.4ms → stageRestore 3885.4ms → copy 125.7ms。
+  - 结论：压力档仅在菌株搜索/写入保持低延迟；存储盒、统计、待办随数据量明显劣化，且 RSS 峰 2.47 GiB，超出容量预期，列为后续优化项（本轮只测量，未改业务/索引）。
+
+### 端到端验证
+- 独立临时库脚本 `C:\tmp\plb-e2e-v1307\e2e.mjs`（`PLB_DB_PATH` 指向 `C:/tmp/plb-e2e-v1307/e2e.db`，不碰生产库/真实设备）：**64/64 通过，0 失败**，覆盖 ① Excel 6 项、② 扫码与冻存盒 24 项、④ 历史补录/待办/提醒 11 项、③⑤ 打印与配置 19 项，经真实路由/登录令牌/调用方入口验证。
+
+### 待办 TODO（本版本整改未完成 / 未验证）
+- **性能未达标项（后续优化，本轮只测量）**：增长/压力档冻存盒清单 p95 超线（约 322–334ms / 1.4–1.5s）、RSS 峰值超线（日常 826.7 MiB、增长 2242.2 MiB、压力 2524.8 MiB）；统计/待办在压力档 1.7–3.1s。建议方向：冻存盒列表按筛选后盒集合再统计、避免每次全量 `overviewBoxStats`；或为盒占用/未解决异常增加增量化或缓存。
+- **未覆盖的性能场景**：真实局域网/手机网络、Electron 打印代理长时常驻、2 小时以上常驻内存与空闲 CPU、15 分钟稳态、5000 行导出；压力档仅 50 采样（规约 200）；前后对比缺 v1.30.6 同机基线数据。
+- 真实打印机出纸（严禁触碰真实打印机，未验证）与手机摄像头真机扫码（未验证，本轮仅验证服务端/前端逻辑与构建）；生产服务未重启（8443 端口既有进程未触碰），升级需用户确认后再重启。
+- 版本号已三处同步（`client/src/version.ts`、`client/package.json`、`CHANGELOG.md`）；**Git commit / push 待用户明确说「推一下」**。
+
+---
+
 ## [1.30.6] - 2026-12-16
 ### 新增 Added — 底图 / 小二维码扫码 / 冻存盒新建与扫码
 - **在线底图新增 Esri 街道与影像**：`client/src/map/basemaps.ts` 增加 `esri`（World_Street_Map）与 `esri_sat`（World_Imagery）两个免 Key 的 XYZ 底图；`server/src/routes/mapcfg.js` 的 `PROVIDERS` 白名单同步放行（否则保存 400）。设置页「地图底图」加「国内网络怎么选」白话提示（国内 WiFi 选高德 / 天地图；国外或需要卫星影像选 Esri 等）。OSM 在大陆 WiFi 不可用属网络可达性问题，不是程序缺陷。

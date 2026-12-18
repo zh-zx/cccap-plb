@@ -112,7 +112,13 @@ export function applySampleRow(row, mapping, ctx) {
   // 归一：数值字段(longitude/latitude/well_no) + 基因型多值/伪值 → genotype_json + result_status
   const norm = normalizeSample(provided);
   const partial = {};
-  for (const k of Object.keys(provided)) if (k !== 'genotype' && k !== 'result_status') partial[k] = norm[k];
+  for (const k of Object.keys(provided)) {
+    if (k === 'genotype' || k === 'result_status') continue;
+    // 非法/超范围经纬度被 normalizeSample 归一为 null：提示语是「已忽略」，就不能写进 partial，
+    // 否则已有记录上原本正确的坐标会被覆盖成 NULL（空值列本就不在 provided 里，不受影响）。
+    if ((k === 'latitude' || k === 'longitude') && norm[k] === null) continue;
+    partial[k] = norm[k];
+  }
   if (genoRaw) { partial.genotype_json = norm.genotype_json; partial.result_status = norm.result_status; }
   else if (rsRaw) partial.result_status = norm.result_status;
 

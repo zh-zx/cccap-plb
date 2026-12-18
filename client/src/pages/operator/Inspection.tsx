@@ -3,6 +3,12 @@ import { ScanLine, Search, X, ShieldCheck, Play, CheckCheck, Ban, ClipboardList,
 import { api, qs } from '../../api';
 import { PageHeader, SectionCard, EmptyState, SkeletonLines, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan, type ScanLogEntry } from '../../components/Scan';
+import { createScanQueue, type ScanQueue, type ScanQueueState } from '../../scan/queue';
+import {
+  resolveScanCode, type ScanLookup, type ScanResolution,
+  type IsoRow as ScanIsoRow, type BoxRow as ScanBoxRow,
+} from '../../scan/resolve';
+import { lookupBoxes } from '../../boxLookup';
 import {
   useDict, useIsolateSearch, IsoSearchResults, dictLabel, fmtDateTime, localToday,
   type IsoRow,
@@ -44,7 +50,6 @@ export default function Inspection() {
   const [rows, setRows] = useState<Inspection[]>([]);
   const [loading, setLoading] = useState(true);
   const [resolving, setResolving] = useState('');
-  const lastScan = useRef({ code: '', at: 0 });
   const [scanLog, setScanLog] = useState<ScanLogEntry[]>([]); // 弹窗内回显：这支扫上没有（v1.20.13 需求 2）
   const pushScanLog = (code: string, ok: boolean, note?: string) =>
     setScanLog(l => [{ code, ok, note }, ...l].slice(0, 30));
@@ -81,6 +86,33 @@ export default function Inspection() {
 
   const pushBoxScanLog = (code: string, ok: boolean, note?: string) =>
     setBoxScanLog(l => [{ code, ok, note }, ...l].slice(0, 30));
+
+  // S1/S2（v1.30.9）：菌株扫码与放回冻存盒扫码各自入队顺序处理（忙时排队而不是丢弃），
+  // 同码 2.5 秒防抖；每个码都有明确日志/提示；连续扫放回时前一个放回完成才处理下一个。
+  const [scanQState, setScanQState] = useState<ScanQueueState>({ pending: 0, active: null });
+  const [boxScanQState, setBoxScanQState] = useState<ScanQueueState>({ pending: 0, active: null });
+  const scanHandlerRef = useRef<(code: string) => Promise<void>>(async () => {});
+  const boxScanHandlerRef = useRef<(code: string) => Promise<void>>(async () => {});
+  const [scanQueue] = useState<ScanQueue<void>>(() => createScanQueue<void>({
+    dedupeMs: 2500,
+    handle: (code) => scanHandlerRef.current(code),
+    onError: (code, err) => {
+      const note = (err as any)?.message || '查询失败，请稍后重试';
+      pushScanLog(code, false, note);
+      toast(note, 'danger');
+    },
+  }));
+  const [boxScanQueue] = useState<ScanQueue<void>>(() => createScanQueue<void>({
+    dedupeMs: 2500,
+    handle: (code) => boxScanHandlerRef.current(code),
+    onError: (code, err) => {
+      const note = (err as any)?.message || '处理冻存盒扫码失败，请稍后重试';
+      pushBoxScanLog(code, false, note);
+      toast(note, 'danger');
+    },
+  }));
+  useEffect(() => scanQueue.subscribe(setScanQState), [scanQueue]);
+  useEffect(() => boxScanQueue.subscribe(setBoxScanQState), [boxScanQueue]);
 
   async function loadPutBack() {
     try {
@@ -140,7 +172,7 @@ export default function Inspection() {
     } finally { setPbBusy(false); }
   }
 
-  function handleBoxScan(raw: string) {
+  async function processBoxScan(raw: string) {
     const term = (raw || '').trim();
     if (!term) return;
     const found = matchBoxes(term);
@@ -163,15 +195,18 @@ export default function Inspection() {
       toast(already ? `${b.name} 已在待放回列表` : `已加入：${b.name}`, already ? 'info' : 'ok');
       return;
     }
-    // 连续扫放回：必须先选好位置，扫到即放回
+    // 连续扫放回：必须先选好位置，扫到即放回（入队串行处理，放回完成前后续码排队等待）
     if (!pbTarget) {
       pushBoxScanLog(term, false, '请先选择放回位置');
       toast('连续扫放回：请先在上方选择放回位置', 'warn');
       return;
     }
     pushBoxScanLog(term, true, `${b.name} 识别成功，正在放回…`);
-    void moveBoxes([b.id], true).then(ok => pushBoxScanLog(term, ok, `${b.name} ${ok ? '已放回' : '放回失败'}`));
+    const ok = await moveBoxes([b.id], true);
+    pushBoxScanLog(term, ok, `${b.name} ${ok ? '已放回' : '放回失败'}`);
   }
+  boxScanHandlerRef.current = processBoxScan;
+  function handleBoxScan(raw: string) { boxScanQueue.enqueue(raw); }
 
   function submitBoxScan() {
     const term = pbScan.trim();
@@ -310,40 +345,146 @@ export default function Inspection() {
   }
   function clearItems() { itemsRef.current = []; setItems([]); }
 
-  // 扫码 / 扫码枪：唯一精确命中即加入本批；弹窗保持打开，可连续扫多个。
-  async function onScan(raw: string) {
+  // S2（v1.30.9）：扫码 / 搜索框回车 / 「加入」按钮共用 resolveScanCode：
+  // 精确命中菌株与冻存盒同时校验；冲突、模糊、查询失败一律只给候选/提示，不自动加入。
+  function makeScanLookup(): ScanLookup {
+    return {
+      exactIsolates: async (c) =>
+        (await api<{ rows?: ScanIsoRow[] }>('/api/isolates' + qs({ q: c, exact: 1, limit: 10 }))).rows || [],
+      exactBoxes: async (c) =>
+        ((await lookupBoxes({ domain: 'isolate', exactTerm: c, limit: 20 })).rows || []) as unknown as ScanBoxRow[],
+      fuzzyIsolates: async (c) =>
+        (await api<{ rows?: ScanIsoRow[] }>('/api/isolates' + qs({ q: c, limit: 10 }))).rows || [],
+      fuzzyBoxes: async () => [],
+    };
+  }
+  // 扫码 / 扫码枪：精确唯一命中且不是冻存盒编号才加入本批；弹窗保持打开，可连续扫多个。
+  async function processIsolateScan(raw: string) {
     const code = (raw || '').trim();
     if (!code) return;
-    const now = Date.now();
-    if (lastScan.current.code === code && now - lastScan.current.at < 2500) return;
-    lastScan.current = { code, at: now };
-    const found = await search(code);
-    const exact = found.find(r => r.isolate_no.toLowerCase() === code.toLowerCase());
-    if (exact) {
-      const added = addRow(exact);
-      pushScanLog(code, true, added ? exact.isolate_no : `${exact.isolate_no}（已在列表）`);
-      toast(added ? `已加入：${exact.isolate_no}` : `${exact.isolate_no} 已在列表中`, added ? 'ok' : 'info');
-    }
-    else if (found.length === 0) { pushScanLog(code, false, '未找到匹配菌株'); toast(`未找到匹配菌株：${code}`, 'danger'); }
-    else {
-      pushScanLog(code, false, `模糊匹配 ${found.length} 条，请在页面点选`);
-      setQ(code); setScanOpen(false); toast(`「${code}」模糊匹配 ${found.length} 条，从下方点选加入`, 'warn');
+    try {
+      const res: ScanResolution = await resolveScanCode(code, makeScanLookup(), { canPickBox: false });
+      switch (res.kind) {
+        case 'add-isolate': {
+          const exact = res.isolate as IsoRow;
+          const added = addRow(exact);
+          pushScanLog(code, true, added ? exact.isolate_no : `${exact.isolate_no}（已在列表）`);
+          toast(added ? `已加入：${exact.isolate_no}` : `${exact.isolate_no} 已在列表中`, added ? 'ok' : 'info');
+          return;
+        }
+        case 'box-not-selectable': {
+          const b = res.box as any;
+          const nm = b?.name || b?.code || code;
+          pushScanLog(code, false, `扫到的是冻存盒「${nm}」，不是菌株号`);
+          toast(`「${code}」是冻存盒的编码/名称，不是菌株号，不能加入异常上报`, 'danger');
+          return;
+        }
+        case 'ambiguous': {
+          const isoRows = res.isolates as any[];
+          if (isoRows.length) {
+            let hint = '';
+            if (res.reason === 'both') hint = `「${code}」同时命中菌株和冻存盒（可能历史数据重名），系统不会自动选择`;
+            else if (res.reason === 'multi-box') hint = `「${code}」命中 ${res.boxes.length} 个同名/同码冻存盒，不是唯一菌株号，系统不会自动选择`;
+            else hint = `有 ${res.isolates.length} 个菌株号与「${code}」完全一致（可能历史数据重复），系统不会自动选择`;
+            pushScanLog(code, false, '命中冲突/多个对象，请在页面点选');
+            setQ(code); setScanOpen(false);
+            toast(`${hint}；请在下方结果点选加入`, 'warn');
+          } else {
+            const hint = res.reason === 'multi-box'
+              ? `「${code}」命中 ${res.boxes.length} 个同名/同码冻存盒，不是菌株号`
+              : `「${code}」命中冲突对象，未找到对应菌株`;
+            pushScanLog(code, false, hint);
+            toast(hint, 'danger');
+          }
+          return;
+        }
+        case 'fuzzy': {
+          const n = res.isolates.length;
+          pushScanLog(code, false, `模糊匹配 ${n} 条，请在页面点选`);
+          setQ(code); setScanOpen(false);
+          toast(`「${code}」模糊匹配 ${n} 条，从下方点选加入`, 'warn');
+          return;
+        }
+        case 'not-found': {
+          pushScanLog(code, false, '未找到匹配菌株');
+          toast(`未找到匹配菌株：${code}`, 'danger');
+          return;
+        }
+        case 'error': {
+          pushScanLog(code, false, `查询失败：${res.message || '请稍后重试'}`);
+          toast(`查询「${code}」失败：${res.message || '请稍后重试'}`, 'danger');
+          return;
+        }
+        default:
+          return;
+      }
+    } catch (e: any) {
+      const note = e?.message || '查询失败，请稍后重试';
+      pushScanLog(code, false, note);
+      toast(note, 'danger');
     }
   }
+  scanHandlerRef.current = processIsolateScan;
+  function onScan(c: string) { scanQueue.enqueue(c); }
   // 两个扫码枪监听互斥：盒扫码弹窗打开时键盘扫码归「放回冻存盒」，否则归菌株上报。
   // 页面上的盒输入框聚焦时由 useUsbScan 自动忽略键盘输入、交给输入框自己的回车处理。
   useUsbScan(onScan, !boxScanOpen);
   useUsbScan(handleBoxScan, boxScanOpen);
 
-  function submitSearch() {
+  const searchBusyRef = useRef(false);
+  async function submitSearch() {
     const term = q.trim();
-    if (!term) return;
-    void search(term).then(found => {
-      const exact = found.find(r => r.isolate_no.toLowerCase() === term.toLowerCase());
-      if (exact) { addRow(exact); clearResults(); }
-      else if (found.length === 0) toast(`未找到匹配菌株：${term}`, 'danger');
-      // 模糊多条：结果列表保留在下方，点选即加入本批
-    });
+    if (!term || searchBusyRef.current) return;
+    searchBusyRef.current = true;
+    try {
+      const res: ScanResolution = await resolveScanCode(term, makeScanLookup(), { canPickBox: false });
+      switch (res.kind) {
+        case 'add-isolate': {
+          const exact = res.isolate as IsoRow;
+          const added = addRow(exact);
+          clearResults();
+          toast(added ? `已加入：${exact.isolate_no}` : `${exact.isolate_no} 已在列表中`, added ? 'ok' : 'info');
+          return;
+        }
+        case 'ambiguous': {
+          const isoRows = res.isolates as any[];
+          if (isoRows.length) {
+            let hint = '';
+            if (res.reason === 'both') hint = `「${term}」同时命中菌株和冻存盒（可能历史数据重名），系统不会自动选择`;
+            else if (res.reason === 'multi-box') hint = `「${term}」命中 ${res.boxes.length} 个同名/同码冻存盒，不是唯一菌株号，系统不会自动选择`;
+            else hint = `有 ${res.isolates.length} 个菌株号与「${term}」完全一致（可能历史数据重复），系统不会自动选择`;
+            void search(term);
+            toast(`${hint}；请在下方结果中核对后点选`, 'warn');
+          } else {
+            toast(`「${term}」是冻存盒的编码/名称，不是菌株号`, 'danger');
+          }
+          return;
+        }
+        case 'fuzzy': {
+          void search(term);
+          toast(`没有完全一致的菌株号「${term}」：下方是模糊匹配结果，请核对后点选`, 'warn');
+          return;
+        }
+        case 'box-not-selectable': {
+          toast(`「${term}」是冻存盒的编码/名称，不是菌株号`, 'danger');
+          return;
+        }
+        case 'not-found': {
+          toast(`未找到匹配菌株：${term}`, 'danger');
+          return;
+        }
+        case 'error': {
+          toast(`查询「${term}」失败：${res.message || '请稍后重试'}`, 'danger');
+          return;
+        }
+        default:
+          return;
+      }
+    } catch (e: any) {
+      toast(e?.message || '查询失败', 'danger');
+    } finally {
+      searchBusyRef.current = false;
+    }
   }
 
   function pick(r: IsoRow) { addRow(r); clearResults(); }
@@ -522,6 +663,13 @@ export default function Inspection() {
               </div>
             </div>
           </div>
+
+          {(scanQState.pending > 0 || scanQState.active) && (
+            <div className="banner-info" role="status" aria-live="polite" style={{ marginTop: 'var(--sp-3)' }}>
+              扫码处理中：{scanQState.active ? <span className="mono">{scanQState.active}</span> : '…'}
+              {scanQState.pending > 0 ? `；还有 ${scanQState.pending} 条排队中，会按顺序处理，不会丢码` : ''}
+            </div>
+          )}
 
           <IsoSearchResults rows={results} searching={searching} onPick={pick} />
 
@@ -852,9 +1000,11 @@ export default function Inspection() {
         </SectionCard>
       </div>
 
-      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码模式：连续扫码收集编号" noInput log={scanLog} />
+      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={onScan} title="扫码模式：连续扫码收集编号" noInput log={scanLog}
+        pending={scanQState.pending} active={scanQState.active} />
       <ScanDialog open={boxScanOpen} onClose={() => setBoxScanOpen(false)} onCode={handleBoxScan}
-        title={pbMode === 'collect' ? '扫码冻存盒：连续扫，加入待放回列表' : '扫码冻存盒：扫一个立即放回'} noInput log={boxScanLog} />
+        title={pbMode === 'collect' ? '扫码冻存盒：连续扫，加入待放回列表' : '扫码冻存盒：扫一个立即放回'} noInput log={boxScanLog}
+        pending={boxScanQState.pending} active={boxScanQState.active} />
     </div>
   );
 }

@@ -72,7 +72,10 @@ test('v1.30.5 ①：非数字 GPS 被拒并逐条回显；仅经度超范围时�
   assert.equal(j.gpsRejected[1].rowNo, 3);
   assert.equal(j.gpsRejected[1].field, 'longitude');
   assert.equal(j.gpsRejected[1].label, '经度');
-  assert.deepEqual(j.warnings, [], '非数字不是填反信号，不报填反警告');
+  // v1.30.7 起非数字也进入 warnings（不再静默），但绝不能误报"两列填反"
+  assert.equal(j.warnings.length, 1);
+  assert.match(j.warnings[0], /不是数字/);
+  assert.doesNotMatch(j.warnings[0], /填反/);
   const s1 = await sampleOf(app, H, 'S-DIRTY-1');
   assert.equal(s1.latitude, null);
 

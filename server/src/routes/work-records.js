@@ -26,6 +26,14 @@ function like(v) { return `%${String(v ?? '')}%`; }
 export default async function workRecordsRoutes(fastify) {
   fastify.post('/api/work-records', { preHandler: [authMiddleware, canOperate] }, async (req, reply) => {
     const d = req.body || {};
+    // v1.30.9（S4）：可选幂等键 client_request_id（1–128 字符字符串）。不传时行为与旧版完全一致。
+    let clientRequestId = null;
+    if (d.client_request_id !== undefined && d.client_request_id !== null) {
+      if (typeof d.client_request_id !== 'string') return reply.status(400).send({ error: 'client_request_id 必须为 1–128 个字符的字符串' });
+      const trimmed = d.client_request_id.trim();
+      if (!trimmed || trimmed.length > 128) return reply.status(400).send({ error: 'client_request_id 必须为 1–128 个字符的字符串' });
+      clientRequestId = trimmed;
+    }
     const opType = String(d.op_type || '').trim();
     if (!opType) return reply.status(400).send({ error: '缺少 op_type' });
     if (!get('SELECT code FROM code_value WHERE group_code=? AND code=?', ['op_type', opType]))
@@ -56,6 +64,12 @@ export default async function workRecordsRoutes(fastify) {
     const discardStatus = DISCARD_STATUSES.has(d.discard_status) ? d.discard_status : '污染停保';
     const operator = req.user.display_name || req.user.username;
 
+    // 校验全部通过后才查幂等缓存：400 校验失败不占键；命中缓存直接回放首次响应（不写记录、不写审计）。
+    if (clientRequestId) {
+      const cached = get('SELECT status, response_json FROM work_record_dedupe WHERE user_id=? AND request_id=?', [req.user.id, clientRequestId]);
+      if (cached) return reply.status(cached.status).send(JSON.parse(cached.response_json));
+    }
+
     const wrId = uuid();
     let tubesPlaced = 0;
     let tubesReleased = 0;
@@ -67,6 +81,36 @@ export default async function workRecordsRoutes(fastify) {
     const unplaced = [];
     let boxFull = false;
     let validationError = null;
+    const buildProcessedIds = () => ids.filter((id) => !unplaced.some((u) => u.id === id));
+    const buildBoxFullBody = () => ({
+      error: `该冻存盒已满（剩余 0 个空孔）：${unplaced.length} 株未能入库，请更换有空位的冻存盒后重试` +
+        (historyOnlyCount > 0 ? `；另有 ${historyOnlyCount} 条历史补录已正常留痕（不占孔位）` : ''),
+      count: historyOnlyCount,
+      requested: ids.length,
+      tubesPlaced,
+      tubesReleased,
+      statusRestored,
+      statusRestoreSkipped,
+      discardSkipped,
+      historyOnlyCount,
+      placed,
+      unplaced,
+      processedIds: buildProcessedIds(),
+    });
+    const buildOkBody = () => ({
+      id: wrId,
+      count: ids.length - unplaced.length,
+      requested: ids.length,
+      tubesPlaced,
+      tubesReleased,
+      statusRestored,
+      statusRestoreSkipped,
+      discardSkipped,
+      historyOnlyCount,
+      placed,
+      unplaced,
+      processedIds: buildProcessedIds(),
+    });
 
     // v1.30.2（事务化）：补录守卫的「读-判-写」整体放在同一事务里——事务内重读菌株状态，
     // 判定与库存写入对同一份最新数据生效，消除并发下的 TOCTOU 窗口。
@@ -159,8 +203,8 @@ export default async function workRecordsRoutes(fastify) {
               [newTubeId, id, null, d.medium || 'water', opDate, '移出']);
           }
         }
-        tRun('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,return_date,result,new_tube_id,medium,kind,work_record_id,note,created_by,applied) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
-          [uuid(), id, operator, opDate, opType === 'tube' ? opDate : null, null, newTubeId, d.medium || null, opType, wrId, d.note || null, req.user.id, applied]);
+        tRun('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,return_date,result,new_tube_id,medium,kind,work_record_id,note,created_by,applied,business_date,business_date_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+          [uuid(), id, operator, opDate, opType === 'tube' ? opDate : null, null, newTubeId, d.medium || null, opType, wrId, d.note || null, req.user.id, applied, opDate, 'op_date']);
         if (opType === 'discard') {
           if (!isHistory) {
             setIsolateStatus(tRun, id, discardStatus, opDate);
@@ -185,39 +229,30 @@ export default async function workRecordsRoutes(fastify) {
           }
         }
       }
+      // 同一事务写入幂等缓存：业务落库与缓存同生共死（回滚则键不被占用）。
+      if (!validationError && clientRequestId) {
+        const status = boxFull ? 409 : 200;
+        const body = boxFull ? buildBoxFullBody() : buildOkBody();
+        tRun('INSERT OR IGNORE INTO work_record_dedupe (user_id, request_id, status, response_json) VALUES (?,?,?,?)',
+          [req.user.id, clientRequestId, status, JSON.stringify(body)]);
+      }
     });
 
     // 事务内重读发现菌株不存在（TOCTOU 兜底）：整批 400，未写任何记录。
     if (validationError) return reply.status(400).send({ error: validationError });
 
     if (boxFull) {
-      const processedIds = ids.filter((id) => !unplaced.some((u) => u.id === id));
       // v1.30.2（P2-08）：满盒不再「零写入」——历史补录项已在事务内留痕（不占孔），
       // 只有需要落槽的菌株被拒。审计照写（partial: true），响应带 processedIds 供前端移除已处理项。
       writeAudit({ table: 'work_record', recordId: wrId, action: 'CREATE', req,
         after: { op_type: opType, op_date: opDate, count: historyOnlyCount, requested: ids.length, partial: true, boxFull: true, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount, unplacedCount: unplaced.length } });
-      return reply.status(409).send({
-        error: `该冻存盒已满（剩余 0 个空孔）：${unplaced.length} 株未能入库，请更换有空位的冻存盒后重试` +
-          (historyOnlyCount > 0 ? `；另有 ${historyOnlyCount} 条历史补录已正常留痕（不占孔位）` : ''),
-        count: historyOnlyCount,
-        requested: ids.length,
-        tubesPlaced,
-        tubesReleased,
-        statusRestored,
-        statusRestoreSkipped,
-        discardSkipped,
-        historyOnlyCount,
-        placed,
-        unplaced,
-        processedIds,
-      });
+      return reply.status(409).send(buildBoxFullBody());
     }
 
     const processedCount = ids.length - unplaced.length;
-    const processedIds = ids.filter((id) => !unplaced.some((u) => u.id === id));
     writeAudit({ table: 'work_record', recordId: wrId, action: 'CREATE', req,
       after: { op_type: opType, op_date: opDate, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount, unplacedCount: unplaced.length } });
-    return { id: wrId, count: processedCount, requested: ids.length, tubesPlaced, tubesReleased, statusRestored, statusRestoreSkipped, discardSkipped, historyOnlyCount, placed, unplaced, processedIds };
+    return buildOkBody();
   });
 
   fastify.get('/api/work-records', { preHandler: [authMiddleware] }, async (req) => {

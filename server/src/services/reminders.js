@@ -1,7 +1,8 @@
 import { all, get, run } from '../db/connection.js';
 import crypto from 'crypto';
-import { computeIsolateDue } from './isolate.js';
+import { computeIsolateDue, eventBusinessDate } from './isolate.js';
 import { normalizeDateValue } from '../lib/date-normalize.js';
+import { effectiveEventSql, realTubeSql } from './event-ledger.js';
 
 function localTodayISO() {
   const dNow = new Date();
@@ -22,32 +23,41 @@ export function postDueReminders() {
   const activeIsolates = all("SELECT id, isolate_no, last_activation_date FROM isolate WHERE status IS NULL OR status='' OR status IN ('在保','长势不良')");
 
   // 批量预取 1：各活跃菌株最新在存冻存管的介质（窗口函数，一次扫描）
+  // v1.30.8（H4）：只认真实存管，失败/历史留痕事件关联管不得冒充在存管。
   const latestTubeMediumByIso = new Map();
   for (const t of all(`SELECT isolate_id, medium FROM (
-      SELECT isolate_id, medium, ROW_NUMBER() OVER (PARTITION BY isolate_id ORDER BY filled_date DESC) rn
-      FROM tube WHERE status='在存') WHERE rn=1`)) {
+      SELECT t.isolate_id, t.medium, ROW_NUMBER() OVER (PARTITION BY t.isolate_id ORDER BY t.filled_date DESC) rn
+      FROM tube t WHERE t.status='在存' AND ${realTubeSql('t')}) WHERE rn=1`)) {
     latestTubeMediumByIso.set(t.isolate_id, t.medium);
   }
 
   // 批量预取 2：各菌株各类事件（plate/activate/tube）的最新业务日期（一次扫描）
   // 闭环判定等价改写：原「EXISTS(date >= evDate)」⟺「MAX(date) >= evDate」（日期均为 ISO 文本，比较口径一致）
   // v1.30.2（A2）：历史补录（applied=0）与「未成功」事件不参与闭环基准（拍板④：只有成功的才算）。
-  const latestEventDateByIsoKind = new Map(); // `${isolate_id}|${kind}` -> activation_date
-  for (const e of all(`SELECT isolate_id, kind, activation_date FROM (
-      SELECT isolate_id, kind, activation_date,
-             ROW_NUMBER() OVER (PARTITION BY isolate_id, kind ORDER BY activation_date DESC, created_at DESC) rn
-      FROM subculture_event
-      WHERE kind IN ('plate','activate','tube') AND activation_date IS NOT NULL
-        AND COALESCE(applied,1)=1 AND (result IS NULL OR result <> '未成功')) WHERE rn=1`)) {
-    latestEventDateByIsoKind.set(`${e.isolate_id}|${e.kind}`, e.activation_date);
+  // v1.30.8（H3/H5）：日期取事件不可变业务日期快照（存量回退 activation_date/return_date），
+  // 归一化后再比较；仅关联新管且无快照的存量事件按未知不入基准，不再读取可变 tube.filled_date。
+  const latestEventDateByIsoKind = new Map(); // `${isolate_id}|${kind}` -> normalized business date
+  for (const e of all(`SELECT e.isolate_id, e.kind, e.business_date, e.activation_date, e.return_date
+      FROM subculture_event e
+      WHERE e.kind IN ('plate','activate','tube') AND ${effectiveEventSql('e')}`)) {
+    const d = eventBusinessDate(e);
+    if (!d) continue;
+    const key = `${e.isolate_id}|${e.kind}`;
+    const prev = latestEventDateByIsoKind.get(key);
+    if (!prev || d > prev) latestEventDateByIsoKind.set(key, d);
   }
 
-  // 批量预取 3：各菌株最新巡检日期 / 最新装管日期（闭环判定用）
+  // 批量预取 3：各菌株最新巡检日期（仅转板检查 category='plate'，与待办同口径）/ 最新装管日期
   const latestInspectDateByIso = new Map(
-    all('SELECT isolate_id, MAX(inspect_date) d FROM inspection GROUP BY isolate_id').map(r => [r.isolate_id, r.d]),
+    all("SELECT isolate_id, MAX(inspect_date) d FROM inspection WHERE category='plate' GROUP BY isolate_id")
+      .map(r => [r.isolate_id, normalizeDateValue(r.d)]).filter(([, d]) => d),
   );
   const latestTubeFillDateByIso = new Map(
-    all('SELECT isolate_id, MAX(filled_date) d FROM tube GROUP BY isolate_id').map(r => [r.isolate_id, r.d]),
+    // v1.30.7（P1-15）/ v1.30.8（H4）：只认真实存管，排除历史留痕/失败事件关联管；
+    // 无关联事件的真实手工管（在存/耗完）仍然有效。
+    all(`SELECT t.isolate_id, MAX(t.filled_date) d FROM tube t
+      WHERE t.filled_date IS NOT NULL AND ${realTubeSql('t')} GROUP BY t.isolate_id`)
+      .map(r => [r.isolate_id, normalizeDateValue(r.d)]).filter(([, d]) => d),
   );
 
   // 批量预取 4：过去 24h 已发的提醒去重键。
@@ -99,10 +109,10 @@ export function postDueReminders() {
         // - activate.to_tube：活化后（>= evDate）若有转管事件或新建在存冻存管，即已处理。
         const tubedDate = latestEventDateByIsoKind.get(`${iso.id}|tube`);
         if (rule.key === 'plate.check') {
-          const inspDate = latestInspectDateByIso.get(iso.id);
+          const inspDate = normalizeDateValue(latestInspectDateByIso.get(iso.id));
           if ((inspDate && inspDate >= evDate) || (tubedDate && tubedDate >= evDate)) continue;
         } else if (rule.key === 'activate.to_tube') {
-          const fillDate = latestTubeFillDateByIso.get(iso.id);
+          const fillDate = normalizeDateValue(latestTubeFillDateByIso.get(iso.id));
           if ((tubedDate && tubedDate >= evDate) || (fillDate && fillDate >= evDate)) continue;
         }
         const daysSince = Math.floor((new Date(today) - new Date(evDate)) / 86400000);

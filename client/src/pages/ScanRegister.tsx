@@ -1,9 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScanLine, ArrowRightLeft, Snowflake, CheckCircle2 } from 'lucide-react';
 import { api, qs } from '../api';
 import { Modal, EmptyState, PageHeader, toast } from '../components/ui';
 import { ScanDialog, useUsbScan } from '../components/Scan';
 import { localToday as today } from '../time';
+import { createScanQueue, type ScanQueue, type ScanQueueState } from '../scan/queue';
+import {
+  resolveScanCode, type ScanLookup, type ScanResolution,
+  type IsoRow as ScanIsoRow, type BoxRow as ScanBoxRow,
+} from '../scan/resolve';
+import { lookupBoxes } from '../boxLookup';
 
 function DuePill({ due }: { due: any }) {
   if (!due || !due.due_date) return <span className="muted">—</span>;
@@ -23,6 +29,19 @@ export default function ScanRegister({ user }: { user?: any }) {
   const [tubeOpen, setTubeOpen] = useState(false);
   const [tube, setTube] = useState<any>({ date: today(), storage_node_id: '' });
   const [submitting, setSubmitting] = useState(false);
+  // S1/S2（v1.30.9）：扫码入队顺序处理（忙时排队而不是丢弃），同码 2.5 秒防抖；
+  // 扫码/输入回车/查询按钮共用 resolveScanCode：精确命中菌株与冻存盒同时校验，
+  // 冲突、模糊、查询失败一律只给候选/提示，不自动选中。
+  const [scanQState, setScanQState] = useState<ScanQueueState>({ pending: 0, active: null });
+  const scanHandlerRef = useRef<(code: string) => Promise<void>>(async () => {});
+  const [scanQueue] = useState<ScanQueue<void>>(() => createScanQueue<void>({
+    dedupeMs: 2500,
+    handle: (code) => scanHandlerRef.current(code),
+    onError: (code, err) => {
+      toast(`扫码「${code}」处理失败：${(err as any)?.message || '请稍后重试'}`, 'danger');
+    },
+  }));
+  useEffect(() => scanQueue.subscribe(setScanQState), [scanQueue]);
 
   async function flatLocs() { // 菌管挂载选择器：经 storage/overview 拉全量 设备→层/侧→盒（只取菌域）
     const r = await api<{ tree: any[] }>('/api/storage/overview?domain=isolate');
@@ -44,19 +63,74 @@ export default function ScanRegister({ user }: { user?: any }) {
     setMatches([]);
   }
 
-  async function onCode(c: string) {
-    const v = (c || '').trim();
+  function makeScanLookup(): ScanLookup {
+    return {
+      exactIsolates: async (c) =>
+        (await api<{ rows?: ScanIsoRow[] }>('/api/isolates' + qs({ q: c, exact: 1, limit: 10 }))).rows || [],
+      exactBoxes: async (c) =>
+        ((await lookupBoxes({ domain: 'isolate', exactTerm: c, limit: 20 })).rows || []) as unknown as ScanBoxRow[],
+      fuzzyIsolates: async (c) =>
+        (await api<{ rows?: ScanIsoRow[] }>('/api/isolates' + qs({ q: c, limit: 10 }))).rows || [],
+      fuzzyBoxes: async () => [],
+    };
+  }
+  function onCode(c: string) { scanQueue.enqueue(c); }
+  async function handleCode(raw: string) {
+    const v = (raw || '').trim();
     if (!v) return;
     setScan(false); setCode(v); setBusy(true); setSel(null); setMatches([]);
     try {
-      const r = await api('/api/isolates' + qs({ q: v, limit: 10 }));
-      const rows = r.rows || [];
-      if (rows.length === 1) await pick(rows[0]);
-      else setMatches(rows);
-      if (rows.length === 0) toast(`未找到匹配菌株：${v}`, 'danger');
-    } catch (e: any) { toast(e.message || '查询失败', 'danger'); }
-    finally { setBusy(false); }
+      const res: ScanResolution = await resolveScanCode(v, makeScanLookup(), { canPickBox: false });
+      switch (res.kind) {
+        case 'add-isolate': {
+          const iso = res.isolate as any;
+          const dup = sel?.isolate?.id === iso.id;
+          try {
+            await pick(iso);
+            toast(dup ? `该菌株已是当前选中：${iso.isolate_no}` : `已选中菌株：${iso.isolate_no}`, dup ? 'info' : 'ok');
+          } catch (e: any) {
+            toast(e?.message || '加载菌株详情失败，请稍后重试', 'danger');
+          }
+          return;
+        }
+        case 'box-not-selectable': {
+          toast(`「${v}」是冻存盒的编码/名称，不是菌株号，不能在这里自动选中；请到「储存位置 → 扫码找盒」定位冻存盒`, 'danger');
+          return;
+        }
+        case 'ambiguous': {
+          const isoRows = res.isolates as any[];
+          let hint = '';
+          if (res.reason === 'both') hint = `「${v}」同时命中菌株和冻存盒（可能历史数据重名），系统不会自动选择`;
+          else if (res.reason === 'multi-box') hint = `「${v}」命中 ${res.boxes.length} 个同名/同码冻存盒，不是唯一菌株号，系统不会自动选择`;
+          else hint = `有 ${res.isolates.length} 个菌株号与「${v}」完全一致（可能历史数据重复），系统不会自动选择`;
+          setMatches(isoRows);
+          toast(isoRows.length ? `${hint}；请在下方列表核对后点选菌株` : `${hint}；未找到对应菌株，请核对扫码`, isoRows.length ? 'warn' : 'danger');
+          return;
+        }
+        case 'fuzzy': {
+          const isoRows = res.isolates as any[];
+          setMatches(isoRows);
+          toast(`没有完全一致的菌株号「${v}」：以下是模糊匹配到的 ${isoRows.length} 条，请核对后点选`, 'warn');
+          return;
+        }
+        case 'not-found': {
+          toast(`未找到匹配菌株：${v}`, 'danger');
+          return;
+        }
+        case 'error': {
+          toast(`查询「${v}」失败：${res.message || '请稍后重试'}`, 'danger');
+          return;
+        }
+        default:
+          return;
+      }
+    } catch (e: any) {
+      toast(e?.message || '查询失败', 'danger');
+    } finally {
+      setBusy(false);
+    }
   }
+  scanHandlerRef.current = handleCode;
   useUsbScan(onCode, !scan && !tubeOpen);
 
   function reset() { setCode(''); setMatches([]); setSel(null); }
@@ -110,7 +184,8 @@ export default function ScanRegister({ user }: { user?: any }) {
             <button className="btn btn-ghost" onClick={() => onCode(code)} disabled={!code.trim() || busy}>查询</button>
           </div>
         </div>
-        {busy && <div className="muted" style={{ marginTop: 8 }}>查询中…</div>}
+        {busy && <div className="muted" style={{ marginTop: 8 }}>查询中…{scanQState.pending > 0 ? `（还有 ${scanQState.pending} 条排队中，会按顺序处理，不会丢码）` : ''}</div>}
+        {!busy && scanQState.pending > 0 && <div className="muted" style={{ marginTop: 8 }}>还有 {scanQState.pending} 条扫码排队中，会按顺序处理，不会丢码…</div>}
         {!busy && code && !sel && matches.length === 0 && <div className="muted" style={{ marginTop: 8 }}>无匹配菌株</div>}
         {matches.length > 1 && (
           <div style={{ marginTop: 'var(--sp-4)' }}>
@@ -178,7 +253,8 @@ export default function ScanRegister({ user }: { user?: any }) {
         </div>
       </Modal>
 
-      <ScanDialog open={scan} onClose={() => setScan(false)} onCode={onCode} title="扫码登记菌株" />
+      <ScanDialog open={scan} onClose={() => setScan(false)} onCode={onCode} title="扫码登记菌株"
+        pending={scanQState.pending} active={scanQState.active} />
     </div>
   );
 }

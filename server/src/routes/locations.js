@@ -92,7 +92,14 @@ export default async function locationsRoutes(fastify) {
     if (dom) { conds.push('domain=?'); params.push(dom); }
     if (kinds.length) { conds.push(`kind IN (${kinds.map(() => '?').join(',')})`); params.push(...kinds); }
     const where = conds.length ? ' WHERE ' + conds.join(' AND ') : '';
-    return { rows: all(`SELECT * FROM storage_node${where} ORDER BY kind, name LIMIT 500`, params) };
+    // v1.30.7：flat 列表补 total/limit/offset（默认仍 500 条上限，兼容既有调用方）；root/parent 分支不变。
+    const limit = Math.max(1, Math.min(500, parseInt(req.query.limit, 10) || 500));
+    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+    const total = get(`SELECT COUNT(*) c FROM storage_node${where}`, params).c;
+    return {
+      rows: all(`SELECT * FROM storage_node${where} ORDER BY kind, name LIMIT ? OFFSET ?`, [...params, limit, offset]),
+      total, limit, offset,
+    };
   });
   fastify.get('/api/locations/:id/path', { preHandler: [authMiddleware] }, async (req, reply) => {
     let cur = get('SELECT * FROM storage_node WHERE id=?', [req.params.id]);
@@ -211,10 +218,6 @@ export default async function locationsRoutes(fastify) {
     if (kind === 'box') {
       codeVal = d.code == null ? null : (String(d.code).trim() || null);
       nameVal = String(d.name == null ? '' : d.name).trim() || codeVal || '';
-      if (codeVal) {
-        const dup = get("SELECT id, name FROM storage_node WHERE kind='box' AND domain=? AND code IS NOT NULL AND lower(code)=lower(?)", [domain, codeVal]);
-        if (dup) return reply.status(400).send({ error: `盒编码「${codeVal}」已被冻存盒「${dup.name || dup.id}」使用，请换一个编码` });
-      }
       if (d.meta && (d.meta.rows != null || d.meta.cols != null)) {
         const rows = Number(d.meta.rows), cols = Number(d.meta.cols);
         if (!Number.isInteger(rows) || !Number.isInteger(cols) || rows < 1 || rows > 26 || cols < 1 || cols > 60) {
@@ -223,21 +226,38 @@ export default async function locationsRoutes(fastify) {
         metaVal = { ...d.meta, rows, cols };
       }
     }
-    run('INSERT INTO storage_node (id,parent_id,kind,code,name,meta_json,domain) VALUES (?,?,?,?,?,?,?)',
-      [id, d.parent_id || null, kind, codeVal, nameVal, metaVal ? JSON.stringify(metaVal) : null, domain]);
+    // v1.30.7（P2-11）：建盒 + 自动生成孔位 + operator 审计同事务落库；
+    // 中途任何一步失败（如孔位写入失败）整笔回滚，不再残留半成品盒/孔位/审计。
     let generated = 0;
-    if (kind === 'box' && metaVal && metaVal.rows && metaVal.cols) {   // 建盒带行列 → 自动生成 A1.. 孔位（孔位继承盒的 domain）
-      const rows = Math.min(26, +metaVal.rows), cols = Math.min(60, +metaVal.cols);
-      for (let r = 0; r < rows; r++) for (let c = 1; c <= cols; c++) {
-        run('INSERT INTO storage_node (id,parent_id,kind,name,domain) VALUES (?,?,?,?,?)', [uuid(), id, 'slot', `${String.fromCharCode(65 + r)}${c}`, domain]);
-        generated++;
-      }
-    }
-    if (req.user?.role === 'operator') {
-      writeAudit({
-        table: 'storage_node', recordId: id, action: 'CREATE', req,
-        after: { kind, name: nameVal, code: codeVal, parent_id: d.parent_id || null, domain, rows: metaVal?.rows ?? null, cols: metaVal?.cols ?? null, generated },
+    try {
+      tx((h) => {
+        if (kind === 'box' && codeVal) {
+          const dup = h.get("SELECT id, name FROM storage_node WHERE kind='box' AND domain=? AND code IS NOT NULL AND lower(trim(code))=lower(?)", [domain, codeVal]);
+          if (dup) {
+            const err = new Error(`盒编码「${codeVal}」已被冻存盒「${dup.name || dup.id}」使用，请换一个编码`);
+            err.statusCode = 400;
+            throw err;
+          }
+        }
+        h.run('INSERT INTO storage_node (id,parent_id,kind,code,name,meta_json,domain) VALUES (?,?,?,?,?,?,?)',
+          [id, d.parent_id || null, kind, codeVal, nameVal, metaVal ? JSON.stringify(metaVal) : null, domain]);
+        if (kind === 'box' && metaVal && metaVal.rows && metaVal.cols) {   // 建盒带行列 → 自动生成 A1.. 孔位（孔位继承盒的 domain）
+          const rows = Math.min(26, +metaVal.rows), cols = Math.min(60, +metaVal.cols);
+          for (let r = 0; r < rows; r++) for (let c = 1; c <= cols; c++) {
+            h.run('INSERT INTO storage_node (id,parent_id,kind,name,domain) VALUES (?,?,?,?,?)', [uuid(), id, 'slot', `${String.fromCharCode(65 + r)}${c}`, domain]);
+            generated++;
+          }
+        }
+        if (req.user?.role === 'operator') {
+          writeAudit({
+            table: 'storage_node', recordId: id, action: 'CREATE', req, handle: h,
+            after: { kind, name: nameVal, code: codeVal, parent_id: d.parent_id || null, domain, rows: metaVal?.rows ?? null, cols: metaVal?.cols ?? null, generated },
+          });
+        }
       });
+    } catch (e) {
+      if (e && e.statusCode === 400) return reply.status(400).send({ error: e.message });
+      throw e;
     }
     return { id, generated, domain };
   });
@@ -277,24 +297,59 @@ export default async function locationsRoutes(fastify) {
     }
     const name = ('name' in d) ? d.name : node.name;
     const code = ('code' in d) ? d.code : node.code;
-    run('UPDATE storage_node SET name=?, code=?, meta_json=?, parent_id=? WHERE id=?',
-      [name, code, JSON.stringify(meta), parent, node.id]);
+    // v1.30.7（P1-13 + N1）：改盒编码时与 POST 同口径查重（同域、不区分大小写、排除自身）；
+    // 仅当本次显式给了 rows 或 cols 时校验合并后的行列范围，避免历史脏盒仅改名/移动被误拦。
+    if (node.kind === 'box' && metaGiven && (d.meta.rows != null || d.meta.cols != null)) {
+      const rows = Number(meta.rows), cols = Number(meta.cols);
+      if (!Number.isInteger(rows) || !Number.isInteger(cols) || rows < 1 || rows > 26 || cols < 1 || cols > 60) {
+        return reply.status(400).send({ error: '冻存盒行数/列数需为正整数（行 1–26，列 1–60）' });
+      }
+      meta = { ...meta, rows, cols };
+    }
     // 孔位补齐
     let generatedSlots = 0;
     const rows = +meta.rows || 0, cols = +meta.cols || 0;
     const rowsColsChanged = metaGiven && ((+prevMeta.rows || 0) !== rows || (+prevMeta.cols || 0) !== cols);
-    if (node.kind === 'box' && rows > 0 && cols > 0 && (d.generate_slots || rowsColsChanged)) {
-      generatedSlots = ensureSlots(node.id, rows, cols);
-    }
-    // v1.20.11：operator「放回冻存盒」落审计（放回原位无变化不写，避免噪音）。
-    // admin/editor 移动沿用既有行为（不写审计），不混入本次改动。
-    if (req.user?.role === 'operator' && 'parent_id' in d && parent !== node.parent_id) {
-      writeAudit({
-        table: 'storage_node', recordId: node.id, action: 'put_back_box',
-        before: { name: node.name, parent_id: node.parent_id },
-        after: { name, parent_id: parent },
-        req,
+    const isOp = req.user?.role === 'operator';
+    try {
+      tx((h) => {
+        // v1.30.9（S3）：仅当本次真正修改了盒编码（规范化后变化且非空）才查重，与批量放回口径一致；
+        // 仅改名/移动（parent_id）、或回传等价编码（大小写/首尾空格不同）时不再误拦存量重码盒。
+        // 存量重码不自动改动或重写标签；真正改为与他人冲突的新码仍 400。
+        if (node.kind === 'box' && 'code' in d) {
+          const normCode = (v) => String(v ?? '').trim().toLowerCase();
+          const newNorm = normCode(code);
+          const oldNorm = normCode(node.code);
+          if (newNorm && newNorm !== oldNorm) {
+            const codeTrim = String(code).trim();
+            const dup = h.get("SELECT id, name FROM storage_node WHERE kind='box' AND domain=? AND code IS NOT NULL AND lower(trim(code))=lower(?) AND id<>?",
+              [node.domain || 'isolate', codeTrim, node.id]);
+            if (dup) {
+              const err = new Error(`盒编码「${codeTrim}」已被冻存盒「${dup.name || dup.id}」使用，请换一个编码`);
+              err.statusCode = 400;
+              throw err;
+            }
+          }
+        }
+        h.run('UPDATE storage_node SET name=?, code=?, meta_json=?, parent_id=? WHERE id=?',
+          [name, code, JSON.stringify(meta), parent, node.id]);
+        if (node.kind === 'box' && rows > 0 && cols > 0 && (d.generate_slots || rowsColsChanged)) {
+          generatedSlots = ensureSlots(node.id, rows, cols);
+        }
+        // v1.20.11：operator「放回冻存盒」落审计（放回原位无变化不写，避免噪音）；与业务更新同事务。
+        // admin/editor 移动沿用既有行为（不写审计），不混入本次改动。
+        if (isOp && 'parent_id' in d && parent !== node.parent_id) {
+          writeAudit({
+            table: 'storage_node', recordId: node.id, action: 'put_back_box', handle: h,
+            before: { name: node.name, parent_id: node.parent_id },
+            after: { name, parent_id: parent },
+            req,
+          });
+        }
       });
+    } catch (e) {
+      if (e && e.statusCode === 400) return reply.status(400).send({ error: e.message });
+      throw e;
     }
     return { success: true, generatedSlots };
   });

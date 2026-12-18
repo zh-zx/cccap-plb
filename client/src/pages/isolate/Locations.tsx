@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import { Drawer, Modal, EmptyState, toast, SubHeader } from '../../components/ui';
 import { ScanDialog, useUsbScan, type ScanLogEntry } from '../../components/Scan';
+import { ScanCandidateModal, type ScanCandidate } from '../../components/ScanCandidateModal';
+import { createScanQueue, type ScanQueue, type ScanQueueState } from '../../scan/queue';
+import { lookupBoxes, boxTrail, boxDisplayName, boxSummary, type BoxLookupRow } from '../../boxLookup';
 import { ArrowLeft, Boxes, Plus, Layers, Move, Grid3x3, Trash2, Pencil, Printer, ScanLine } from 'lucide-react';
 
 type Cell = { slotId: string; name: string; code?: string; occupancy: any };
@@ -21,9 +24,9 @@ const coord = (r: number, c: number) => `${String.fromCharCode(65 + r)}${c + 1}`
 const kindZh = (k?: string) => k === 'device' ? '设备' : k === 'box' ? '冻存盒' : k === 'level' ? '层/侧' : '子节点';
 const capText = (meta: any) => (meta?.rows && meta?.cols) ? `${meta.rows}×${meta.cols}` : null;
 
-// 扫盒定位索引（v1.30.6 #4）：/api/storage/boxes 提供编码/路径，/api/locations 提供 parent_id 链条用于构造面包屑 trail
-type BoxHit = { id: string; name: string; code: string; path: string; trail: { id: string; name: string }[] };
+// v1.30.7：扫盒定位改走服务端精确优先（/api/storage/boxes?code=），模糊/多候选一律弹窗人工核对
 const validDims = (rows: number, cols: number) => Number.isInteger(rows) && Number.isInteger(cols) && rows >= 1 && rows <= 26 && cols >= 1 && cols <= 60;
+type CandItem = { c: ScanCandidate; row: BoxLookupRow; code: string };
 
 type DomainKey = 'isolate' | 'fta_dna';
 // 存储分域（v1.20.10 拆分）：本组件只服务一个域——晚疫病菌菌株库页面固定「菌域」，
@@ -81,10 +84,26 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
   const [boxBatchForm, setBoxBatchForm] = useState({ prefix: '', start: '1', count: '5', pad: '2' });
   const [boxErr, setBoxErr] = useState('');
   const [boxBusy, setBoxBusy] = useState(false);
-  // 扫盒定位（v1.30.6 #4）：所有角色可用
+  // 扫盒定位（v1.30.6 #4）：所有角色可用；v1.30.7 改服务端精确优先 + 候选核对
   const [boxScanOpen, setBoxScanOpen] = useState(false);
   const [boxScanLog, setBoxScanLog] = useState<ScanLogEntry[]>([]);
-  const scanIdxRef = useRef<BoxHit[]>([]);
+  const [candOpen, setCandOpen] = useState(false);
+  const [candHint, setCandHint] = useState('');
+  const [candItems, setCandItems] = useState<CandItem[]>([]);
+  // S1（v1.30.9）：扫盒入队顺序处理（忙时排队而不是丢弃），同码 2.5 秒防抖；
+  // 候选核对弹窗打开时暂停队列，关闭/点选后恢复；每个码都有明确日志/提示。
+  const [scanQState, setScanQState] = useState<ScanQueueState>({ pending: 0, active: null });
+  const scanHandlerRef = useRef<(code: string) => Promise<void>>(async () => {});
+  const [scanQueue] = useState<ScanQueue<void>>(() => createScanQueue<void>({
+    dedupeMs: 2500,
+    handle: (code) => scanHandlerRef.current(code),
+    onError: (code, err) => {
+      const note = (err as any)?.message || '查盒失败，请稍后重试';
+      setBoxScanLog(l => [{ code, ok: false, note }, ...l].slice(0, 30));
+      toast(note, 'danger');
+    },
+  }));
+  useEffect(() => scanQueue.subscribe(setScanQState), [scanQueue]);
 
   async function load(nodeId: string | null = current) {
     // 树/根列表类请求带域过滤；进入具体节点后的 grid 是节点内子接口，不需要 domain 参数
@@ -228,60 +247,73 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
     else toast(`已新建 ${okCount} 个冻存盒（每个 ${rows}×${cols}，各生成 ${slotsEach} 个孔位）`, 'ok');
   }
 
-  async function openScanBox() {
-    setBoxScanLog([]); setBoxScanOpen(true); scanIdxRef.current = [];
-    try {
-      const [b, l] = await Promise.all([
-        api<{ rows: any[] }>(`/api/storage/boxes?domain=${domain}&limit=500`),
-        api<{ rows: any[] }>(`/api/locations?kind=device,level,box&domain=${domain}`),
-      ]);
-      const rows = l.rows || [];
-      const byId = new Map<string, any>(rows.map((r: any) => [r.id, r]));
-      const hits: BoxHit[] = (b.rows || []).map((x: any) => {
-        const node = byId.get(x.id);
-        const tr: { id: string; name: string }[] = [];
-        let cur = node?.parent_id ? byId.get(node.parent_id) : null; let guard = 0;
-        while (cur && guard++ < 8) { tr.unshift({ id: cur.id, name: cur.name || cur.code || '' }); cur = cur.parent_id ? byId.get(cur.parent_id) : null; }
-        if (!tr.length && x.path) {
-          // 回退：节点列表超过 500 被截断时，用 path 文本反查设备/层（按设备→层顺序）
-          for (const r of rows) {
-            if (r.id === x.id || r.kind === 'box') continue;
-            if (tr.some(t => t.id === r.id)) continue;
-            if (r.kind === 'device' && (x.device || '') === (r.name || r.code)) tr.push({ id: r.id, name: r.name || r.code || '' });
-          }
-          if (node?.parent_id && byId.get(node.parent_id)) tr.push({ id: byId.get(node.parent_id).id, name: byId.get(node.parent_id).name || '' });
-        }
-        tr.push({ id: x.id, name: x.name || x.code || x.id });
-        return { id: x.id, name: x.name || x.code || x.id, code: x.code || '', path: x.path || '', trail: tr };
-      });
-      scanIdxRef.current = hits;
-    } catch (e: any) { scanIdxRef.current = []; toast(e?.message || '冻存盒列表加载失败', 'danger'); }
+  function openScanBox() {
+    setBoxScanLog([]); setBoxScanOpen(true);
   }
-  function handleScanCode(raw: string) {
+  function locateBox(row: BoxLookupRow, code: string) {
+    const nm = boxDisplayName(row);
+    const trail = boxTrail(row); // ancestors... , box itself
+    const note = `已定位：${nm}${row.code && row.code !== nm ? `（编码 ${row.code}）` : ''}${row.path ? ` · ${row.path}` : ''}`;
+    setBoxScanLog(l => [{ code, ok: true, note }, ...l].slice(0, 30));
+    setTrail(trail);
+    setBoxScanOpen(false);
+    setCandOpen(false);
+    toast(`已定位冻存盒：${nm}`, 'ok');
+  }
+  function boxCandItem(row: BoxLookupRow, code: string): CandItem {
+    return {
+      c: { key: `box:${row.id}`, kindLabel: '冻存盒', title: boxDisplayName(row), subtitle: boxSummary(row) },
+      row,
+      code,
+    };
+  }
+  function openBoxCandidates(hint: string, items: CandItem[]) {
+    scanQueue.pause();
+    setCandHint(hint);
+    setCandItems(items);
+    setCandOpen(true);
+    setBoxScanOpen(false);
+  }
+  function closeBoxCandidates() {
+    setCandOpen(false);
+    scanQueue.resume();
+  }
+  async function handleScanCode(raw: string) {
     const code = (raw || '').trim(); if (!code) return;
-    const t = code.toLowerCase();
-    const hits = scanIdxRef.current;
-    const exact = hits.filter(b => (b.code || '').trim().toLowerCase() === t || (b.name || '').trim().toLowerCase() === t);
-    let hit: BoxHit | null = null; let ambiguous = false;
-    if (exact.length === 1) hit = exact[0];
-    else if (exact.length > 1) ambiguous = true;
-    else {
-      const part = hits.filter(b => [b.code, b.name, b.path].some(v => (v || '').toLowerCase().includes(t)));
-      if (part.length === 1) hit = part[0];
-      else if (part.length > 1) ambiguous = true;
-    }
-    if (hit) {
-      setBoxScanLog(l => [{ code, ok: true, note: `已定位：${hit!.name}${hit!.code ? `（编码 ${hit!.code}）` : ''}${hit!.path ? ` · ${hit!.path}` : ''}` }, ...l].slice(0, 30));
-      setTrail(hit.trail);
-      setBoxScanOpen(false);
-      toast(`已定位冻存盒：${hit.name}`, 'ok');
-    } else {
-      const note = ambiguous ? '匹配到多个冻存盒，请扫更完整的盒编码或到列表里逐级进入' : (hits.length ? '未找到匹配的冻存盒' : '盒列表还没加载好或本域还没有冻存盒，请稍后再试');
+    try {
+      // 1) 服务端精确匹配（盒编码 / 盒名完全一致，大小写不敏感）
+      const ex = await lookupBoxes({ domain, exactTerm: code, limit: 20 });
+      if (ex.rows.length === 1) { locateBox(ex.rows[0], code); return; }
+      if (ex.rows.length > 1) {
+        setBoxScanLog(l => [{ code, ok: false, note: `命中 ${ex.total || ex.rows.length} 个同名/同码冻存盒，请核对后点选` }, ...l].slice(0, 30));
+        openBoxCandidates(
+          `有 ${ex.total} 个冻存盒的编码或名称与「${code}」完全一致（可能历史数据重复），系统不会自动定位；请核对名称、编码和位置后点选。`,
+          ex.rows.map(r => boxCandItem(r, code)),
+        );
+        return;
+      }
+      // 2) 精确 0 条 → 模糊候选（一律人工核对）
+      const fz = await lookupBoxes({ domain, q: code, limit: 20 });
+      if (fz.rows.length === 0) {
+        const note = '未找到匹配的冻存盒（请确认扫的是盒上的编码/条码/盒名，或到列表里逐级进入）';
+        setBoxScanLog(l => [{ code, ok: false, note }, ...l].slice(0, 30));
+        toast(note, 'danger');
+        return;
+      }
+      const more = fz.total > fz.rows.length ? `（共 ${fz.total} 条，仅显示前 ${fz.rows.length} 条，可输入更完整的编码缩小范围）` : '';
+      setBoxScanLog(l => [{ code, ok: false, note: `模糊匹配到 ${fz.total} 个冻存盒，请核对后点选` }, ...l].slice(0, 30));
+      openBoxCandidates(
+        `没有完全一致的盒编码/盒名，以下是模糊匹配到的 ${fz.total} 个冻存盒${more}，系统不会自动定位；请核对名称、编码和位置后点选。`,
+        fz.rows.map(r => boxCandItem(r, code)),
+      );
+    } catch (e: any) {
+      const note = e?.message || '查盒失败，请稍后重试';
       setBoxScanLog(l => [{ code, ok: false, note }, ...l].slice(0, 30));
       toast(note, 'danger');
     }
   }
-  useUsbScan(handleScanCode, boxScanOpen);
+  scanHandlerRef.current = handleScanCode;
+  useUsbScan((c) => { scanQueue.enqueue(c); }, boxScanOpen && !candOpen);
   async function saveBoxInfo() {
     if (!editForm.name.trim()) { toast('盒名不能为空', 'warn'); return; }
     try {
@@ -620,8 +652,20 @@ export default function Locations({ fixedDomain = 'isolate' }: { fixedDomain?: D
           </div>
         </div>
       </Modal>
-      <ScanDialog open={boxScanOpen} onClose={() => setBoxScanOpen(false)} onCode={handleScanCode}
-        title="扫码找冻存盒（扫盒编码 / 条码 / 盒名）" noInput log={boxScanLog} />
+      <ScanDialog open={boxScanOpen} onClose={() => setBoxScanOpen(false)} onCode={(c) => { scanQueue.enqueue(c); }}
+        title="扫码找冻存盒（扫盒编码 / 条码 / 盒名）" noInput log={boxScanLog}
+        pending={scanQState.pending} active={scanQState.active} />
+      <ScanCandidateModal
+        open={candOpen}
+        onClose={() => closeBoxCandidates()}
+        title="扫码找冻存盒：请核对后点选"
+        hint={candHint}
+        candidates={candItems.map(x => x.c)}
+        onPick={(key) => {
+          const it = candItems.find(x => x.c.key === key);
+          if (it) { closeBoxCandidates(); locateBox(it.row, it.code); }
+        }}
+      />
     </div>
   );
 }

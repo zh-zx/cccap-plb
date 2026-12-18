@@ -175,7 +175,7 @@ function camErrText(e: any): string {
 // noInput（v1.20.12 需求 3）：弹窗只保留摄像头扫码界面——
 // 平板上 autofocus 输入框会立刻弹输入法盖住画面；手动输入/搜索走页面上的搜索框，
 // 扫码枪走 useUsbScan 全局键盘监听（无需弹窗内有输入框）。默认 false 保持旧行为。
-export function ScanDialog({ open, onClose, onCode, title = '扫码', noInput = false, log }: { open: boolean; onClose: () => void; onCode: (c: string) => void; title?: string; noInput?: boolean; log?: ScanLogEntry[] }) {
+export function ScanDialog({ open, onClose, onCode, title = '扫码', noInput = false, log, pending = 0, active = null }: { open: boolean; onClose: () => void; onCode: (c: string) => void; title?: string; noInput?: boolean; log?: ScanLogEntry[]; pending?: number; active?: string | null }) {
   const [manual, setManual] = useState('');
   const [err, setErr] = useState('');
   const [ready, setReady] = useState(false);
@@ -356,6 +356,13 @@ export function ScanDialog({ open, onClose, onCode, title = '扫码', noInput = 
 
   return (
     <Modal open={open} onClose={onClose} title={title} footer={<button className="btn btn-ghost" onClick={onClose}>关闭</button>}>
+      {(pending > 0 || active) && (
+        <div style={{ marginBottom: 'var(--sp-3)' }} role="status" aria-live="polite">
+          <span className="pill warn">
+            扫码处理中：{active ? active : '…'}{pending > 0 ? `；还有 ${pending} 条排队中，不会丢码` : ''}
+          </span>
+        </div>
+      )}
       <div style={{ position: 'relative', width: '100%', borderRadius: 12, overflow: 'hidden', background: 'var(--scan-void)' }}>
         <video
           ref={videoRef}

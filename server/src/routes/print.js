@@ -68,7 +68,7 @@ export function registerPrintAgentWs(fastify) {
       if (!agentId) agentId = u.searchParams.get('agentId') || '';
     } catch {}
     if (!checkPrintAgentToken(token).ok) { try { socket.close(4001, 'unauthorized'); } catch {} return; }
-    const meta = { agentId: agentId || crypto.randomUUID(), name: '', printers: [], transports: ['driver'], bartenderTemplates: [], socket, alive: true };
+    const meta = { agentId: agentId || crypto.randomUUID(), name: '', printers: [], transports: ['driver'], bartenderTemplates: [], socket, alive: true, registered: false };
     fastify.printAgents.set(meta.agentId, meta);
     socket.on('pong', () => { meta.alive = true; });
     socket.on('message', (data) => {
@@ -85,6 +85,17 @@ export function registerPrintAgentWs(fastify) {
 }
 
 const isOpen = (s) => s && s.readyState === 1;
+
+// v1.30.10（D1，第三批打印可靠性整改）：就绪 = socket 已打开且已完成 register 上报能力。
+// 刚握手尚未 register 的代理 meta.registered=false，不得被派发/展示/改派；旧测试手工构造的 meta
+// 无 registered 字段时按已就绪对待（meta.registered !== false）。
+const isReady = (meta) => !!(meta && isOpen(meta.socket) && meta.registered !== false);
+
+function numOrNull(v) {
+  if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
 
 // ---------------------------------------------------------------------------
 // 打印设备协议档案（v1.22 安全地基）
@@ -130,15 +141,19 @@ export function syncDiscoveredPrinters(agentId, printers, rawTargets) {
 // 的路径——不同步的话，直发闸门（validateRawTransport 的 raw_target 检查）会拿旧地址/旧状态判断。
 // 只更新已建档且出现在实时目标里的行；不为未建档目标凭空建档（档案由 register 建），
 // 地址为空也如实写入空串（闸门按「未配置网络直发地址」拒绝，代理端同样发不出）。
-export function syncRawTargets(agentId, rawTargets) {
+// v1.30.7（P2-12）：opts.authoritative=true 表示 rawTargets 是代理当前生效的完整权威清单
+// （ack ok:true 时携带）；此时清单外已建档的 raw_target 一并置空，防止撤销全部直发目标后
+// 档案仍留旧地址让闸门放行。不带该选项（旧调用/旧代理未上报字段）时保持原行为不清旧值。
+export function syncRawTargets(agentId, rawTargets, opts = {}) {
   const aid = String(agentId || '').trim();
   if (!aid) return 0;
+  if (!Array.isArray(rawTargets)) return 0;
+  const authoritative = opts?.authoritative === true;
   const map = new Map();
-  for (const t of (Array.isArray(rawTargets) ? rawTargets : [])) {
+  for (const t of rawTargets) {
     if (t && typeof t === 'object' && t.id) map.set(String(t.id), String(t.address || ''));
     else if (t) map.set(String(t), '');
   }
-  if (!map.size) return 0;
   let n = 0;
   for (const [name, addr] of map) {
     const row = get('SELECT raw_target FROM print_printer WHERE agent_id=? AND printer_name=?', [aid, name]);
@@ -146,6 +161,14 @@ export function syncRawTargets(agentId, rawTargets) {
     if (String(row.raw_target || '') === addr) continue;
     run("UPDATE print_printer SET raw_target=?, updated_at=datetime('now') WHERE agent_id=? AND printer_name=?", [addr, aid, name]);
     n++;
+  }
+  if (authoritative) {
+    for (const row of all('SELECT printer_name, raw_target FROM print_printer WHERE agent_id=?', [aid])) {
+      if (map.has(row.printer_name)) continue;
+      if (String(row.raw_target || '') === '') continue;
+      run("UPDATE print_printer SET raw_target='', updated_at=datetime('now') WHERE agent_id=? AND printer_name=?", [aid, row.printer_name]);
+      n++;
+    }
   }
   return n;
 }
@@ -258,10 +281,13 @@ function handleConfigAck(fastify, meta, m) {
   if (Array.isArray(m.bartenderTemplates)) meta.bartenderTemplates = m.bartenderTemplates.slice(0, 50).map(String);
   if (Array.isArray(m.rawTargets)) {
     meta.rawTargets = m.rawTargets.slice(0, 50);
-    // v1.30.3（B4/P2-09）：直发目标变化同步进档案 raw_target（网页配置 → ack 路径）。
-    try { syncRawTargets(agentId, meta.rawTargets); } catch (e) { try { fastify?.log?.warn?.({ err: e }, '[print] 直发目标同步失败'); } catch {} }
   }
   if (m.ok) {
+    // v1.30.7（P2-12）：仅 ack 成功且携带 rawTargets 时按权威完整清单同步（含空数组清旧值）；
+    // ack 失败（代理拒绝配置）或旧代理未带该字段时不动档案旧值。
+    if (Array.isArray(m.rawTargets)) {
+      try { syncRawTargets(agentId, meta.rawTargets, { authoritative: true }); } catch (e) { try { fastify?.log?.warn?.({ err: e }, '[print] 直发目标同步失败'); } catch {} }
+    }
     run("UPDATE print_agent_config SET applied_version=?, ack_at=datetime('now'), ack_error=NULL WHERE agent_id=?", [version, agentId]);
     meta.configState = {
       ...(meta.configState || {}),
@@ -338,6 +364,7 @@ export function handleAgentMessage(fastify, meta, m) {
       rawTargets: Array.isArray(m.rawTargets) ? m.rawTargets : (meta.rawTargets || []),
       configApi: Number(m.configApi) || 1,
       configState: (m.configState && typeof m.configState === 'object' && !Array.isArray(m.configState)) ? m.configState : null,
+      registered: true,
     });
     if (prevId !== meta.agentId) fastify.printAgents.delete(prevId);
     fastify.printAgents.set(meta.agentId, meta);
@@ -508,50 +535,95 @@ export function resolveJobPrinter(job, meta) {
   return { ok: true, printerId: isRaw ? want : (hit.id || hit.name || want) };
 }
 
-// v1.29.2 派发幂等：
-// 1) 先做打印机能力校验（fail-closed），不匹配的任务原地不动（skipped），等有能力的代理或人工改派；
-// 2) 先条件抢占归属（只有 status='pending' AND dispatched=0 可被派发），再发送——不可能出现
+// v1.29.2 派发幂等 + v1.30.10（D1/D2/D3）打印可靠性：
+// 1) 未完成注册（registered=false）的代理不算就绪，不派发（D1：刚握手未上报能力的代理不能收补打任务）；
+// 2) 先做打印机能力校验（fail-closed），不匹配的任务原地不动（skipped），等有能力的代理或人工改派；
+// 3) 先条件抢占归属（只有 status='pending' AND dispatched=0 可被派发），再发送——不可能出现
 //    「已发出但 DB 仍可被别的代理认领」；重复派发在源头被拒绝；
-// 3) 每次派发自增 dispatch_attempt，消息带 attempt，代理回执原样带回，服务端按 attempt 拒收过期回执；
-// 4) 发送抛错 → 回滚为 pending/dispatched=0（保留归属与递增后的 attempt），重连补发时继续递增。
-// 返回 { ok, skipped?, printerId?, attempt?, error? }。
+// 4) 每次派发自增 dispatch_attempt，消息带 attempt，代理回执原样带回，服务端按 attempt 拒收过期回执；
+//    旧代理（configApi<2）保持编号不变；
+// 5) v1.30.10（D2）：抢占时在**同一条 UPDATE**里原子写入未确认状态与归属三元组
+//    （unconfirmed_dispatch=1 / last_dispatched_at / last_dispatched_agent_id / last_dispatched_attempt），
+//    发送成功后不再需要写库——不会再出现「已发出但跟踪写失败返回 500」；
+// 6) 发送抛错 → 条件回滚为 pending/dispatched=0 并恢复抢占前的未确认三元组（保留归属与递增后的
+//    attempt）；若回滚本身失败 → 保守保留 queued/unconfirmed=1 并返回 uncertain:true 提示人工核对（D2）。
+// 返回 { ok, skipped?, not_registered?, uncertain?, printerId?, attempt?, error? }。
 export function dispatchJobToAgent(job, meta) {
   if (!job || !meta || !isOpen(meta.socket)) return { ok: false, error: '打印代理不在线' };
+  if (meta.registered === false) {
+    return {
+      ok: false, skipped: true, not_registered: true,
+      error: '打印代理已连接但尚未完成注册（尚未上报打印机能力），暂不派发；注册完成后会自动补发',
+    };
+  }
   const cap = resolveJobPrinter(job, meta);
   if (!cap.ok) return cap;
-  // v1.30.3（B3，拍板⑤）新旧代理混用兼容：
-  // 新代理（configApi>=2）照旧每次派发自增 attempt，回执必须原样带回对照；
-  // 旧代理（configApi<2 / 未上报能力）不认识 attempt 字段——派发保持编号不变，
-  // 其「无 attempt 回执」才对应得上当前编号（见 /api/print/update），不会撞回执闸门卡死在 queued。
-  // 发送失败回滚按 dispatch_attempt 匹配：旧代理编号未变，回滚条件依旧成立。
   const bumpAttempt = Number(meta.configApi || 1) >= 2;
-  const claim = bumpAttempt
-    ? run("UPDATE print_job SET status='queued', dispatched=1, agent_id=?, dispatched_at=datetime('now'), completed_at=NULL, error=NULL, dispatch_attempt=COALESCE(dispatch_attempt,0)+1 WHERE id=? AND status='pending' AND dispatched=0", [meta.agentId, job.id])
-    : run("UPDATE print_job SET status='queued', dispatched=1, agent_id=?, dispatched_at=datetime('now'), completed_at=NULL, error=NULL WHERE id=? AND status='pending' AND dispatched=0", [meta.agentId, job.id]);
+  const prevRow = get('SELECT status, dispatched, dispatched_at, dispatch_attempt, unconfirmed_dispatch, last_dispatched_at, last_dispatched_agent_id, last_dispatched_attempt FROM print_job WHERE id=?', [job.id]);
+  if (!prevRow) return { ok: false, error: '打印任务不存在' };
+  const prev = {
+    unconfirmed: Number(prevRow.unconfirmed_dispatch) === 1 ? 1 : 0,
+    lastAt: prevRow.last_dispatched_at ?? null,
+    lastAgent: prevRow.last_dispatched_agent_id ?? null,
+    lastAttempt: numOrNull(prevRow.last_dispatched_attempt),
+  };
+  const prevAttempt = numOrNull(prevRow.dispatch_attempt) ?? 0;
+  const nextAttempt = bumpAttempt ? prevAttempt + 1 : prevAttempt;
+  let claim;
+  try {
+    claim = run(
+      `UPDATE print_job SET status='queued', dispatched=1, agent_id=?, dispatched_at=datetime('now'), completed_at=NULL, error=NULL,
+          dispatch_attempt=?, unconfirmed_dispatch=1, last_dispatched_at=datetime('now'), last_dispatched_agent_id=?, last_dispatched_attempt=?
+        WHERE id=? AND status='pending' AND dispatched=0`,
+      [meta.agentId, nextAttempt, meta.agentId, nextAttempt, job.id],
+    );
+  } catch (e) {
+    return { ok: false, error: '占用打印任务失败（未发送到打印代理）：' + (e?.message || '数据库写入失败') };
+  }
   if (!claim.changes) return { ok: false, error: '任务已被其他代理接管或已不在待派发状态' };
   const fresh = get('SELECT * FROM print_job WHERE id=?', [job.id]);
   try {
     meta.socket.send(JSON.stringify(buildDispatchMsg(fresh, cap.printerId)));
   } catch {
-    run("UPDATE print_job SET status='pending', dispatched=0, dispatched_at=NULL WHERE id=? AND status='queued' AND dispatched=1 AND agent_id=? AND dispatch_attempt=?",
-      [job.id, meta.agentId, fresh.dispatch_attempt]);
-    return { ok: false, error: '发送到打印代理失败，任务已回到待派发队列' };
+    return rollbackDispatch(job.id, meta.agentId, nextAttempt, prev, '发送到打印代理失败，任务已回到待派发队列');
   }
-  return { ok: true, printerId: cap.printerId, attempt: fresh.dispatch_attempt };
+  return { ok: true, printerId: cap.printerId, attempt: nextAttempt };
 }
 
-// 代理(重)连接后补发积压任务：把该代理名下（或其未指定代理时）未派发的 pending 任务重新下发。
+// v1.30.10（D2/D3）：发送抛错后的条件回滚——恢复抢占前的未确认三元组（上一次真正未确认的工位/时间/编号），
+// 保留本次目标归属与递增后的编号。回滚失败（写库抛错或行已不在抢占状态）时保守保留 queued/unconfirmed=1，
+// 返回 uncertain:true，由调用方提示人工到工位核对，绝不静默当作未发送。
+function rollbackDispatch(jobId, agentId, attempt, prev, errorMsg) {
+  try {
+    const r = run(
+      `UPDATE print_job SET status='pending', dispatched=0, dispatched_at=NULL,
+          unconfirmed_dispatch=?, last_dispatched_at=?, last_dispatched_agent_id=?, last_dispatched_attempt=?
+        WHERE id=? AND status='queued' AND dispatched=1 AND agent_id=? AND COALESCE(dispatch_attempt,0)=?`,
+      [prev.unconfirmed, prev.lastAt, prev.lastAgent, prev.lastAttempt, jobId, agentId, attempt],
+    );
+    if (r.changes) return { ok: false, error: errorMsg };
+    return {
+      ok: false, uncertain: true, error: '派发结果无法确认（发送状态异常且任务回滚失败）：任务可能已到达打印代理，请先到打印代理所在工位核对是否已出纸，不要直接重复补打；确认后请人工确认完成或取消任务',
+    };
+  } catch {
+    return {
+      ok: false, uncertain: true, error: '派发结果无法确认（发送异常且任务状态回滚失败）：任务可能已发送到打印代理，请先到打印代理所在工位核对是否已出纸，不要直接重复补打；确认后请人工确认完成或取消任务',
+    };
+  }
+}
+
+// 代理(重)连接并完成注册后补发积压任务：把该代理名下（或其未指定代理时）未派发的 pending 任务重新下发。
 // 解决“提交打印时代理离线→任务滞留 pending”的问题。
 // 能力不匹配的任务跳过（留在队列等有这台打印机的代理），发送失败则停止本轮补发。返回补发条数。
 export function redispatch(fastify, meta) {
-  if (!meta || !isOpen(meta.socket)) return 0;
+  if (!meta || !isReady(meta)) return 0;
   const jobs = all("SELECT * FROM print_job WHERE status='pending' AND dispatched=0 AND (agent_id = ? OR agent_id IS NULL) ORDER BY created_at ASC", [meta.agentId]);
   let n = 0;
   for (const job of jobs) {
     if (!isOpen(meta.socket)) break; // 循环中 socket 可能关闭
     const r = dispatchJobToAgent(job, meta);
     if (r.ok) { n++; continue; }
-    if (r.skipped) continue; // 打印机能力不匹配：不影响其它任务
+    if (r.skipped) continue; // 打印机能力不匹配 / 尚未注册：不影响其它任务
     break; // 发送失败：停止本轮补发，代理重连/下次补发再试
   }
   return n;
@@ -560,11 +632,12 @@ export function redispatch(fastify, meta) {
 export default async function printRoutes(fastify) {
   if (!fastify.printAgents) fastify.printAgents = new Map();
 
+  // v1.30.10（D1）：只展示已就绪（已打开且已完成 register 上报能力）的代理，刚握手的未注册连接不算可用。
   fastify.get('/api/print/printers', { preHandler: [authMiddleware] }, async () => ({
-    agents: [...fastify.printAgents.values()].map(a => ({ agentId: a.agentId, name: a.name, printers: a.printers, transports: a.transports, bartenderTemplates: a.bartenderTemplates || [] })),
+    agents: [...fastify.printAgents.values()].filter(isReady).map(a => ({ agentId: a.agentId, name: a.name, printers: a.printers, transports: a.transports, bartenderTemplates: a.bartenderTemplates || [] })),
   }));
 
-  const anyAgentOnline = () => [...(fastify.printAgents?.values?.() || [])].some(a => isOpen(a.socket));
+  const anyAgentOnline = () => [...(fastify.printAgents?.values?.() || [])].some(a => isReady(a));
 
   // Local agent launcher (same-machine deployment): the server can spawn the tray agent
   // for the operator. The client shows a one-click button when no agent is online.
@@ -606,6 +679,8 @@ export default async function printRoutes(fastify) {
 
     const requestedAgentId = String(agentId || '').trim();
     let agent = requestedAgentId ? fastify.printAgents.get(requestedAgentId) : null;
+    // v1.30.10（D1）：已连接但尚未完成注册（未上报能力）的代理视为未就绪，不派发，任务留队列等其注册后补发。
+    if (agent && !isReady(agent)) agent = null;
     // 安全闸门：任何原始指令（ZPL/TSPL）入队前必须通过协议档案校验。
     // 模板 output_kind=zpl 同样视为直发请求——这类模板没有 HTML 渲染路径。
     let rawProto = '';
@@ -638,6 +713,7 @@ export default async function printRoutes(fastify) {
       rawProfile = profile;
       rawAgentId = profile.agent_id;
       agent = fastify.printAgents.get(rawAgentId) || agent || null;
+      if (agent && !isReady(agent)) agent = null;
       if (agent && agent.agentId === rawAgentId && Array.isArray(agent.transports) && !agent.transports.includes(rawProto)) {
         return reply.status(400).send({ error: `该打印代理未配置 ${rawLabel} 直发能力（agent.json 的 zplPrinters），已拒绝发送` });
       }
@@ -651,7 +727,7 @@ export default async function printRoutes(fastify) {
         if (!cap.ok) return reply.status(400).send({ error: cap.error });
       } else if (!requestedAgentId) {
         // 未指定代理：只在在线代理中挑真正有这台打印机的；一台都没有就拒绝，避免任务永远卡在 pending。
-        const online = [...fastify.printAgents.values()].filter(a => isOpen(a.socket));
+        const online = [...fastify.printAgents.values()].filter(a => isReady(a));
         agent = online.find(a => resolveJobPrinter(planned, a).ok) || null;
         if (!agent && online.length) {
           const list = online.map(a => a.name || a.agentId).join('、');
@@ -690,7 +766,7 @@ export default async function printRoutes(fastify) {
     }
     const jobId = crypto.randomUUID();
     const targetAgentId = (rawProto ? rawAgentId : (agent?.agentId || requestedAgentId)) || null;
-    const canDeliver = !!(agent && isOpen(agent.socket));
+    const canDeliver = !!(agent && isReady(agent));
     const renderKind = out.zpl ? 'zpl' : out.tspl ? 'tspl' : 'html';
     const data = trimData(items); // 记录数据快照（全部字段）：BarTender CSV 渠道 + 补发时复用
     const btName = wantBt ? String(bartenderTemplate || '').trim() : null;
@@ -698,14 +774,22 @@ export default async function printRoutes(fastify) {
       [jobId, 'pending', templateId, JSON.stringify(ids), printerId, out.html || out.zpl || out.tspl || '', targetAgentId, transportReal, renderKind, 0, kind, JSON.stringify(data), btName, safeCopies, null]);
     let delivered = false;
     let dispatchError = '';
+    let needsCheck = false;
     if (canDeliver) {
       const saved = get('SELECT * FROM print_job WHERE id=?', [jobId]);
-      const r = dispatchJobToAgent(saved, agent);
+      let r;
+      try {
+        r = dispatchJobToAgent(saved, agent);
+      } catch (e) {
+        // v1.30.10（D2）：派发意外抛错无法确认任务是否已到达代理，提示人工核查，绝不伪装成普通失败。
+        r = { ok: false, uncertain: true, error: '派发过程出现异常，未能确认是否已发送；请到打印代理所在工位核对是否已出纸后再决定' };
+      }
       delivered = r.ok;
+      needsCheck = !!r.uncertain;
       if (!r.ok) dispatchError = r.error || '派发失败';
     }
-    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT', req, after: { templateId, kind, count: items.length, copies: safeCopies, out: renderKind, transport: transportReal, bartenderTemplate: btName, agentId: targetAgentId, delivered, ...(dispatchError ? { dispatchError } : {}) } });
-    return { success: true, jobId, delivered, count: items.length, ...(dispatchError ? { dispatchError } : {}) };
+    writeAudit({ table: 'print_job', recordId: jobId, action: 'PRINT', req, after: { templateId, kind, count: items.length, copies: safeCopies, out: renderKind, transport: transportReal, bartenderTemplate: btName, agentId: targetAgentId, delivered, ...(needsCheck ? { check_required: true } : {}), ...(dispatchError ? { dispatchError } : {}) } });
+    return { success: true, jobId, delivered, count: items.length, ...(needsCheck ? { needs_check: true } : {}), ...(dispatchError ? { dispatchError } : {}) };
   });
 
   fastify.get('/api/print/status/:jobId', { preHandler: [authMiddleware, notOperator] }, async (req, reply) => {
@@ -715,7 +799,9 @@ export default async function printRoutes(fastify) {
 
   // 队列管理：最近任务（含状态/派发时间与是否超期未回执 stale_queued），可选 status 过滤
   fastify.get('/api/print/jobs', { preHandler: [authMiddleware, notOperator] }, async (req) => {
-    const base = 'SELECT id,status,template_id,printer_name,agent_id,transport,dispatched,items_json,copies,created_at,dispatched_at,completed_at,error FROM print_job';
+    // v1.30.10（D3）：追加未确认派发归属列（last_dispatched_*）并派生 unconfirmed_agent_id/attempt。
+    // 缺独立工位的旧行保持 NULL（未知，不拿当前 agent_id/attempt 冒充）；仅正在 queued 的存量未确认行退回当前归属。
+    const base = 'SELECT id,status,template_id,printer_name,agent_id,transport,dispatched,items_json,copies,created_at,dispatched_at,completed_at,error,unconfirmed_dispatch,last_dispatched_at,last_dispatched_agent_id,last_dispatched_attempt,dispatch_attempt FROM print_job';
     const status = req.query?.status;
     const raw = status
       ? all(`${base} WHERE status=? ORDER BY created_at DESC LIMIT 200`, [status])
@@ -724,7 +810,15 @@ export default async function printRoutes(fastify) {
     const jobs = raw.map(j => {
       const refMs = parseUtcMs(j.dispatched_at || j.created_at);
       const stale_queued = j.status === 'queued' && Number.isFinite(refMs) && (now - refMs > STALE_QUEUED_MS);
-      return { ...j, stale_queued };
+      const unconfirmed = Number(j.unconfirmed_dispatch) === 1;
+      const lastAttempt = numOrNull(j.last_dispatched_attempt);
+      const unconfirmed_agent_id = unconfirmed
+        ? (j.last_dispatched_agent_id || (j.status === 'queued' ? (j.agent_id || null) : null) || null)
+        : null;
+      const unconfirmed_attempt = unconfirmed
+        ? (lastAttempt !== null ? lastAttempt : (j.status === 'queued' ? (numOrNull(j.dispatch_attempt) ?? 0) : null))
+        : null;
+      return { ...j, stale_queued, unconfirmed_agent_id, unconfirmed_attempt };
     });
     return { jobs };
   });
@@ -734,7 +828,7 @@ export default async function printRoutes(fastify) {
     const job = get('SELECT * FROM print_job WHERE id=?', [req.params.id]);
     if (!job) return reply.status(404).send({ error: '未找到' });
     if (job.status === 'completed' || job.status === 'cancelled') return reply.status(400).send({ error: '该任务已结束，无法取消' });
-    run("UPDATE print_job SET status='cancelled', completed_at=datetime('now') WHERE id=?", [job.id]);
+    run("UPDATE print_job SET status='cancelled', completed_at=datetime('now'), unconfirmed_dispatch=0 WHERE id=?", [job.id]);
     if (job.dispatched && job.agent_id) {
       const meta = fastify.printAgents.get(job.agent_id);
       if (meta && isOpen(meta.socket)) { try { meta.socket.send(JSON.stringify({ type: 'cancel', jobId: job.id })); } catch (e) { /* 尽力通知 */ } }
@@ -764,13 +858,40 @@ export default async function printRoutes(fastify) {
     if (requestedAgentId && !isOpen(requestedMeta?.socket)) {
       return reply.status(409).send({ error: '指定的打印代理当前不在线，请选择在线代理后再补打' });
     }
+    // v1.30.10（D1）：已连接但尚未完成注册（未上报打印机能力）的代理不可作为改派目标，任务保持不变。
+    if (requestedAgentId && requestedMeta && !isReady(requestedMeta)) {
+      return reply.status(409).send({ error: '指定的打印代理已连接但尚未完成注册（尚未上报打印机能力），暂不可改派；请等待其注册完成后再补打' });
+    }
 
-    const outstanding = job.status === 'queued' && Number(job.dispatched) === 1;
+    // v1.30.7（P2-14）：未确认派发持久化——本次实时未决（queued/dispatched=1）或上次补打遗留的
+    // unconfirmed_dispatch=1 都算「上次派发未收到回执（出纸状态未知）」。已确认/取消/新回执会清零。
+    const liveOutstanding = job.status === 'queued' && Number(job.dispatched) === 1;
+    const persistedUnconfirmed = Number(job.unconfirmed_dispatch) === 1;
+    const outstanding = liveOutstanding || persistedUnconfirmed;
     const dispatchedMs = parseUtcMs(job.dispatched_at);
-    const staleQueued = outstanding && Number.isFinite(dispatchedMs) && (Date.now() - dispatchedMs > STALE_QUEUED_MS);
+    const staleQueued = liveOutstanding && Number.isFinite(dispatchedMs) && (Date.now() - dispatchedMs > STALE_QUEUED_MS);
+    const lastDispatchedAt = outstanding
+      ? ((liveOutstanding ? job.dispatched_at : null) || job.last_dispatched_at || job.dispatched_at || null)
+      : (job.dispatched_at || null);
+    // v1.30.10（D3）：上一次未确认派发的工位/编号/时间与当前排队归属分开保存。
+    // 实时未决（queued）时以当前派发行与独立列为准；已回 pending 的遗留未确认只认独立的 last_dispatched_* 列，
+    // 缺列保持 NULL（未知），绝不拿当前 agent_id/dispatch_attempt 冒充上次实际未确认的工位。
+    const prevUnconfirmedAgent = liveOutstanding
+      ? (job.agent_id || job.last_dispatched_agent_id || null)
+      : (job.last_dispatched_agent_id || null);
+    const prevUnconfirmedAttempt = liveOutstanding
+      ? ((job.dispatch_attempt !== null && job.dispatch_attempt !== undefined) ? numOrNull(job.dispatch_attempt) : numOrNull(job.last_dispatched_attempt))
+      : numOrNull(job.last_dispatched_attempt);
+    const prevUnconfirmedAt = liveOutstanding
+      ? (job.dispatched_at || job.last_dispatched_at || null)
+      : (job.last_dispatched_at || (persistedUnconfirmed ? (job.dispatched_at || null) : null));
     const originalMeta = job.agent_id ? fastify.printAgents.get(job.agent_id) : null;
-    const originalOnline = !!(originalMeta && isOpen(originalMeta.socket));
-    if (outstanding) {
+    const originalSocketOpen = !!(originalMeta && isOpen(originalMeta.socket));
+    // v1.30.10（D1）：只有已完成注册（已上报能力）的原代理才算可自动补发；刚握手未注册的代理不可用。
+    const originalOnline = isReady(originalMeta);
+    // 仅当任务「此刻确实处于已派发未回执」（liveOutstanding）时才阻止补打/改派；
+    // 已回到 pending 但遗留的 unconfirmed_dispatch 只是提示「上次派发出纸状态未知」，允许再次补打/改派。
+    if (liveOutstanding) {
       if (requestedAgentId && requestedAgentId !== String(job.agent_id || '')) {
         return reply.status(409).send({ error: '该任务已派发给打印代理且回执未回（可能正在出纸），不能改派；请等待回执或先取消任务后重新发起打印' });
       }
@@ -787,24 +908,31 @@ export default async function printRoutes(fastify) {
       const cap = resolveJobPrinter(job, agent);
       if (!cap.ok) return reply.status(400).send({ error: cap.error });
     } else if (job.agent_id) {
-      // 默认只回原代理：离线不改派，任务保持 pending 且仍锁定原代理，重连后由 redispatch 自动补发。
+      // 默认只回原代理：离线/未注册不改派，任务保持 pending 且仍锁定原代理，重连注册后由 redispatch 自动补发。
       agent = originalOnline ? originalMeta : null;
       if (agent) {
         const cap = resolveJobPrinter(job, agent);
         if (!cap.ok) return reply.status(400).send({ error: cap.error });
       } else {
         needsReassign = true;
-        message = '原打印代理当前不在线：任务已保留在队列并锁定原代理，代理重连后自动补发。如确认要换一台代理出纸，请明确选择目标代理后再补打';
+        message = originalSocketOpen
+          ? '原打印代理已连接但尚未完成注册（尚未上报打印机能力）：任务已保留在队列并锁定原代理，注册完成后自动补发。如确认要换一台代理出纸，请明确选择目标代理后再补打'
+          : '原打印代理当前不在线：任务已保留在队列并锁定原代理，代理重连后自动补发。如确认要换一台代理出纸，请明确选择目标代理后再补打';
       }
     } else {
-      // 旧任务没有记录原代理（创建时未选定）：由首个「确实有这台打印机」的在线代理接收；没有则留队列。
-      const online = [...fastify.printAgents.values()].filter(a => isOpen(a.socket));
+      // 旧任务没有记录原代理（创建时未选定）：由首个「确实有这台打印机」的已就绪在线代理接收；没有则留队列。
+      const online = [...fastify.printAgents.values()].filter(isReady);
       agent = online.find(a => resolveJobPrinter(job, a).ok) || null;
       if (!agent) {
         if (online.length && String(job.printer_name || '').trim()) {
           return reply.status(400).send({ error: `当前在线的打印代理都没有打印机「${job.printer_name}」，无法补打；请检查目标代理后重试` });
         }
-        message = '当前没有在线打印代理：任务已入队，代理上线后自动补发';
+        if (outstanding) {
+          needsReassign = true;
+          message = '当前没有在线打印代理：任务已入队，代理上线后自动补发。上次派发未收到打印代理回执（出纸状态未知），如确认要换一台代理出纸，请明确选择目标代理后再补打';
+        } else {
+          message = '当前没有在线打印代理：任务已入队，代理上线后自动补发';
+        }
       }
     }
 
@@ -814,26 +942,67 @@ export default async function printRoutes(fastify) {
     // WS 派发绝不进事务：socket 发送是不可回滚的副作用，事务回滚会造成「消息已发出但库里任务未变」
     // 的双打风险（同一碳带任务连打两遍），所以派发一律放在事务提交之后。
     const nextOwner = requestedAgentId || job.agent_id || null;
+    // 未确认派发状态跨补打保留：未决/遗留未确认 → 持久化 1 + 独立保存上一未确认三元组（工位/时间/编号），
+    // 直到真正派发、收到回执、人工确认或取消。
+    const persistUnconfirmed = outstanding ? 1 : 0;
+    const persistLastAt = outstanding ? lastDispatchedAt : (job.last_dispatched_at || null);
+    const persistLastAgent = outstanding ? prevUnconfirmedAgent : (job.last_dispatched_agent_id || null);
+    const persistLastAttempt = outstanding ? prevUnconfirmedAttempt : numOrNull(job.last_dispatched_attempt);
+    const previousDispatchedAt = outstanding ? lastDispatchedAt : (job.dispatched_at || null);
     tx((h) => {
-      h.run("UPDATE print_job SET status='pending', dispatched=0, dispatched_at=NULL, completed_at=NULL, error=NULL, agent_id=? WHERE id=? AND status=?", [nextOwner, job.id, job.status]);
+      h.run(
+        `UPDATE print_job SET status='pending', dispatched=0, dispatched_at=NULL, completed_at=NULL, error=NULL, agent_id=?,
+            unconfirmed_dispatch=?, last_dispatched_at=?, last_dispatched_agent_id=?, last_dispatched_attempt=? WHERE id=? AND status=?`,
+        [nextOwner, persistUnconfirmed, persistLastAt, persistLastAgent, persistLastAttempt, job.id, job.status],
+      );
       // 审计取事务内改写后的真实行（与 v1.29.2「响应与审计一律取提交后的真实行」口径一致）。
       const rowAfter = h.get('SELECT status, agent_id, dispatched, dispatch_attempt FROM print_job WHERE id=?', [job.id]);
       writeAudit({
         table: 'print_job', recordId: job.id, action: 'REPRINT', req, handle: h,
-        before: { status: job.status, agent_id: job.agent_id || null, dispatched: Number(job.dispatched) || 0, dispatch_attempt: Number(job.dispatch_attempt) || 0, dispatched_at: job.dispatched_at || null },
-        after: { delivered: false, status: rowAfter.status, agentId: rowAfter.agent_id, attempt: rowAfter.dispatch_attempt, reassigned: false, needsReassign,
+        before: {
+          status: job.status, agent_id: job.agent_id || null, dispatched: Number(job.dispatched) || 0,
+          dispatch_attempt: Number(job.dispatch_attempt) || 0, dispatched_at: job.dispatched_at || null,
+          unconfirmed_dispatch: Number(job.unconfirmed_dispatch) || 0, last_dispatched_at: job.last_dispatched_at || null,
+          last_dispatched_agent_id: job.last_dispatched_agent_id || null, last_dispatched_attempt: numOrNull(job.last_dispatched_attempt),
+        },
+        after: {
+          delivered: false, status: rowAfter.status, agentId: rowAfter.agent_id, attempt: rowAfter.dispatch_attempt,
+          reassigned: false, needsReassign,
           ...(requestedAgentId ? { requested_agent_id: requestedAgentId } : {}),
-          unconfirmed_dispatch: outstanding, previous_dispatched_at: job.dispatched_at || null },
+          unconfirmed_dispatch: outstanding, previous_dispatched_at: previousDispatchedAt,
+          previous_dispatched_agent_id: outstanding ? prevUnconfirmedAgent : null,
+          previous_dispatched_attempt: outstanding ? prevUnconfirmedAttempt : null,
+        },
       });
     });
     let delivered = false;
+    let needsCheck = false;
     if (agent) {
       const fresh = get('SELECT * FROM print_job WHERE id=?', [job.id]);
-      const r = dispatchJobToAgent(fresh, agent);
+      let r;
+      try {
+        r = dispatchJobToAgent(fresh, agent);
+      } catch (e) {
+        // v1.30.10（D2）：派发意外抛错无法确认任务是否已到达代理，提示人工核查，绝不伪装成普通失败。
+        r = { ok: false, uncertain: true, error: '派发过程出现异常，未能确认是否已发送；请到打印代理所在工位核对是否已出纸后再决定' };
+      }
       delivered = r.ok;
+      needsCheck = !!r.uncertain;
       if (!r.ok) message = r.error || '发送到打印代理失败，任务已留在队列待补发';
     }
-    const after = get('SELECT status, agent_id, dispatched, dispatch_attempt FROM print_job WHERE id=?', [job.id]);
+    const after = get('SELECT status, agent_id, dispatched, dispatch_attempt, dispatched_at, unconfirmed_dispatch, last_dispatched_at, last_dispatched_agent_id, last_dispatched_attempt FROM print_job WHERE id=?', [job.id]);
+    const afterUnconfirmed = Number(after.unconfirmed_dispatch) === 1;
+    const afterLastAttempt = numOrNull(after.last_dispatched_attempt);
+    // v1.30.10（D3）：未确认工位/编号只认独立保存的 last_dispatched_*；缺列（NULL）即未知，不拿当前排队归属冒充。
+    const unconfirmedAgentId = afterUnconfirmed
+      ? (after.last_dispatched_agent_id || (after.status === 'queued' ? (after.agent_id || null) : null) || null)
+      : null;
+    const unconfirmedAttempt = afterUnconfirmed
+      ? (afterLastAttempt !== null ? afterLastAttempt : (after.status === 'queued' ? (numOrNull(after.dispatch_attempt) ?? 0) : null))
+      : null;
+    const responseDispatchedAt = afterUnconfirmed
+      ? (after.last_dispatched_at || (after.status === 'queued' ? after.dispatched_at : null) || (outstanding ? lastDispatchedAt : null) || null)
+      : (outstanding ? lastDispatchedAt : (job.dispatched_at || null));
     const reassigned = delivered && !!job.agent_id && after.agent_id !== job.agent_id;
     if (delivered) message = reassigned ? '已改派并发送到指定打印代理' : '已重新派发至打印代理';
     // v1.30.4（C1）：派发结果单独补一条审计（此时业务事务已提交，写失败走旁路审计失败文件，不回滚业务）。
@@ -841,14 +1010,27 @@ export default async function printRoutes(fastify) {
     if (agent) {
       writeAudit({
         table: 'print_job', recordId: job.id, action: 'REPRINT_DISPATCH', req,
-        after: { delivered, status: after.status, agentId: after.agent_id, attempt: after.dispatch_attempt, reassigned, ...(message && !delivered ? { dispatchError: message } : {}) },
+        after: {
+          delivered, status: after.status, agentId: after.agent_id, attempt: after.dispatch_attempt, reassigned,
+          unconfirmed_dispatch: afterUnconfirmed, unconfirmed_agent_id: unconfirmedAgentId, unconfirmed_attempt: unconfirmedAttempt,
+          dispatched_at: responseDispatchedAt,
+          ...(needsCheck ? { check_required: true } : {}),
+          ...(message && !delivered ? { dispatchError: message } : {}),
+        },
       });
     }
-    return { success: true, delivered, status: after.status, agentId: after.agent_id, attempt: after.dispatch_attempt, needs_reassign: needsReassign, reassigned, message,
-      // v1.30.3（B2，拍板⑧）：needs_reassign 时把「上次派发未收到回执（出纸状态未知）」如实带回
-      // （outstanding 在本请求改状态前已读取），前端改派弹窗据此展示并强制确认「上次派发没出纸」。
-      unconfirmed_dispatch: outstanding,
-      dispatched_at: job.dispatched_at || null };
+    return {
+      success: true, delivered, status: after.status, agentId: after.agent_id, attempt: after.dispatch_attempt,
+      needs_reassign: needsReassign, reassigned, message,
+      // v1.30.3（B2，拍板⑧）+ v1.30.7（P2-14）：needs_reassign 时把「上次派发未收到回执（出纸状态未知）」如实带回。
+      // 未确认状态持久化在任务行，多次打开/重开改派弹窗仍能提示；直到真正派发、收到回执、人工确认或取消才清除。
+      // v1.30.10（D3）：附带独立保存的上一未确认工位/编号（缺失为 null=未知），与当前排队归属分开。
+      unconfirmed_dispatch: afterUnconfirmed,
+      dispatched_at: responseDispatchedAt,
+      unconfirmed_agent_id: unconfirmedAgentId,
+      unconfirmed_attempt: unconfirmedAttempt,
+      ...(needsCheck ? { needs_check: true } : {}),
+    };
   });
 
   // 人工确认已出纸：代理断线未回执但现场确认纸件已出，人工收口为 completed
@@ -856,7 +1038,7 @@ export default async function printRoutes(fastify) {
     const job = get('SELECT * FROM print_job WHERE id=?', [req.params.id]);
     if (!job) return reply.status(404).send({ error: '未找到' });
     if (job.status === 'completed' || job.status === 'cancelled') return reply.status(400).send({ error: '该任务已处于终态' });
-    run("UPDATE print_job SET status='completed', error=NULL, completed_at=datetime('now') WHERE id=?", [job.id]);
+    run("UPDATE print_job SET status='completed', error=NULL, completed_at=datetime('now'), unconfirmed_dispatch=0 WHERE id=?", [job.id]);
     writeAudit({ table: 'print_job', recordId: job.id, action: 'CONFIRM_COMPLETED', req, before: { status: job.status }, after: { status: 'completed' } });
     return { success: true };
   });
@@ -881,29 +1063,30 @@ export default async function printRoutes(fastify) {
     }
     // 回执必须对应最近一次派发：新代理回传 attempt；无 attempt 的回执按「发送代理」能力分派
     // （v1.30.3 B3，拍板⑤）：新代理（configApi>=2）缺失 attempt 即拒绝——无法确认对应哪次派发；
-    // 旧代理（含离线/未知代理的迟到回执）放行结单——B3 已不再给旧代理递增编号，其回执天然
-    // 对应最近一次派发。全部代理升级到当前版本后，该分支自然失效。
+    // v1.30.7（P1-18）：只要当前派发编号 >=1（含存量任务升级后首次新版派发 attempt=1）就介入，
+    // 不再只在编号>1 时拦——否则迁移前已派发的任务会被在线新代理的旧格式无 attempt 回执错误结单。
+    // 编号=0（迁移前派发且从未被新代理递增的存量任务）保持放行；旧代理 / 离线 / 未知代理的迟到回执放行结单。
     const jobAttempt = Number(job.dispatch_attempt) || 0;
     const hasAttempt = attempt !== undefined && attempt !== null && String(attempt).trim() !== '';
     if (hasAttempt) {
       if (Number(attempt) !== jobAttempt) {
         return reply.status(409).send({ error: `回执派发编号不匹配（回执 ${attempt}，当前 ${jobAttempt}），已忽略过期回执` });
       }
-    } else if (jobAttempt > 1) {
+    } else if (jobAttempt >= 1) {
       const sender = agentId ? fastify.printAgents.get(String(agentId)) : null;
       if (sender && Number(sender.configApi || 1) >= 2) {
         return reply.status(409).send({ error: '回执缺少派发编号，无法确认对应最近一次派发；请升级打印代理到当前版本后重试' });
       }
     }
     if (status === 'completed') {
-      run("UPDATE print_job SET status='completed',error=NULL,completed_at=datetime('now') WHERE id=?", [jobId]);
+      run("UPDATE print_job SET status='completed',error=NULL,completed_at=datetime('now'),unconfirmed_dispatch=0 WHERE id=?", [jobId]);
       // 校准测试签成功出纸 → 该打印机档案标记「已验证」（协议确认之后的实物验收）。
       if (job.kind === 'calibration' && job.agent_id && job.printer_name) {
         run("UPDATE print_printer SET verified_at=datetime('now'), updated_at=datetime('now') WHERE agent_id=? AND printer_name=? AND confirmed_at IS NOT NULL", [job.agent_id, job.printer_name]);
       }
     }
-    else if (status === 'cancelled') run("UPDATE print_job SET status='cancelled',completed_at=datetime('now') WHERE id=?", [jobId]);
-    else if (status === 'error') run("UPDATE print_job SET status='error',error=?,completed_at=datetime('now') WHERE id=?", [String(error || '未知').slice(0, 500), jobId]);
+    else if (status === 'cancelled') run("UPDATE print_job SET status='cancelled',completed_at=datetime('now'),unconfirmed_dispatch=0 WHERE id=?", [jobId]);
+    else if (status === 'error') run("UPDATE print_job SET status='error',error=?,completed_at=datetime('now'),unconfirmed_dispatch=0 WHERE id=?", [String(error || '未知').slice(0, 500), jobId]);
     else return reply.status(400).send({ error: '无效状态' });
     return { success: true };
   });

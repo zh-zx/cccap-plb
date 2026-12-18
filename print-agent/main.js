@@ -11,6 +11,8 @@ const WebSocket = require('ws');
 const { checkRawSendAllowed, validateRawPayload } = require('./safety');
 const { validateRuntimeConfig } = require('./config-validate');
 const { PrintDeduper } = require('./dedup');
+// v1.30.7（P1-16/P1-17）：去重 + 串行队列 + 真实结果回执抽到 print-queue.js（可单测）。
+const { createPrintQueue } = require('./print-queue');
 // v1.30.3（B4）：本机打印机自检（checkLocalPrinter）抽到 printer-check.js，便于单测与复用。
 const { checkLocalPrinter, setEnumeratedPrinters } = require('./printer-check');
 
@@ -168,6 +170,13 @@ let printerProfiles = {};
 let jobQueue = Promise.resolve();
 // v1.30.2（B1）代理端打印去重：入队 admit / 出队 shouldRun / 收尾 done（见 dedup.js）。
 const printDeduper = new PrintDeduper();
+// v1.30.7（P1-16/P1-17）：串行打印队列 + 重复消息处理 + 回执回放统一走 printQueue。
+const printQueue = createPrintQueue({
+  deduper: printDeduper,
+  handlePrintJob: (m) => handlePrintJob(m),
+  notifyUpdate: (id, result, attempt) => notifyUpdate(id, result, attempt),
+  log: (line) => log(line),
+});
 // 最近状态与日志缓存（用于窗口重新打开时回放）
 let lastStatus = { text: '○ CONNECTING...', level: '' };
 let lastPrinters = [];
@@ -341,26 +350,10 @@ function connectWebSocket() {
             log(`Job ${msg.jobId} 标记为已取消（best-effort，已开打无法撤回）。`);
           }
         } else if (msg.type === 'print') {
-          // v1.30.2（B1）代理端去重：
-          // - admit：同 jobId+attempt 在 5 分钟短窗内已完成 → 短路回执 completed（不打印），幂等重放无害；
-          // - shouldRun：同 jobId 还有更新的 attempt 在队 → 旧 attempt 丢弃（不打印、不回执，
-          //   让新 attempt 单次出纸单次回执）；丢弃路径也按已完成登记短窗。
-          const verdict = printDeduper.admit(msg);
-          if (verdict === 'skip-duplicate') {
-            log(`Print job ${msg.jobId} attempt=${msg.attempt ?? 'N/A'} 去重：该 attempt 近期已完成，短路回执 completed（不打印）。`);
-            notifyUpdate(msg.jobId, { status: 'completed' }, msg.attempt);
-          } else {
-            jobQueue = jobQueue
-              .then(() => {
-                if (!printDeduper.shouldRun(msg)) {
-                  log(`Print job ${msg.jobId} attempt=${msg.attempt ?? 'N/A'} 去重：同任务已有更新的 attempt 在队，丢弃本条（不打印、不回执）。`);
-                  printDeduper.done(msg.jobId, msg.attempt);
-                  return;
-                }
-                return handlePrintJob(msg);
-              })
-              .catch((e) => log(`Print queue error: ${e.message}`));
-          }
+          // v1.30.7（P1-16/P1-17）代理端去重 + 串行队列 + 真实结果回执见 print-queue.js：
+          // 排队中/执行中/已处理的重复消息都不会再次出纸；已完成/失败/取消按真实结果回放回执，
+          // 被更新 attempt 取代的未执行消息绝不伪造 completed。
+          printQueue.onMessage(msg);
         } else if (msg.type === 'agent_config') {
           handleAgentConfig(msg);
         } else if (msg.type === 'agent_config_validate') {
@@ -702,8 +695,8 @@ async function handlePrintJob(msg) {
     cancelledJobs.delete(jobId);
     log(`Print job ${jobId} skipped: cancelled before printing.`);
     await notifyUpdate(jobId, { status: 'cancelled' }, msg.attempt);
-    // v1.30.2（B1）：取消收尾同样登记去重短窗——同 attempt 的重复消息只短路回执，不再打印。
-    printDeduper.done(jobId, msg.attempt);
+    // v1.30.7（P1-17）：取消收尾登记真实结果 cancelled——同 attempt 的重复消息回放 cancelled，绝不报 completed。
+    printDeduper.done(jobId, msg.attempt, { status: 'cancelled' });
     jobInFlight = false;
     schedulePrintWorkerIdle();
     return;
@@ -721,8 +714,10 @@ async function handlePrintJob(msg) {
 
   log(`Print job ${jobId} ${result.success ? 'completed' : 'failed'}${result.error ? ': ' + result.error : ''}`);
   await notifyUpdate(jobId, result, msg.attempt);
-  // v1.30.2（B1）：打印收尾登记去重短窗（成功/失败都算「处理过」，重复消息只短路回执）。
-  printDeduper.done(jobId, msg.attempt);
+  // v1.30.7（P1-17）：登记真实执行结果（成功/失败）——重复消息按真实结果回放，失败绝不报成 completed。
+  printDeduper.done(jobId, msg.attempt, result.success
+    ? { status: 'completed' }
+    : { status: 'error', error: result.error || null });
   cancelledJobs.delete(jobId);
 
   // 清理驱动打印窗口内容，并重排空闲销毁定时器

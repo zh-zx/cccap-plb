@@ -359,7 +359,7 @@ export default function Isolates() {
             ) : (
               detail.events.map((e:any)=>
                   <div key={e.id} className="list-row" style={{fontSize:'var(--fs-sm)',flexWrap:'wrap'}}>
-                    <span className="num" style={{minWidth:88}}>{e.activation_date||'—'}</span>
+                    <span className="num" style={{minWidth:88}} title={(e.business_date || e.activation_date || e.return_date) ? undefined : '历史事件缺少可信业务日期快照，需要人工核对'}>{(e.business_date || e.activation_date || e.return_date) || <span className="muted">未知/待人工核对</span>}</span>
                     {/* v1.20.14 需求 1b：醒目类型标签（活化/转板/转冻存管）+ 培养基/介质随行；discard 给红标 */}
                     <span className={`pill ${e.kind==='discard'?'danger':e.kind==='tube'?'warn':e.kind==='activate'?'ok':''}`} style={{fontWeight:700}}>{SC_KIND_LABEL[e.kind]||'传代'}</span>
                     {e.medium && <span className="muted" style={{fontSize:'var(--fs-xs)'}}>{e.kind==='tube' ? '介质' : '培养基'}：{mediumZh(e.medium)}</span>}

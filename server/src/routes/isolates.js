@@ -17,10 +17,14 @@ function like(v) { return `%${String(v ?? '')}%`; }
 export default async function isolatesRoutes(fastify) {
   fastify.get('/api/isolates', { preHandler: [authMiddleware] }, async (req) => {
     const { q, country, status, attention, limit = 50, offset = 0 } = req.query;
+    const exact = req.query.exact === '1' || req.query.exact === 'true';
     const lim = clampLimit(limit, 50, 500);
     const off = clampOffset(offset);
     const conds = [], params = [];
-    if (q) { conds.push('(i.isolate_no LIKE ? OR i.region LIKE ? OR i.source_org LIKE ?)'); params.push(like(q), like(q), like(q)); }
+    // v1.30.7：扫码精确优先——exact=1 时只按 isolate_no 完全相等（trim、不区分大小写）匹配；
+    // 默认仍为原有的 isolate_no / region / source_org 模糊搜索，兼容台账搜索与既有调用方。
+    if (q && exact) { conds.push('lower(trim(i.isolate_no)) = lower(?)'); params.push(String(q).trim()); }
+    else if (q) { conds.push('(i.isolate_no LIKE ? OR i.region LIKE ? OR i.source_org LIKE ?)'); params.push(like(q), like(q), like(q)); }
     if (country) { conds.push('i.country=?'); params.push(country); }
     if (status && ISOLATE_STATUSES.has(status)) { conds.push("COALESCE(i.status,'在保')=?"); params.push(status); }
     if (attention === '1' || attention === 'true') {
@@ -132,13 +136,14 @@ export default async function isolatesRoutes(fastify) {
     const cols = Object.keys(body).filter(k => ['isolation_year','country','region','host','source_sample_id','source_org','note','last_activation_date','status'].includes(k));
     if (cols.length) {
       const statusChanging = cols.includes('status') && body.status !== cur.status;
+      const today = localTodayISO();
       const before = Object.fromEntries(cols.map(c => [c, cur[c] ?? null]));
       const after = Object.fromEntries(cols.map(c => [c, body[c] ?? null]));
       if (cols.includes('status')) {
         // v1.30.4（C2）：改状态的审计必须带上状态生效日期的前后值——停保守卫要核对 status_date
         // 与停保事件的先后，缺 before 就还原不了「人工改状态前状态时钟是什么」。
         before.status_date = cur.status_date ?? null;
-        after.status_date = statusChanging ? localTodayISO() : before.status_date;
+        after.status_date = statusChanging ? today : before.status_date;
       }
       tx((h) => {
         // 双向同步 isolate.source_sample_id ↔ fta_sample.isolate_id（含清掉被抢绑菌株的旧反向指针）
@@ -152,6 +157,11 @@ export default async function isolatesRoutes(fastify) {
         // 人工改状态属于「当前动作」，同步写入生效日期；改回同一状态不重置（避免无谓改写状态时钟）。
         const setCols = statusChanging ? [...cols, 'status_date'] : cols;
         h.run(`UPDATE isolate SET ${setCols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...setCols.map(c => after[c]), req.params.id]);
+        // v1.30.8（H1）：人工状态更正独立留痕（来源/前后状态/生效日/操作人），与审计同事务。
+        if (statusChanging) {
+          h.run('INSERT INTO isolate_status_correction (id,isolate_id,from_status,to_status,effective_date,source,note,created_by) VALUES (?,?,?,?,?,?,?,?)',
+            [uuid(), cur.id, cur.status ?? null, body.status ?? null, today, 'manual_patch', null, req.user.id]);
+        }
         // v1.29.2：审计与业务同事务写入——审计失败则整笔回滚，不再出现「改成功但无留痕」。
         writeAudit({ table: 'isolate', recordId: cur.id, action: 'UPDATE', req, before, after, handle: h });
       });
@@ -192,6 +202,11 @@ export default async function isolatesRoutes(fastify) {
         }
         const res = h.run(`UPDATE isolate SET ${setCols.map(c => `${c}=?`).join(',')} WHERE id=?`, [...vals, id]);
         if (res.changes) {
+          // v1.30.8（H1）：批量人工状态更正逐行独立记录来源与生效日期。
+          if (statusChangesHere) {
+            h.run('INSERT INTO isolate_status_correction (id,isolate_id,from_status,to_status,effective_date,source,note,created_by) VALUES (?,?,?,?,?,?,?,?)',
+              [uuid(), id, row.status ?? null, patch.status ?? null, today, 'manual_batch', null, req.user.id]);
+          }
           updated += res.changes;
           changed.push({ id, isolate_no: row.isolate_no, before, after });
         }
@@ -317,8 +332,18 @@ export default async function isolatesRoutes(fastify) {
       newTubeFilled = normalizeDateValue(d.new_tube.filled_date);
       if (!newTubeFilled) return reply.status(400).send({ error: '装管日期格式须为 YYYY-MM-DD' });
     }
-    const clock = returnDate || activationDate || null;
-    const guardDate = clock || localTodayISO();
+    // v1.30.7（P1-14）：守卫业务日期口径与 eventBusinessDate 保持一致——activation_date 优先、
+    // return_date 兜底，两者都没填但建了新管时用 new_tube.filled_date；全为空才视为本次当前动作取今天。
+    // 注意：last_activation_date 时钟仍沿用既有语义（return_date 优先，补齐 filled_date 兜底），
+    // 不改动旧测试已锁定的「双日期取回管日更时钟」行为；守卫只认业务日期，避免较早的活化作业误恢复状态。
+    const guardDate = activationDate || returnDate || newTubeFilled || localTodayISO();
+    const clock = returnDate || activationDate || newTubeFilled || null;
+    // v1.30.8（H5）：事件业务日期写入时固化（与守卫业务日期同口径），后续普通编辑关联管不追溯改变。
+    const eventSnapshot = activationDate || returnDate || newTubeFilled || null;
+    const eventSnapshotSource = activationDate ? 'activation_date'
+      : returnDate ? 'return_date'
+      : newTubeFilled ? 'new_tube.filled_date' : null;
+    const failed = d.result === '未成功';
     // 操作人一律归属登录用户（忽略客户端传入的 operator）
     const operator = req.user.display_name || req.user.username;
     const kind = d.kind === 'tube' ? 'tube' : 'plate';
@@ -330,29 +355,34 @@ export default async function isolatesRoutes(fastify) {
     // 对同一份最新数据生效，消除并发 TOCTOU。口径：
     // - 恢复守卫（v1.29.2）：停保/长势不良菌株补录太早 → 只留历史事件与历史管记录；
     // - 新增（P1-04B）：在保菌株补录早于最新已生效事件的传代 → 同样只留历史（不写在存管、不推时钟）；
-    // - 拍板④（2026-12-09）：补录「未成功」事件同样按历史留痕判定——不占孔、不推时钟、不关待办。
+    // - 拍板④（2026-12-09）/ v1.30.8（H2）：补录「未成功」事件同样只留历史——不占孔、不推时钟、
+    //   不关待办/提醒；响应仍保留 historyOnly=false 外形以兼容既有调用与测试断言。
     tx((h) => {
       const curIso = h.get('SELECT id, status, last_activation_date FROM isolate WHERE id=?', [iid]);
-      const restoreCandidate = !!curIso && d.result !== '未成功'
+      const restoreCandidate = !!curIso && !failed
         && (STOPPED_STATUSES.has(curIso.status) || (curIso.status === '长势不良' && (kind === 'tube' || !!d.new_tube)));
-      if (restoreCandidate) {
-        historyOnly = !mayRestoreIsolateStatus(iid, guardDate);
-      } else if (!mayApplyNormalOperation(iid, guardDate)) {
-        historyOnly = true;
+      if (!failed) {
+        if (restoreCandidate) {
+          historyOnly = !mayRestoreIsolateStatus(iid, guardDate);
+        } else if (!mayApplyNormalOperation(iid, guardDate)) {
+          historyOnly = true;
+        }
       }
-      if (d.new_tube && !historyOnly) {
+      // 数据库落盘口径：未成功事件永远 applied=0 + 历史管；正常事件按守卫 historyOnly 判定。
+      const persistHistory = failed || historyOnly;
+      if (d.new_tube && !persistHistory) {
         placeErrOut = tubePlaceError(d.new_tube.storage_node_id, '在存');
         if (placeErrOut) return;
       }
       if (d.new_tube) {
         tubeId = uuid();
         h.run('INSERT INTO tube (id,isolate_id,storage_node_id,medium,filled_date,status) VALUES (?,?,?,?,?,?)',
-          [tubeId, iid, historyOnly ? null : (d.new_tube.storage_node_id || null), d.new_tube.medium || d.medium || 'water', newTubeFilled || clock || null, historyOnly ? '移出' : '在存']);
+          [tubeId, iid, persistHistory ? null : (d.new_tube.storage_node_id || null), d.new_tube.medium || d.medium || 'water', newTubeFilled || clock || null, persistHistory ? '移出' : '在存']);
       }
-      h.run('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,result,return_date,new_tube_id,medium,note,created_by,kind,applied) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-        [eid, iid, operator, activationDate, d.result || null, returnDate, tubeId, d.medium || null, d.note || null, req.user.id, kind, historyOnly ? 0 : 1]);
+      h.run('INSERT INTO subculture_event (id,isolate_id,operator,activation_date,result,return_date,new_tube_id,medium,note,created_by,kind,applied,business_date,business_date_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        [eid, iid, operator, activationDate, d.result || null, returnDate, tubeId, d.medium || null, d.note || null, req.user.id, kind, persistHistory ? 0 : 1, eventSnapshot, eventSnapshotSource]);
       // 传代未成功时不刷新时钟；补录更早日期时不倒退时钟（先归一化存量日期再比较）。
-      if (clock && d.result !== '未成功' && !historyOnly) {
+      if (clock && !failed && !persistHistory) {
         const prevClock = normalizeDateValue(curIso?.last_activation_date);
         if (!prevClock || clock >= prevClock) {
           h.run('UPDATE isolate SET last_activation_date=? WHERE id=?', [clock, iid]);
@@ -360,7 +390,7 @@ export default async function isolatesRoutes(fastify) {
       }
       // P1-04：补录的业务日期早于（或等于）当前状态生效日期时，只留传代历史，不覆盖当前状态。
       if (restoreCandidate) {
-        if (!historyOnly) {
+        if (!persistHistory) {
           setIsolateStatus(h.run, iid, '在保', guardDate);
           autoRestored = true;
         } else {
@@ -368,7 +398,7 @@ export default async function isolatesRoutes(fastify) {
         }
       }
       writeAudit({ table: 'subculture_event', recordId: eid, action: 'CREATE', req,
-        after: { isolate_id: iid, kind, activation_date: activationDate, return_date: returnDate, result: d.result, applied: historyOnly ? 0 : 1, ...(autoRestored ? { auto_restored_status: '在保' } : {}), ...(restoreSkipped ? { status_restore_skipped: 'backdated_before_status_date', history_only: true } : {}) }, handle: h });
+        after: { isolate_id: iid, kind, activation_date: activationDate, return_date: returnDate, result: d.result, applied: persistHistory ? 0 : 1, business_date: eventSnapshot, business_date_source: eventSnapshotSource, ...(autoRestored ? { auto_restored_status: '在保' } : {}), ...(restoreSkipped ? { status_restore_skipped: 'backdated_before_status_date', history_only: true } : {}) }, handle: h });
     });
     if (placeErrOut) return reply.status(placeErrOut.code).send({ error: placeErrOut.error });
     return { id: eid, tubeId, autoRestored, restoreSkipped, historyOnly };
@@ -382,7 +412,8 @@ export default async function isolatesRoutes(fastify) {
     if (req.user.role === 'operator') { conds.push('e.created_by = ?'); params.push(req.user.id); }
     else if (operator) { conds.push('e.operator LIKE ?'); params.push(like(operator)); }
     const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
-    const rows = all(`SELECT e.id, i.isolate_no AS isolate_no, e.kind, e.operator, e.activation_date, e.return_date, e.result, e.medium, e.created_at
+    const rows = all(`SELECT e.id, i.isolate_no AS isolate_no, e.kind, e.operator, e.activation_date, e.return_date, e.result, e.medium, e.created_at,
+        e.business_date, e.business_date_source, e.new_tube_id, e.applied
       FROM subculture_event e LEFT JOIN isolate i ON i.id = e.isolate_id ${where} ORDER BY e.created_at DESC LIMIT ?`, [...params, lim]);
     return { rows };
   });

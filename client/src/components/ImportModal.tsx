@@ -41,7 +41,7 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
       const r = await api('/api/excel/import', { method: 'POST', body: JSON.stringify({ target, rows, mapping: {} }) });
       setRes(r);
       const extra = r.warnings?.length ? `，${r.warnings.length} 条警告` : '';
-      toast(`导入完成：新增/更新 ${r.updated}，跳过 ${r.skipped}，错误 ${r.errors?.length || 0}${extra}`, r.warnings?.length ? 'warn' : 'ok');
+      toast(`导入完成：新增/更新 ${r.updated}，跳过 ${r.skipped}，错误 ${r.errorsTotal ?? r.errors?.length ?? 0}${extra}`, r.warnings?.length ? 'warn' : 'ok');
       onDone?.();
     } catch (e: any) { setRes({ error: e.message }); }
     finally { setBusy(false); }
@@ -99,7 +99,7 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
             <div style={{ display: 'flex', gap: 24 }} className="num">
               <span>新增/更新 <b>{res.updated}</b></span>
               <span>跳过 <b>{res.skipped}</b></span>
-              <span>错误 <b>{res.errors?.length ?? 0}</b></span>
+              <span>错误 <b>{res.errorsTotal ?? res.errors?.length ?? 0}</b></span>
             </div>
           )}
           {res.warnings?.length > 0 && (
@@ -115,7 +115,9 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
           {res.gpsRejected?.length > 0 && (
             <div style={{ marginTop: 12 }}>
               <div className="label" style={{ marginBottom: 6 }}>
-                被忽略的经纬度（{res.gpsRejected.length} 条{res.gpsRejected.length >= 50 ? '，最多列 50 条' : ''}）
+                被忽略的经纬度（共 {res.gpsRejectedTotal ?? res.gpsRejected.length} 条
+                {(res.gpsRejectedTotal ?? res.gpsRejected.length) > res.gpsRejected.length ? `，当前仅列出前 ${res.gpsRejected.length} 条` : ''}
+                ；原有坐标保持不变）
               </div>
               <div className="card table-scroll" style={{ overflow: 'auto', maxHeight: 240 }}>
                 <table className="table">
@@ -135,8 +137,8 @@ export default function ImportModal({ open, onClose, target, title, onDone }: {
           {res.errors?.length > 0 && (
             <div style={{ marginTop: 12 }}>
               <div className="label" style={{ marginBottom: 6 }}>
-                出错的行（错误 {res.errors.length} 行
-                {(() => { const hidden = rows.length - (res.updated || 0) - (res.skipped || 0) - res.errors.length; return hidden > 0 ? `，另有 ${hidden} 行错误未逐条列出` : ''; })()}
+                出错的行（错误 {res.errorsTotal ?? res.errors.length} 行
+                {(() => { const total = res.errorsTotal ?? res.errors.length; const hidden = Math.max(0, total - res.errors.length); return hidden > 0 ? `，另有 ${hidden} 行错误未逐条列出` : ''; })()}
                 ）
               </div>
               <div className="card table-scroll" style={{ overflow: 'auto', maxHeight: 240 }}>

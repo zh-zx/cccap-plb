@@ -72,17 +72,26 @@ export default async function excelRoutes(fastify) {
       applyRow });
     writeAudit({ table: 'excel_upload', recordId: out.uploadId, action: 'IMPORT', req, after: { target, rows: rows.length, updated: out.inserted } });
 
-    // 经纬度诊断（v1.30.5）：被拒的值不再静默丢弃 —— 逐条回显，并对「纬度列出现 >90」给出两列填反的强警告
-    const gpsRejected = gpsIssues.slice(0, 50);
+    // 经纬度诊断（v1.30.5）：被拒的值不再静默丢弃 —— 全量回显，并对「纬度列出现 >90」给出两列填反的强警告
+    const gpsRejected = gpsIssues;
     const warnings = [];
     const outOfRange = gpsIssues.filter(g => g.reason === 'out_of_range');
+    const notNumber = gpsIssues.filter(g => g.reason === 'not_number');
     const latOut = outOfRange.filter(g => g.field === 'latitude');
     if (latOut.length) {
       const vals = [...new Set(latOut.map(g => g.value))].slice(0, 3).join('、');
-      warnings.push(`疑似「经度 / 纬度」两列填反：本批有 ${latOut.length} 行的「纬度」超过 ±90（如 ${vals}）。纬度最大只能是 90，这些数更像是经度——被拒的值没有写入。请核对原表列顺序，改正后重新导入即可覆盖（未提供的列不受影响）。`);
+      warnings.push(`疑似「经度 / 纬度」两列填反：本批有 ${latOut.length} 行的「纬度」超过 ±90（如 ${vals}）。纬度最大只能是 90，这些数更像是经度——被拒的值没有写入，原有坐标保持不变。请核对原表列顺序，改正后重新导入即可覆盖（未提供的列不受影响）。`);
     } else if (outOfRange.length) {
-      warnings.push(`本批有 ${outOfRange.length} 个经纬度超出合法范围被忽略（经度 ±180、纬度 ±90），请核对原表。`);
+      warnings.push(`本批有 ${outOfRange.length} 个经纬度超出合法范围被忽略（经度 ±180、纬度 ±90），原有坐标保持不变，请核对原表。`);
     }
-    return { uploadId: out.uploadId, updated: out.inserted, skipped: out.skipped, errors: out.errors.slice(0, 50), gpsRejected, warnings };
+    if (notNumber.length) {
+      const vals = [...new Set(notNumber.map(g => g.value))].slice(0, 3).join('、');
+      warnings.push(`本批有 ${notNumber.length} 个经纬度不是数字被忽略（如 ${vals}），原有坐标保持不变，请核对原表。`);
+    }
+    return {
+      uploadId: out.uploadId, updated: out.inserted, skipped: out.skipped,
+      errors: out.errors.slice(0, 50), errorsTotal: out.errors.length, errorsTruncated: out.errors.length > 50,
+      gpsRejected, gpsRejectedTotal: gpsIssues.length, warnings,
+    };
   });
 }

@@ -4,6 +4,8 @@ import { api, qs } from '../../api';
 import { toast, EmptyState, Modal } from '../../components/ui';
 import { AGENT_ONLINE_EVENT } from '../../components/PrintAgentStatus';
 import { fmtDateTime } from '../../time';
+import { reassignUnconfirmedFromResponse, buildReassignCheckView } from './reprint-view';
+import type { ReassignUnconfirmed } from './reprint-view';
 
 type Printer = { id: string; name: string };
 type Agent = { agentId: string; name: string; printers?: Printer[]; transports?: string[]; bartenderTemplates?: string[] };
@@ -33,6 +35,9 @@ function readPrintPrefill(): { kind: Kind; boxIds: string[] } {
 type Job = {
   id: string; status: string; template_id?: string; printer_name?: string; agent_id?: string;
   transport?: string; dispatched?: number; dispatched_at?: string | null; stale_queued?: boolean;
+  unconfirmed_dispatch?: number | boolean; last_dispatched_at?: string | null;
+  last_dispatched_agent_id?: string | null; last_dispatched_attempt?: number | null;
+  unconfirmed_agent_id?: string | null; unconfirmed_attempt?: number | null;
   items_json?: string; created_at?: string; completed_at?: string; error?: string | null;
 };
 
@@ -93,7 +98,7 @@ export default function PrintCenter() {
   // v1.30.3（B2，拍板⑧）：改派前强制确认「上次派发没出纸」。unconfirmedDispatch 为 true 表示
   // 上次派发未收到代理回执（出纸状态未知），弹窗里要如实展示派发时间；无论哪种情况，
   // 勾选确认前「改派并补打」按钮不可用（多一步，防止重复出纸打两遍）。
-  const [reassignUnconfirmed, setReassignUnconfirmed] = useState<{ at: string | null } | null>(null);
+  const [reassignUnconfirmed, setReassignUnconfirmed] = useState<ReassignUnconfirmed | null>(null);
   const [reassignChecked, setReassignChecked] = useState(false);
 
   async function loadPrinters() { try { const r = await api('/api/print/printers'); setAgents(r.agents || []); } catch { /* 忽略轮询错误 */ } }
@@ -347,7 +352,8 @@ export default function PrintCenter() {
         setReassignTo('');
         setReassignHint(r.message || '原打印代理不在线，任务仍在原代理队列中等待补发。');
         // v1.30.3（B2，拍板⑧）：带出「上次派发未回执」信息并重置强制确认勾选。
-        setReassignUnconfirmed(r.unconfirmed_dispatch ? { at: r.dispatched_at || null } : null);
+        // v1.30.10（D3）：独立带出上次未确认派发工位/时间/编号，绝不拿当前排队归属冒充。
+        setReassignUnconfirmed(reassignUnconfirmedFromResponse(r));
         setReassignChecked(false);
         toast(r.message || '原打印代理不在线，请确认是否改派', 'warn');
       } else {
@@ -379,6 +385,11 @@ export default function PrintCenter() {
 
   const tplName = (id?: string) => templates.find(t => t.id === id)?.name || id || '—';
   const agentName = (id?: string) => (id ? agents.find(a => a.agentId === id)?.name || '' : '');
+  const reassignCheck = buildReassignCheckView({
+    queueAgentId: reassignFor?.agent_id || null,
+    printerName: reassignFor?.printer_name || null,
+    unconfirmed: reassignUnconfirmed,
+  }, agentName, fmtDateTime);
 
   return (
     <div className="print-layout">
@@ -586,22 +597,18 @@ export default function PrintCenter() {
       >
         <div className="stack-sm">
           <div className="muted" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>{reassignHint}</div>
-          <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>
-            原目标：{reassignFor?.printer_name || '默认打印机'}
-            {reassignFor?.agent_id ? ` · 代理 ${agentName(reassignFor.agent_id) || reassignFor.agent_id}` : ' · 未记录代理'}
-          </div>
-          {reassignUnconfirmed && (
+          <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{reassignCheck.queueLine}</div>
+          {reassignCheck.lastDispatchLine && (
+            <div className="muted" style={{ fontSize: 'var(--fs-sm)' }}>{reassignCheck.lastDispatchLine}</div>
+          )}
+          {reassignCheck.alertText && (
             <div className="row-alert-warn" style={{ fontSize: 'var(--fs-sm)', lineHeight: 1.7 }}>
-              上次派发{reassignUnconfirmed.at ? `（${fmtDateTime(reassignUnconfirmed.at)}）` : ''}一直没有收到打印代理的回执——出纸状态未知：可能已出纸（代理掉线前正在打），也可能没出纸。改派前请到原工位亲眼确认。
+              {reassignCheck.alertText}
             </div>
           )}
           <label style={{ display: 'flex', alignItems: 'flex-start', gap: 'var(--sp-2)', fontSize: 'var(--fs-sm)', cursor: 'pointer' }}>
             <input type="checkbox" checked={reassignChecked} onChange={e => setReassignChecked(e.target.checked)} style={{ marginTop: 2 }} />
-            <span>
-              {reassignUnconfirmed
-                ? '我已确认：上次派发没有出纸（原工位没有出来这张标签的纸件）'
-                : '我已确认：原工位没有出过这张标签的纸件（防止重复出纸）'}
-            </span>
+            <span>{reassignCheck.checkboxLabel}</span>
           </label>
           <div className="field">
             <span className="label">改派到哪台在线代理？</span>

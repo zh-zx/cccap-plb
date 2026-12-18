@@ -4,10 +4,13 @@ import { Boxes, Warehouse, ScanBox, ScanLine, ChevronRight, ArrowLeft } from 'lu
 import { api } from '../../api';
 import { PageHeader, EmptyState, SkeletonLines, Drawer, toast } from '../../components/ui';
 import { ScanDialog, useUsbScan, type ScanLogEntry } from '../../components/Scan';
+import { ScanCandidateModal, type ScanCandidate } from '../../components/ScanCandidateModal';
+import { createScanQueue, type ScanQueue, type ScanQueueState } from '../../scan/queue';
+import { lookupBoxes, boxDisplayName, boxSummary, type BoxLookupRow } from '../../boxLookup';
 
 /* ---- 类型 ---- */
 type BoxRow = { id: string; name: string; code?: string | null; totalSlots: number; occupied: number; isolates: number; abnormal: number; level?: string | null };
-type ScanBoxHit = { id: string; name: string; code: string; path: string };
+type CandItem = { c: ScanCandidate; row: BoxLookupRow; code: string };
 type LevelRow = { id: string; name: string; code?: string; label: string; side: string | null; level: number | null; boxes: BoxRow[] };
 type DeviceRow = { id: string; name: string; kind: string };
 type TreeRow = { device: DeviceRow; boxes: BoxRow[]; levels?: LevelRow[] };
@@ -90,9 +93,26 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
   const [gridLoading, setGridLoading] = useState(false);
   const [sel, setSel] = useState<{ occ: Occ; detail: any } | null>(null);
   // 扫码找盒（v1.30.6 #4）：扫盒编码/盒名 → 直接下钻到该盒的盒内孔位网格
+  // v1.30.7：改服务端精确优先，模糊/多候选一律弹窗人工核对
   const [scanOpen, setScanOpen] = useState(false);
   const [scanLog, setScanLog] = useState<ScanLogEntry[]>([]);
-  const scanIdxRef = useRef<ScanBoxHit[]>([]);
+  const [candOpen, setCandOpen] = useState(false);
+  const [candHint, setCandHint] = useState('');
+  const [candItems, setCandItems] = useState<CandItem[]>([]);
+  // S1（v1.30.9）：扫盒入队顺序处理（忙时排队而不是丢弃），同码 2.5 秒防抖；
+  // 候选核对弹窗打开时暂停队列，关闭/点选后恢复；每个码都有明确日志/提示。
+  const [scanQState, setScanQState] = useState<ScanQueueState>({ pending: 0, active: null });
+  const scanHandlerRef = useRef<(code: string) => Promise<void>>(async () => {});
+  const [scanQueue] = useState<ScanQueue<void>>(() => createScanQueue<void>({
+    dedupeMs: 2500,
+    handle: (code) => scanHandlerRef.current(code),
+    onError: (code, err) => {
+      const note = (err as any)?.message || '查盒失败，请稍后重试';
+      setScanLog(l => [{ code, ok: false, note }, ...l].slice(0, 30));
+      toast(note, 'danger');
+    },
+  }));
+  useEffect(() => scanQueue.subscribe(setScanQState), [scanQueue]);
 
   function loadTree(): Promise<TreeRow[]> {
     return api<{ tree: TreeRow[] }>('/api/storage/overview?domain=isolate').then(r => {
@@ -110,48 +130,83 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
     })();
   }, []);
 
-  async function openScan() {
-    setScanLog([]); setScanOpen(true); scanIdxRef.current = [];
-    try {
-      const r = await api<{ rows: any[] }>('/api/storage/boxes?domain=isolate&limit=500');
-      scanIdxRef.current = (r.rows || []).map((b: any) => ({
-        id: b.id, name: b.name || b.code || b.id, code: b.code || '', path: b.path || '',
-      }));
-    } catch (e: any) { scanIdxRef.current = []; toast(e?.message || '冻存盒列表加载失败', 'danger'); }
+  function openScan() {
+    setScanLog([]); setScanOpen(true);
   }
-  async function handleScanCode(raw: string) {
-    const code = (raw || '').trim(); if (!code) return;
-    const t = code.toLowerCase();
-    const hits = scanIdxRef.current;
-    const exact = hits.filter(b => (b.code || '').trim().toLowerCase() === t || (b.name || '').trim().toLowerCase() === t);
-    let hit: ScanBoxHit | null = null; let ambiguous = false;
-    if (exact.length === 1) hit = exact[0];
-    else if (exact.length > 1) ambiguous = true;
-    else {
-      const part = hits.filter(b => [b.code, b.name, b.path].some(v => (v || '').toLowerCase().includes(t)));
-      if (part.length === 1) hit = part[0];
-      else if (part.length > 1) ambiguous = true;
-    }
-    if (!hit) {
-      const note = ambiguous ? '匹配到多个冻存盒，请扫更完整的盒编码' : (hits.length ? '未找到匹配的冻存盒' : '盒列表还没加载好或还没有冻存盒，请稍后再试');
-      setScanLog(l => [{ code, ok: false, note }, ...l].slice(0, 30));
-      toast(note, 'danger');
-      return;
-    }
+  async function locateBox(hit: BoxLookupRow, code: string) {
     // 定位到设备/层/盒，并直接打开盒内孔位
     let treeNow: TreeRow[] = tree;
     try { treeNow = await loadTree(); } catch { /* 用旧树兜底 */ }
-    const dev = treeNow.find(d => d.boxes.some(b => b.id === hit!.id)) || treeNow.find(d => (d.levels || []).some(l => l.boxes.some(b => b.id === hit!.id))) || null;
-    const lv = dev ? (dev.levels || []).find(l => l.boxes.some(b => b.id === hit!.id)) || null : null;
-    const row = dev ? (dev.boxes.find(b => b.id === hit!.id) || (lv ? lv.boxes.find(b => b.id === hit!.id) : null)) : null;
-    const label = `${hit.name}${hit.code && hit.code !== hit.name ? `（编码 ${hit.code}）` : ''}${hit.path ? ` · ${hit.path}` : ''}`;
+    const dev = treeNow.find(d => d.boxes.some(b => b.id === hit.id)) || treeNow.find(d => (d.levels || []).some(l => l.boxes.some(b => b.id === hit.id))) || null;
+    const lv = dev ? (dev.levels || []).find(l => l.boxes.some(b => b.id === hit.id)) || null : null;
+    const row = dev ? (dev.boxes.find(b => b.id === hit.id) || (lv ? lv.boxes.find(b => b.id === hit.id) : null)) : null;
+    const nm = boxDisplayName(hit);
+    const label = `${nm}${hit.code && hit.code !== nm ? `（编码 ${hit.code}）` : ''}${hit.path ? ` · ${hit.path}` : ''}`;
     setScanLog(l => [{ code, ok: true, note: `已定位：${label}` }, ...l].slice(0, 30));
     setDevice(dev); setLv(lv);
-    setBox(row || { id: hit.id, name: hit.name, code: hit.code, totalSlots: 0, occupied: 0, isolates: 0, abnormal: 0 });
+    setBox(row || {
+      id: hit.id, name: nm, code: hit.code || '',
+      totalSlots: hit.totalSlots || 0, occupied: hit.occupied || 0,
+      isolates: hit.isolates || 0, abnormal: hit.abnormal || 0,
+    });
     setScanOpen(false);
-    toast(`已定位冻存盒：${hit.name}`, 'ok');
+    setCandOpen(false);
+    toast(`已定位冻存盒：${nm}`, 'ok');
   }
-  useUsbScan(handleScanCode, scanOpen);
+  function boxCandItem(row: BoxLookupRow, code: string): CandItem {
+    return {
+      c: { key: `box:${row.id}`, kindLabel: '冻存盒', title: boxDisplayName(row), subtitle: boxSummary(row) },
+      row,
+      code,
+    };
+  }
+  function openScanCandidates(hint: string, items: CandItem[]) {
+    scanQueue.pause();
+    setCandHint(hint);
+    setCandItems(items);
+    setCandOpen(true);
+    setScanOpen(false);
+  }
+  function closeScanCandidates() {
+    setCandOpen(false);
+    scanQueue.resume();
+  }
+  async function handleScanCode(raw: string) {
+    const code = (raw || '').trim(); if (!code) return;
+    try {
+      // 1) 服务端精确匹配（盒编码 / 盒名完全一致，大小写不敏感）
+      const ex = await lookupBoxes({ domain: 'isolate', exactTerm: code, limit: 20 });
+      if (ex.rows.length === 1) { await locateBox(ex.rows[0], code); return; }
+      if (ex.rows.length > 1) {
+        setScanLog(l => [{ code, ok: false, note: `命中 ${ex.total || ex.rows.length} 个同名/同码冻存盒，请核对后点选` }, ...l].slice(0, 30));
+        openScanCandidates(
+          `有 ${ex.total} 个冻存盒的编码或名称与「${code}」完全一致（可能历史数据重复），系统不会自动定位；请核对名称、编码和位置后点选。`,
+          ex.rows.map(r => boxCandItem(r, code)),
+        );
+        return;
+      }
+      // 2) 精确 0 条 → 模糊候选（一律人工核对）
+      const fz = await lookupBoxes({ domain: 'isolate', q: code, limit: 20 });
+      if (fz.rows.length === 0) {
+        const note = '未找到匹配的冻存盒（请确认扫的是盒上的编码/条码/盒名）';
+        setScanLog(l => [{ code, ok: false, note }, ...l].slice(0, 30));
+        toast(note, 'danger');
+        return;
+      }
+      const more = fz.total > fz.rows.length ? `（共 ${fz.total} 条，仅显示前 ${fz.rows.length} 条，可输入更完整的编码缩小范围）` : '';
+      setScanLog(l => [{ code, ok: false, note: `模糊匹配到 ${fz.total} 个冻存盒，请核对后点选` }, ...l].slice(0, 30));
+      openScanCandidates(
+        `没有完全一致的盒编码/盒名，以下是模糊匹配到的 ${fz.total} 个冻存盒${more}，系统不会自动定位；请核对名称、编码和位置后点选。`,
+        fz.rows.map(r => boxCandItem(r, code)),
+      );
+    } catch (e: any) {
+      const note = e?.message || '查盒失败，请稍后重试';
+      setScanLog(l => [{ code, ok: false, note }, ...l].slice(0, 30));
+      toast(note, 'danger');
+    }
+  }
+  scanHandlerRef.current = handleScanCode;
+  useUsbScan((c) => { scanQueue.enqueue(c); }, scanOpen && !candOpen);
 
   // L3：拉取盒内孔位网格
   useEffect(() => {
@@ -397,8 +452,20 @@ export default function StorageOverview({ variant = 'operator' }: { variant?: 'o
       )}
 
       {/* 扫码找盒（v1.30.6 #4） */}
-      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={handleScanCode}
-        title="扫码找冻存盒（扫盒编码 / 条码 / 盒名）" noInput log={scanLog} />
+      <ScanDialog open={scanOpen} onClose={() => setScanOpen(false)} onCode={(c) => { scanQueue.enqueue(c); }}
+        title="扫码找冻存盒（扫盒编码 / 条码 / 盒名）" noInput log={scanLog}
+        pending={scanQState.pending} active={scanQState.active} />
+      <ScanCandidateModal
+        open={candOpen}
+        onClose={() => closeScanCandidates()}
+        title="扫码找冻存盒：请核对后点选"
+        hint={candHint}
+        candidates={candItems.map(x => x.c)}
+        onPick={(key) => {
+          const it = candItems.find(x => x.c.key === key);
+          if (it) { closeScanCandidates(); void locateBox(it.row, it.code); }
+        }}
+      />
 
       {/* 孔位详情 */}
       <Drawer

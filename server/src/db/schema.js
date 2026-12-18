@@ -1,5 +1,6 @@
 import { getDb, get, run, all } from './connection.js';
 import { seedCounters } from '../services/fta-numbering.js';
+import { runPrintUnconfirmedBackfill } from '../services/print-dispatch-audit.js';
 import crypto from 'crypto';
 
 export function runMigrations() {
@@ -154,6 +155,12 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_inspection_status ON inspection(status);
     CREATE INDEX IF NOT EXISTS idx_inspection_batch_user ON inspection_batch(user_id, status);
     CREATE INDEX IF NOT EXISTS idx_work_record_date ON work_record(op_date);
+    -- v1.30.9（S4）：批量补录幂等键缓存（与业务写入同事务落库，重放直接返回首次响应，不重复写记录/审计）
+    CREATE TABLE IF NOT EXISTS work_record_dedupe (
+      user_id TEXT NOT NULL, request_id TEXT NOT NULL, status INTEGER NOT NULL,
+      response_json TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')),
+      PRIMARY KEY (user_id, request_id)
+    );
   `);
   // 巡检批次（v1.20.9）：inspection 关联批次 —— 批内异常上报与自动补的「正常」记录同批挂账
   try { db.exec('ALTER TABLE inspection ADD COLUMN batch_id TEXT'); } catch (e) { /* 已存在 */ }
@@ -328,9 +335,52 @@ export function runMigrations() {
   // v1.29.2 补录只留历史：applied=0 表示该事件是「事后补录的旧事」，不参与状态/时钟/库存的现态计算。
   try { db.exec('ALTER TABLE subculture_event ADD COLUMN applied INTEGER DEFAULT 1'); } catch (e) { /* 已存在 */ }
   run('UPDATE subculture_event SET applied=1 WHERE applied IS NULL');
+  // v1.30.8（H5）：事件业务日期不可变快照。写入时固化，普通编辑关联冻存管不追溯改变；
+  // 存量行不回填（缺证据保持 NULL，由读取端回退自身 activation/return 或标未知）。
+  for (const [col, ddl] of [['business_date', 'TEXT'], ['business_date_source', 'TEXT']]) {
+    try { db.exec(`ALTER TABLE subculture_event ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ }
+  }
+  // v1.30.8（H1）：人工状态更正独立来源记录（保留原 status_date 与审计，用于守卫与追溯）。
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS isolate_status_correction (
+      id TEXT PRIMARY KEY,
+      isolate_id TEXT NOT NULL,
+      from_status TEXT,
+      to_status TEXT,
+      effective_date TEXT,
+      source TEXT,
+      note TEXT,
+      created_by TEXT,
+      created_at TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (isolate_id) REFERENCES isolate(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_iso_status_corr_iso_date ON isolate_status_correction(isolate_id, effective_date DESC);
+  `);
   // v1.29.2 打印派发幂等：每次派发递增 dispatch_attempt，代理回执必须原样带回，防止迟到/重复回执。
   try { db.exec('ALTER TABLE print_job ADD COLUMN dispatch_attempt INTEGER DEFAULT 0'); } catch (e) { /* 已存在 */ }
   run('UPDATE print_job SET dispatch_attempt=0 WHERE dispatch_attempt IS NULL');
+  // v1.30.7（P2-14）未确认派发持久化：派发成功即记 unconfirmed_dispatch=1 + last_dispatched_at（出纸状态未知）；
+  // 收到回执（completed/error/cancelled）、人工确认完成或取消后清零。重开改派弹窗仍能如实提示「上次派发未回执」。
+  for (const [col, ddl] of [
+    ['unconfirmed_dispatch', 'INTEGER DEFAULT 0'],
+    ['last_dispatched_at', 'TEXT'],
+    // v1.30.10（D3，第三批打印可靠性整改）：独立保存「最后一次未确认派发的实际工位与编号」，
+    // 改派/发送失败回滚后仍能指向真正上次派发的代理，不再被当前排队归属（agent_id）或新编号冒充。
+    ['last_dispatched_agent_id', 'TEXT'],
+    ['last_dispatched_attempt', 'INTEGER'],
+  ]) { try { db.exec(`ALTER TABLE print_job ADD COLUMN ${col} ${ddl}`); } catch (e) { /* 已存在 */ } }
+  run('UPDATE print_job SET unconfirmed_dispatch=0 WHERE unconfirmed_dispatch IS NULL');
+  // v1.30.10（D4）：升级前的未确认派发一次性回填（旧库升级后补打仍能提示「上次派发未回执」）。
+  // 只对审计时间线有可靠证据且无后续完结的 pending 行写入未确认三字段；未知项只进只读报告不改；
+  // 绝不改业务字段、绝不发任何打印消息；app_setting 中的 marker + COALESCE 保证重复迁移幂等。
+  try {
+    const bf = runPrintUnconfirmedBackfill({ all, get, run });
+    if (!bf.skipped && ((bf.backfilled && bf.backfilled.length) || (bf.unknown && bf.unknown.length))) {
+      console.log(`[schema] 打印未确认派发回填：回填 ${bf.backfilled?.length || 0} 条，未知待人工核对 ${bf.unknown?.length || 0} 条（只读报告：scripts/print-dispatch-audit.mjs）`);
+    }
+  } catch (e) {
+    console.error('[schema] 打印未确认派发回填失败（不阻断启动，下次启动重试）:', e?.message || e);
+  }
   // 高频查询与统计索引（幂等，存量库零破坏）
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_storage_parent ON storage_node(parent_id);
@@ -354,6 +404,7 @@ export function runMigrations() {
     CREATE INDEX IF NOT EXISTS idx_tube_status_iso_date ON tube(status, isolate_id, filled_date DESC);
     CREATE INDEX IF NOT EXISTS idx_login_log_created ON login_log(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_subculture_iso_date_desc ON subculture_event(isolate_id, activation_date DESC, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_subculture_new_tube ON subculture_event(new_tube_id);
   `);
   cleanTrailingWs(); // 脏编号清洗必须在计数器播种之前（播种按清洗后的值解析）
   seedCounters();

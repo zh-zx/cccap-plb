@@ -1,5 +1,6 @@
 import { all, get } from '../db/connection.js';
 import { normalizeDateValue } from '../lib/date-normalize.js';
+import { effectiveEventSql } from './event-ledger.js';
 
 const DEFAULT_RULE_DAYS = { water: 365, ln2: 1825, dmso: 1825 };
 
@@ -53,19 +54,33 @@ export function computeDue(lastActivationDate, months, todayISO) {
 // 生效日期更靠后」。当前状态生效日期存在 isolate.status_date；存量行没有该列值时，
 // 回退到历史事件中归一化后的最晚业务日期（兼容旧库，仍按业务日期而非文本 MAX 比较）。
 //
-// 业务日期取值：activation_date 优先，return_date 兜底——扫码转管事件只有 return_date
-// （activation_date 为空），旧实现只读 activation_date，导致这类事件对守卫不可见。
+// v1.30.8（H5）：事件业务日期以写入时固化的不可变快照 business_date 优先；存量行回退到
+// 事件自身 activation_date / return_date。不再回退关联冻存管可变的 filled_date——无快照且
+// 自身无日期时表示「未知/待人工核对」，不得用当前可编辑的管日期假装已知。
 export function eventBusinessDate(row) {
   if (!row) return null;
-  return normalizeDateValue(row.activation_date) || normalizeDateValue(row.return_date) || null;
+  return normalizeDateValue(row.business_date)
+    || normalizeDateValue(row.activation_date)
+    || normalizeDateValue(row.return_date)
+    || null;
 }
 
-// 归一化后的最晚「已生效」历史事件日期。applied=0 的记录只是历史留痕，不参与现态判断。
+function maxDateISO(...values) {
+  let latest = null;
+  for (const v of values) {
+    const d = normalizeDateValue(v);
+    if (d && (!latest || d > latest)) latest = d;
+  }
+  return latest;
+}
+
+// 归一化后的最晚「已生效」历史事件日期。applied=0 的记录只是历史留痕，result='未成功'
+// 的事件从未生效（v1.30.8 H2），均不参与现态判断。
 // kind='discard' 时只看停保事件（恢复守卫沿用的旧口径）；否则看全部事件（停保守卫口径）。
 function latestAppliedEventDate(isolateId, kind) {
   const rows = kind
-    ? all("SELECT activation_date, return_date FROM subculture_event WHERE isolate_id=? AND kind=? AND COALESCE(applied,1)=1", [isolateId, kind])
-    : all('SELECT activation_date, return_date FROM subculture_event WHERE isolate_id=? AND COALESCE(applied,1)=1', [isolateId]);
+    ? all(`SELECT e.business_date, e.activation_date, e.return_date FROM subculture_event e WHERE e.isolate_id=? AND e.kind=? AND ${effectiveEventSql('e')}`, [isolateId, kind])
+    : all(`SELECT e.business_date, e.activation_date, e.return_date FROM subculture_event e WHERE e.isolate_id=? AND ${effectiveEventSql('e')}`, [isolateId]);
   let latest = null;
   for (const r of rows) {
     const d = eventBusinessDate(r);
@@ -74,15 +89,36 @@ function latestAppliedEventDate(isolateId, kind) {
   return latest;
 }
 
-// 当前状态生效日期 = max(status_date, 该口径下最晚的已生效历史事件日期)。
-// 取两者较大值：手工改状态（无对应事件）由 status_date 主导；若之后又有更晚的有效作业，
+// v1.30.8（H1）：人工状态更正的独立生效日期。存量补录/人工改状态留痕在独立表，
+// 不再把「新建当天录入的 status_date」误当成人工更正证据（新建例外仍由 last_activation_date 判定）。
+function latestManualCorrectionDate(isolateId) {
+  const rows = all('SELECT effective_date FROM isolate_status_correction WHERE isolate_id=?', [isolateId]);
+  let latest = null;
+  for (const r of rows) {
+    const d = normalizeDateValue(r.effective_date);
+    if (d && (!latest || d > latest)) latest = d;
+  }
+  return latest;
+}
+
+// 当前状态生效日期 = max(status_date, 最晚人工更正日期, 该口径下最晚的已生效历史事件日期)。
+// 取较大值：手工改状态（无对应事件）由 status_date / 更正记录主导；若之后又有更晚的有效作业，
 // 则以该作业日期为准——两者都不能被更早的补录覆盖。
 function effectiveStatusDate(isolateId, kind) {
   const iso = get('SELECT status_date FROM isolate WHERE id=?', [isolateId]);
-  const statusDate = normalizeDateValue(iso?.status_date);
-  const latestEvent = latestAppliedEventDate(isolateId, kind);
-  if (statusDate && latestEvent) return statusDate > latestEvent ? statusDate : latestEvent;
-  return statusDate || latestEvent;
+  return maxDateISO(
+    iso?.status_date,
+    latestManualCorrectionDate(isolateId),
+    latestAppliedEventDate(isolateId, kind),
+  );
+}
+
+function operationBaseDate(isolateId) {
+  const iso = get('SELECT last_activation_date FROM isolate WHERE id=?', [isolateId]);
+  if (normalizeDateValue(iso?.last_activation_date)) return effectiveStatusDate(isolateId, null);
+  // 新建例外（P2-15）：无活化日期且无人工更正、无已生效事件时允许更早历史补录生效；
+  // 一旦有人工状态更正（H1）或已生效事件，仍以这些真实业务证据为守卫基准。
+  return maxDateISO(latestManualCorrectionDate(isolateId), latestAppliedEventDate(isolateId, null));
 }
 
 // P1-04：历史补录不得覆盖之后已经确定的当前状态。
@@ -104,7 +140,9 @@ export function mayRestoreIsolateStatus(isolateId, eventDateISO) {
 export function mayApplyDiscardStatus(isolateId, eventDateISO) {
   const date = normalizeDateValue(eventDateISO);
   if (!date) return false;
-  const base = effectiveStatusDate(isolateId, null);
+  // v1.30.7（P2-15）新建例外保持：无活化日期、无人工更正、无已生效事件的菌株允许更早停保生效；
+  // v1.30.8（H1）：人工状态更正（独立表）与已生效事件共同构成守卫基准。
+  const base = operationBaseDate(isolateId);
   return !base || date >= base;
 }
 
@@ -120,10 +158,7 @@ export function mayApplyDiscardStatus(isolateId, eventDateISO) {
 export function mayApplyNormalOperation(isolateId, eventDateISO) {
   const date = normalizeDateValue(eventDateISO);
   if (!date) return false;
-  const iso = get('SELECT last_activation_date FROM isolate WHERE id=?', [isolateId]);
-  const base = normalizeDateValue(iso?.last_activation_date)
-    ? effectiveStatusDate(isolateId, null)
-    : latestAppliedEventDate(isolateId, null);
+  const base = operationBaseDate(isolateId);
   return !base || date >= base;
 }
 
